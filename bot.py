@@ -394,6 +394,7 @@ def classify_rsi(value):
 # =========================
 
 def analyze_stock(symbol):
+    """V8 weighted swing analysis. Scores are a screening aid, not a prediction."""
     try:
         df = yf.download(
             symbol, period="6mo", interval="1d",
@@ -409,12 +410,12 @@ def analyze_stock(symbol):
 
         close = df["Close"].astype(float)
         high = df["High"].astype(float)
+        low = df["Low"].astype(float)
         volume = df["Volume"].astype(float)
 
         ema20 = close.ewm(span=20, adjust=False).mean()
         ema50 = close.ewm(span=50, adjust=False).mean()
         rsi = calculate_rsi(close)
-
         macd = (
             close.ewm(span=12, adjust=False).mean()
             - close.ewm(span=26, adjust=False).mean()
@@ -430,63 +431,81 @@ def analyze_stock(symbol):
 
         average_volume = float(volume.iloc[-21:-1].mean())
         current_volume = float(volume.iloc[-1])
-        volume_ratio = current_volume / average_volume if average_volume > 0 else 0
+        volume_ratio = current_volume / average_volume if average_volume > 0 else 0.0
+
         resistance = float(high.iloc[-21:-1].max())
-        support = float(df["Low"].astype(float).iloc[-21:-1].min())
+        support = float(low.iloc[-21:-1].min())
+        if price <= 0 or resistance <= 0 or support <= 0:
+            return None
 
-        score = 0
+        # Weighted score (100 points): trend 25, MACD 20, RSI 15,
+        # volume 15, price location 15, breakout confirmation 10.
         details = {}
+        trend_up = price > e20 and e20 > e50
+        trend_mixed_up = price > e20 and price > e50
+        details["trend"] = 25 if trend_up else (15 if trend_mixed_up else 0)
 
-        if price > e20 and e20 > e50:
-            score += 25
-            details["trend"] = 25
-        elif price > e20 and price > e50:
-            score += 15
-            details["trend"] = 15
-        else:
-            details["trend"] = 0
-
-        if current_macd > current_signal:
-            score += 20
-            details["macd"] = 20
-        else:
-            details["macd"] = 0
+        macd_bullish = current_macd > current_signal
+        details["macd"] = 20 if macd_bullish else 0
 
         if 50 <= current_rsi <= 68:
-            score += 15
             details["rsi"] = 15
-        elif 45 <= current_rsi < 50 or 68 < current_rsi <= 72:
-            score += 8
+        elif 45 <= current_rsi < 50 or 68 < current_rsi <= 70:
             details["rsi"] = 8
+        elif 40 <= current_rsi < 45:
+            details["rsi"] = 4
         else:
             details["rsi"] = 0
 
-        if volume_ratio >= 1:
-            score += 20
-            details["volume"] = 20
+        if volume_ratio >= 1.20:
+            details["volume"] = 15
         elif volume_ratio >= 0.80:
-            score += 10
             details["volume"] = 10
+        elif volume_ratio >= 0.50:
+            details["volume"] = 5
         else:
             details["volume"] = 0
 
+        # Avoid rewarding a stock that is extended far above EMA20 or
+        # sitting directly under resistance.
+        distance_to_resistance = (resistance - price) / price
+        distance_from_ema20 = (price - e20) / e20 if e20 else 0
         if price > resistance:
-            score += 20
-            details["breakout"] = 20
-        elif price >= resistance * 0.98:
-            score += 10
+            details["location"] = 15
+        elif distance_to_resistance >= 0.03 and distance_from_ema20 <= 0.08:
+            details["location"] = 15
+        elif distance_to_resistance >= 0.015 and distance_from_ema20 <= 0.12:
+            details["location"] = 8
+        else:
+            details["location"] = 0
+
+        if price > resistance and volume_ratio >= 1.20:
             details["breakout"] = 10
+        elif price > resistance:
+            details["breakout"] = 5
         else:
             details["breakout"] = 0
 
-        if score >= 80:
+        score = int(sum(details.values()))
+        rsi_info = classify_rsi(current_rsi)
+
+        # Entry eligibility is deliberately stricter than the score alone.
+        near_resistance = price <= resistance and distance_to_resistance < 0.015
+        extended = distance_from_ema20 > 0.12
+        entry_allowed = (
+            score >= 75 and trend_up and macd_bullish
+            and 50 <= current_rsi <= 68
+            and volume_ratio >= 0.80
+            and not near_resistance and not extended
+        )
+
+        if entry_allowed:
             signal = "STRONG BUY"
-        elif score >= 65:
-            signal = "MEDIUM"
+        elif trend_up or trend_mixed_up or macd_bullish:
+            signal = "MEDIUM" if score >= 50 else "NO SIGNAL"
         else:
             signal = "NO SIGNAL"
 
-        rsi_info = classify_rsi(current_rsi)
         return {
             "symbol": symbol,
             "price": price,
@@ -495,7 +514,7 @@ def analyze_stock(symbol):
             "rsi": current_rsi,
             "rsi_status": rsi_info["status"],
             "rsi_label": rsi_info["label"],
-            "entry_allowed": rsi_info["entry_allowed"],
+            "entry_allowed": entry_allowed,
             "ema20": e20,
             "ema50": e50,
             "macd": current_macd,
@@ -503,7 +522,14 @@ def analyze_stock(symbol):
             "volume_ratio": volume_ratio,
             "resistance": resistance,
             "support": support,
-            "details": details
+            "details": details,
+            "distance_to_resistance": distance_to_resistance,
+            "distance_from_ema20": distance_from_ema20,
+            "trend_up": trend_up,
+            "trend_down": price < e20 and e20 < e50,
+            "macd_bullish": macd_bullish,
+            "near_resistance": near_resistance,
+            "extended": extended
         }
     except Exception as error:
         logger.error("Analysis error %s: %s", symbol, error)
@@ -1102,56 +1128,71 @@ def send_individual_analysis(chat_id, symbol):
         send_message(chat_id, "رمز السهم غير صحيح. أرسل رمزاً مثل AAPL." if language_of(chat_id) == "ar" else "Invalid ticker. Send a symbol such as AAPL.")
         return
 
-    send_message(chat_id, f"⏳ جاري تحليل {symbol}..." if language_of(chat_id) == "ar" else f"⏳ Analyzing {symbol}...")
+    is_ar = language_of(chat_id) == "ar"
+    send_message(chat_id, f"⏳ جاري تحليل {symbol}..." if is_ar else f"⏳ Analyzing {symbol}...")
     result = analyze_stock(symbol)
     if result is None:
-        send_message(chat_id, f"تعذر جلب بيانات {symbol}. تأكد من الرمز وحاول لاحقاً." if language_of(chat_id) == "ar" else f"Could not retrieve data for {symbol}. Check the ticker and try again.")
+        send_message(chat_id, f"تعذر جلب بيانات {symbol}. تأكد من الرمز وحاول لاحقاً." if is_ar else f"Could not retrieve data for {symbol}. Check the ticker and try again.")
         return
 
     price = result["price"]
-    trend_up = price > result["ema20"] and result["ema20"] > result["ema50"]
-    trend_down = price < result["ema20"] and result["ema20"] < result["ema50"]
-    if result["score"] >= 80 and result["entry_allowed"] and result["macd"] > result["macd_signal"] and trend_up:
-        decision = "🟢 شراء | BUY"
-        entry = price
-    elif trend_down and result["macd"] < result["macd_signal"] and result["rsi"] < 45:
-        decision = "🔴 بيع / تجنب | SELL / AVOID"
-        entry = price
-    else:
-        decision = "🟡 انتظار | WAIT"
-        entry = max(result["ema20"], price * 0.99)
+    trend_up = result["trend_up"]
+    trend_down = result["trend_down"]
 
-    target = entry * 1.10
-    stop = entry * 0.95
-    sharia = check_sharia(symbol)
-    trend_text = "صاعد" if trend_up else ("هابط" if trend_down else "عرضي / مختلط")
-    if language_of(chat_id) == "en":
-        trend_text = "Bullish" if trend_up else ("Bearish" if trend_down else "Sideways / Mixed")
-        message = (
-            f"📊 <b>{html.escape(symbol)} — Swing Analysis</b>\n"
-            "━━━━━━━━━━━━━━\n"
-            f"💵 Price: <b>${price:.2f}</b>\n"
-            f"📈 Trend: {trend_text}\n"
-            f"📊 Score: {result['score']}/100\n"
-            f"📉 RSI(14): {result['rsi']:.1f}\n"
-            f"📈 MACD: {result['macd']:.4f} | Signal: {result['macd_signal']:.4f}\n"
-            f"📦 Volume: {result['volume_ratio']:.2f}x average\n"
-            f"🟢 Support: ${result['support']:.2f}\n"
-            f"🔴 Resistance: ${result['resistance']:.2f}\n"
-            "━━━━━━━━━━━━━━\n"
-            f"🎯 Decision: <b>{decision}</b>\n"
+    if result["entry_allowed"]:
+        decision_ar = "🟢 شراء | BUY"
+        decision_en = "🟢 BUY"
+        entry = price
+        target = entry * 1.10
+        stop = entry * 0.95
+        trade_levels_ar = (
+            f"🟦 الدخول المقترح: ${entry:.2f}\n"
+            f"🎯 الهدف النظري: ${target:.2f} (+10%)\n"
+            f"🛑 وقف الخسارة النظري: ${stop:.2f} (-5%)"
+        )
+        trade_levels_en = (
             f"🟦 Suggested entry: ${entry:.2f}\n"
             f"🎯 Theoretical target: ${target:.2f} (+10%)\n"
-            f"🛑 Theoretical stop: ${stop:.2f} (-5%)\n"
-            f"🕌 AAOIFI: {sharia_label(sharia)}\n\n"
-            "<i>Technical analysis only; not a guarantee or financial advice. AAOIFI result depends on Mizan data availability.</i>"
+            f"🛑 Theoretical stop: ${stop:.2f} (-5%)"
         )
+    elif trend_down and result["macd"] < result["macd_signal"] and result["rsi"] < 45:
+        decision_ar = "🔴 بيع / تجنب | SELL / AVOID"
+        decision_en = "🔴 SELL / AVOID"
+        trade_levels_ar = "⛔ لا توجد فرصة دخول حالياً؛ راقب تحسن الاتجاه والزخم."
+        trade_levels_en = "⛔ No entry setup currently; wait for trend and momentum to improve."
     else:
+        decision_ar = "🟡 انتظار | WAIT"
+        decision_en = "🟡 WAIT"
+        reasons_ar = []
+        reasons_en = []
+        if result["volume_ratio"] < 0.80:
+            reasons_ar.append("حجم التداول أقل من المطلوب")
+            reasons_en.append("trading volume is below the preferred level")
+        if result["near_resistance"]:
+            reasons_ar.append("السعر قريب من المقاومة")
+            reasons_en.append("price is close to resistance")
+        if result["extended"]:
+            reasons_ar.append("السعر ممتد فوق EMA20")
+            reasons_en.append("price is extended above EMA20")
+        if not result["macd_bullish"]:
+            reasons_ar.append("زخم MACD غير مؤكد")
+            reasons_en.append("MACD momentum is not confirmed")
+        trade_levels_ar = "⏳ لا تعرض مستويات دخول أو هدف أو وقف قبل اكتمال شروط الشراء."
+        trade_levels_en = "⏳ Entry, target and stop levels are withheld until buy conditions are met."
+        if reasons_ar:
+            trade_levels_ar += "\nالأسباب: " + "، ".join(reasons_ar)
+            trade_levels_en += "\nReasons: " + "; ".join(reasons_en)
+
+    sharia = check_sharia(symbol)
+    trend_ar = "صاعد" if trend_up else ("هابط" if trend_down else "عرضي / مختلط")
+    trend_en = "Bullish" if trend_up else ("Bearish" if trend_down else "Sideways / Mixed")
+
+    if is_ar:
         message = (
-            f"📊 <b>تحليل {html.escape(symbol)} — Swing</b>\n"
+            f"📊 <b>تحليل {html.escape(symbol)} — Swing V8</b>\n"
             "━━━━━━━━━━━━━━\n"
             f"💵 السعر: <b>${price:.2f}</b>\n"
-            f"📈 الاتجاه: {trend_text}\n"
+            f"📈 الاتجاه: {trend_ar}\n"
             f"📊 التقييم: {result['score']}/100\n"
             f"📉 RSI(14): {result['rsi']:.1f}\n"
             f"📈 MACD: {result['macd']:.4f} | Signal: {result['macd_signal']:.4f}\n"
@@ -1159,22 +1200,39 @@ def send_individual_analysis(chat_id, symbol):
             f"🟢 الدعم: ${result['support']:.2f}\n"
             f"🔴 المقاومة: ${result['resistance']:.2f}\n"
             "━━━━━━━━━━━━━━\n"
-            f"🎯 القرار: <b>{decision}</b>\n"
-            f"🟦 الدخول المقترح: ${entry:.2f}\n"
-            f"🎯 الهدف النظري: ${target:.2f} (+10%)\n"
-            f"🛑 وقف الخسارة النظري: ${stop:.2f} (-5%)\n"
+            f"🎯 القرار: <b>{decision_ar}</b>\n"
+            f"{trade_levels_ar}\n"
             f"🕌 الفلترة الشرعية AAOIFI: {sharia_label(sharia)}\n\n"
             "<i>تحليل فني وليس ضماناً للربح أو توصية ملزمة. نتيجة الفلترة الشرعية تعتمد على توفر بيانات Mizan.</i>"
         )
+    else:
+        message = (
+            f"📊 <b>{html.escape(symbol)} — Swing V8 Analysis</b>\n"
+            "━━━━━━━━━━━━━━\n"
+            f"💵 Price: <b>${price:.2f}</b>\n"
+            f"📈 Trend: {trend_en}\n"
+            f"📊 Score: {result['score']}/100\n"
+            f"📉 RSI(14): {result['rsi']:.1f}\n"
+            f"📈 MACD: {result['macd']:.4f} | Signal: {result['macd_signal']:.4f}\n"
+            f"📦 Volume: {result['volume_ratio']:.2f}x average\n"
+            f"🟢 Support: ${result['support']:.2f}\n"
+            f"🔴 Resistance: ${result['resistance']:.2f}\n"
+            "━━━━━━━━━━━━━━\n"
+            f"🎯 Decision: <b>{decision_en}</b>\n"
+            f"{trade_levels_en}\n"
+            f"🕌 AAOIFI screening: {sharia_label(sharia)}\n\n"
+            "<i>Technical analysis only; not a guarantee or binding recommendation. Sharia results depend on Mizan data availability.</i>"
+        )
+
     send_message(chat_id, message, parse_mode="HTML", reply_markup={"inline_keyboard": [[
         {"text": "📈 TradingView", "url": f"https://www.tradingview.com/symbols/{symbol}/"},
-        {"text": "⭐ إضافة للمراقبة", "callback_data": f"watch:{symbol}"}
+        {"text": "⭐ إضافة للمراقبة" if is_ar else "⭐ Add to Watchlist", "callback_data": f"watch:{symbol}"}
     ]]})
 
 
 def handle_status(chat_id):
     message = (
-        "📊 Nasdaq + Dow Scanner V7\n\n"
+        "📊 Nasdaq + Dow Scanner V8\n\n"
         f"👥 Subscribers: {len(chat_ids)}\n"
         f"📂 Open positions: {len(positions)}\n"
         "🕌 Sharia standard: AAOIFI\n"
