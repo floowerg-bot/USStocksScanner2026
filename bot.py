@@ -26,6 +26,8 @@ SHARIA_CACHE_FILE = "sharia_cache.json"
 WATCHLIST_FILE = "watchlist.json"
 WATCH_STATE_FILE = "watch_alert_state.json"
 WATCH_SCHEDULE_FILE = "watch_schedule.json"
+LANGUAGE_FILE = "user_languages.json"
+PENDING_ANALYSIS_FILE = "pending_analysis.json"
 
 MIZAN_URL = "https://askmizan.com/api/v1/screen/{}"
 MAX_ALERTS = 10
@@ -42,6 +44,8 @@ watchlists = {}
 latest_results = {}
 watch_alert_state = {}
 watch_schedule = {}
+user_languages = {}
+pending_analysis = {}
 
 
 # =========================
@@ -70,6 +74,8 @@ sharia_cache = load_json(SHARIA_CACHE_FILE, {})
 watchlists = load_json(WATCHLIST_FILE, {})
 watch_alert_state = load_json(WATCH_STATE_FILE, {})
 watch_schedule = load_json(WATCH_SCHEDULE_FILE, {})
+user_languages = load_json(LANGUAGE_FILE, {})
+pending_analysis = load_json(PENDING_ANALYSIS_FILE, {})
 
 
 # =========================
@@ -325,7 +331,7 @@ def normalize_data(df):
         return None
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
-    required = ["Close", "High", "Volume"]
+    required = ["Close", "High", "Low", "Volume"]
     if not all(col in df.columns for col in required):
         return None
     return df.dropna(subset=["Close", "High"])
@@ -426,6 +432,7 @@ def analyze_stock(symbol):
         current_volume = float(volume.iloc[-1])
         volume_ratio = current_volume / average_volume if average_volume > 0 else 0
         resistance = float(high.iloc[-21:-1].max())
+        support = float(df["Low"].astype(float).iloc[-21:-1].min())
 
         score = 0
         details = {}
@@ -495,6 +502,7 @@ def analyze_stock(symbol):
             "macd_signal": current_signal,
             "volume_ratio": volume_ratio,
             "resistance": resistance,
+            "support": support,
             "details": details
         }
     except Exception as error:
@@ -614,6 +622,14 @@ def handle_callback(callback):
     data = callback.get("data", "")
     chat_id = callback.get("message", {}).get("chat", {}).get("id")
     if not callback_id or not chat_id:
+        return
+
+    if data in ("lang:ar", "lang:en"):
+        language = data.split(":", 1)[1]
+        user_languages[str(chat_id)] = language
+        save_json(LANGUAGE_FILE, user_languages)
+        answer_callback(callback_id, "تم تغيير اللغة" if language == "ar" else "Language updated")
+        show_main_menu(chat_id)
         return
 
     parts = data.split(":", 1)
@@ -1014,23 +1030,146 @@ def run_scan_and_send():
     send_scan_results(report, recommendations)
 
 
+def language_of(chat_id):
+    return user_languages.get(str(chat_id), "ar")
+
+
+def main_menu_keyboard(chat_id):
+    if language_of(chat_id) == "en":
+        keyboard = [
+            [{"text": "🔎 Scan Market"}, {"text": "📊 Analyze Stock"}],
+            [{"text": "⭐ Watchlist"}, {"text": "📈 Bot Status"}],
+            [{"text": "🌐 العربية"}]
+        ]
+    else:
+        keyboard = [
+            [{"text": "🔎 فحص السوق"}, {"text": "📊 تحليل سهم"}],
+            [{"text": "⭐ قائمة المراقبة"}, {"text": "📈 حالة البوت"}],
+            [{"text": "🌐 English"}]
+        ]
+    return {"keyboard": keyboard, "resize_keyboard": True, "is_persistent": True}
+
+
+def show_main_menu(chat_id):
+    if language_of(chat_id) == "en":
+        message = (
+            "👋 Welcome to US Stocks Scanner V7\n\n"
+            "Markets: Nasdaq-100 + Dow Jones\n"
+            "Strategy: Swing Trading | Sharia: AAOIFI\n"
+            "Alerts: BUY & SELL | Automatic watchlist monitoring\n\n"
+            "Choose an option below."
+        )
+    else:
+        message = (
+            "👋 أهلاً بك في US Stocks Scanner V7\n\n"
+            "📊 الأسواق: Nasdaq-100 + Dow Jones\n"
+            "📈 الاستراتيجية: Swing Trading\n"
+            "🕌 الفلترة الشرعية: AAOIFI\n"
+            "🔔 التنبيهات: BUY & SELL\n"
+            "⭐ مراقبة تلقائية للأسهم المضافة\n\n"
+            "اختر الخدمة من القائمة بالأسفل."
+        )
+    send_message(chat_id, message, reply_markup=main_menu_keyboard(chat_id))
+
+
 def handle_start(chat_id):
     register_chat(chat_id)
-    send_message(
-        chat_id,
-        "👋 أهلاً بك في Nasdaq-100 + Dow Jones Swing Scanner V7\n\n"
-        "📊 الأسواق: Nasdaq-100 و Dow Jones 30\n"
-        "📈 الاستراتيجية: Swing Trading\n"
-        "🕌 الفحص الشرعي: AAOIFI عبر Mizan\n"
-        "🎯 شروط RSI والتقييم: نفس V6\n"
-        "🔔 التنبيهات: BUY & SELL\n"
-        "⭐ مراقبة تلقائية للأسهم المضافة\n\n"
-        "الأوامر:\n"
-        "/scan - فحص المؤشرين\n"
-        "/status - حالة البوت\n"
-        "/watchlist - قائمة المراقبة\n"
-        "/help - المساعدة"
-    )
+    if str(chat_id) not in user_languages:
+        send_message(
+            chat_id,
+            "اختر اللغة / Choose your language",
+            reply_markup={"inline_keyboard": [[
+                {"text": "🇸🇦 العربية", "callback_data": "lang:ar"},
+                {"text": "🇬🇧 English", "callback_data": "lang:en"}
+            ]]}
+        )
+        return
+    show_main_menu(chat_id)
+
+
+def request_stock_analysis(chat_id):
+    pending_analysis[str(chat_id)] = True
+    save_json(PENDING_ANALYSIS_FILE, pending_analysis)
+    if language_of(chat_id) == "en":
+        send_message(chat_id, "Send the US stock ticker (example: AAPL, NVDA, TSLA).")
+    else:
+        send_message(chat_id, "أرسل رمز السهم الأمريكي الذي تريد تحليله، مثال: AAPL أو NVDA أو TSLA.")
+
+
+def send_individual_analysis(chat_id, symbol):
+    symbol = symbol.strip().upper().replace("$", "")
+    if not symbol or len(symbol) > 10 or not symbol.replace("-", "").replace(".", "").isalnum():
+        send_message(chat_id, "رمز السهم غير صحيح. أرسل رمزاً مثل AAPL." if language_of(chat_id) == "ar" else "Invalid ticker. Send a symbol such as AAPL.")
+        return
+
+    send_message(chat_id, f"⏳ جاري تحليل {symbol}..." if language_of(chat_id) == "ar" else f"⏳ Analyzing {symbol}...")
+    result = analyze_stock(symbol)
+    if result is None:
+        send_message(chat_id, f"تعذر جلب بيانات {symbol}. تأكد من الرمز وحاول لاحقاً." if language_of(chat_id) == "ar" else f"Could not retrieve data for {symbol}. Check the ticker and try again.")
+        return
+
+    price = result["price"]
+    trend_up = price > result["ema20"] and result["ema20"] > result["ema50"]
+    trend_down = price < result["ema20"] and result["ema20"] < result["ema50"]
+    if result["score"] >= 80 and result["entry_allowed"] and result["macd"] > result["macd_signal"] and trend_up:
+        decision = "🟢 شراء | BUY"
+        entry = price
+    elif trend_down and result["macd"] < result["macd_signal"] and result["rsi"] < 45:
+        decision = "🔴 بيع / تجنب | SELL / AVOID"
+        entry = price
+    else:
+        decision = "🟡 انتظار | WAIT"
+        entry = max(result["ema20"], price * 0.99)
+
+    target = entry * 1.10
+    stop = entry * 0.95
+    sharia = check_sharia(symbol)
+    trend_text = "صاعد" if trend_up else ("هابط" if trend_down else "عرضي / مختلط")
+    if language_of(chat_id) == "en":
+        trend_text = "Bullish" if trend_up else ("Bearish" if trend_down else "Sideways / Mixed")
+        message = (
+            f"📊 <b>{html.escape(symbol)} — Swing Analysis</b>\n"
+            "━━━━━━━━━━━━━━\n"
+            f"💵 Price: <b>${price:.2f}</b>\n"
+            f"📈 Trend: {trend_text}\n"
+            f"📊 Score: {result['score']}/100\n"
+            f"📉 RSI(14): {result['rsi']:.1f}\n"
+            f"📈 MACD: {result['macd']:.4f} | Signal: {result['macd_signal']:.4f}\n"
+            f"📦 Volume: {result['volume_ratio']:.2f}x average\n"
+            f"🟢 Support: ${result['support']:.2f}\n"
+            f"🔴 Resistance: ${result['resistance']:.2f}\n"
+            "━━━━━━━━━━━━━━\n"
+            f"🎯 Decision: <b>{decision}</b>\n"
+            f"🟦 Suggested entry: ${entry:.2f}\n"
+            f"🎯 Theoretical target: ${target:.2f} (+10%)\n"
+            f"🛑 Theoretical stop: ${stop:.2f} (-5%)\n"
+            f"🕌 AAOIFI: {sharia_label(sharia)}\n\n"
+            "<i>Technical analysis only; not a guarantee or financial advice. AAOIFI result depends on Mizan data availability.</i>"
+        )
+    else:
+        message = (
+            f"📊 <b>تحليل {html.escape(symbol)} — Swing</b>\n"
+            "━━━━━━━━━━━━━━\n"
+            f"💵 السعر: <b>${price:.2f}</b>\n"
+            f"📈 الاتجاه: {trend_text}\n"
+            f"📊 التقييم: {result['score']}/100\n"
+            f"📉 RSI(14): {result['rsi']:.1f}\n"
+            f"📈 MACD: {result['macd']:.4f} | Signal: {result['macd_signal']:.4f}\n"
+            f"📦 الحجم: {result['volume_ratio']:.2f}x من المتوسط\n"
+            f"🟢 الدعم: ${result['support']:.2f}\n"
+            f"🔴 المقاومة: ${result['resistance']:.2f}\n"
+            "━━━━━━━━━━━━━━\n"
+            f"🎯 القرار: <b>{decision}</b>\n"
+            f"🟦 الدخول المقترح: ${entry:.2f}\n"
+            f"🎯 الهدف النظري: ${target:.2f} (+10%)\n"
+            f"🛑 وقف الخسارة النظري: ${stop:.2f} (-5%)\n"
+            f"🕌 الفلترة الشرعية AAOIFI: {sharia_label(sharia)}\n\n"
+            "<i>تحليل فني وليس ضماناً للربح أو توصية ملزمة. نتيجة الفلترة الشرعية تعتمد على توفر بيانات Mizan.</i>"
+        )
+    send_message(chat_id, message, parse_mode="HTML", reply_markup={"inline_keyboard": [[
+        {"text": "📈 TradingView", "url": f"https://www.tradingview.com/symbols/{symbol}/"},
+        {"text": "⭐ إضافة للمراقبة", "callback_data": f"watch:{symbol}"}
+    ]]})
 
 
 def handle_status(chat_id):
@@ -1091,22 +1230,34 @@ def handle_update(update):
         command = text.split()[0].split("@")[0].lower()
         if command == "/start":
             handle_start(chat_id)
-        elif command == "/scan":
+            return
+        if command == "/scan" or text in ("🔎 فحص السوق", "🔎 Scan Market"):
             handle_scan(chat_id)
-        elif command == "/status":
+            return
+        if command == "/status" or text in ("📈 حالة البوت", "📈 Bot Status"):
             register_chat(chat_id)
             handle_status(chat_id)
-        elif command == "/watchlist":
+            return
+        if command == "/watchlist" or text in ("⭐ قائمة المراقبة", "⭐ Watchlist"):
             register_chat(chat_id)
             send_watchlist(chat_id)
-        elif command == "/help":
-            send_message(
-                chat_id,
-                "/start - تشغيل البوت\n"
-                "/scan - فحص ناسداك وداو جونز\n"
-                "/status - حالة البوت\n"
-                "/watchlist - قائمة المراقبة"
-            )
+            return
+        if text in ("📊 تحليل سهم", "📊 Analyze Stock"):
+            request_stock_analysis(chat_id)
+            return
+        if text in ("🌐 English", "🌐 العربية"):
+            send_message(chat_id, "اختر اللغة / Choose your language", reply_markup={"inline_keyboard": [[
+                {"text": "🇸🇦 العربية", "callback_data": "lang:ar"},
+                {"text": "🇬🇧 English", "callback_data": "lang:en"}
+            ]]})
+            return
+        if pending_analysis.get(str(chat_id)):
+            pending_analysis.pop(str(chat_id), None)
+            save_json(PENDING_ANALYSIS_FILE, pending_analysis)
+            send_individual_analysis(chat_id, text)
+            return
+        if command == "/help":
+            show_main_menu(chat_id)
     except Exception as error:
         logger.exception("Update error: %s", error)
 
