@@ -17,6 +17,7 @@ from recommendations import (
     load_recommendations,
     get_recommendation_summary,
     update_recommendation_prices,
+    extend_recommendation,
 )
 
 app = Flask(__name__)
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}" if TELEGRAM_TOKEN else ""
+TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
 
 CHAT_FILE = "chats.json"
 POSITIONS_FILE = "positions.json"
@@ -45,12 +47,15 @@ WATCH_SCAN_MINUTE = 15
 scan_lock = threading.Lock()
 scheduler_started = False
 
+
 def load_json(filename, default):
     try:
         with open(filename, "r", encoding="utf-8") as f:
-            return json.load(f)
+            value = json.load(f)
+            return value
     except (OSError, json.JSONDecodeError):
         return default
+
 
 def save_json(filename, data):
     temp = filename + ".tmp"
@@ -63,6 +68,7 @@ def save_json(filename, data):
     except Exception:
         logger.exception("Could not save %s", filename)
 
+
 chat_ids = load_json(CHAT_FILE, [])
 positions = load_json(POSITIONS_FILE, {})
 sharia_cache = load_json(SHARIA_CACHE_FILE, {})
@@ -73,8 +79,8 @@ user_languages = load_json(LANGUAGE_FILE, {})
 pending_analysis = load_json(PENDING_ANALYSIS_FILE, {})
 latest_results = {}
 
-# ---------------- Telegram ----------------
 
+# ---------------- Telegram ----------------
 def telegram_request(method, payload):
     if not TELEGRAM_TOKEN:
         logger.error("Missing TELEGRAM_BOT_TOKEN")
@@ -90,6 +96,7 @@ def telegram_request(method, payload):
         logger.exception("Telegram request failed")
         return None
 
+
 def send_message(chat_id, message, reply_markup=None, parse_mode=None):
     payload = {"chat_id": chat_id, "text": message, "disable_web_page_preview": True}
     if reply_markup:
@@ -98,10 +105,12 @@ def send_message(chat_id, message, reply_markup=None, parse_mode=None):
         payload["parse_mode"] = parse_mode
     return telegram_request("sendMessage", payload)
 
+
 def answer_callback(callback_id, text=""):
     telegram_request("answerCallbackQuery", {
         "callback_query_id": callback_id, "text": text, "show_alert": False
     })
+
 
 def register_chat(chat_id):
     value = str(chat_id)
@@ -109,14 +118,16 @@ def register_chat(chat_id):
         chat_ids.append(value)
         save_json(CHAT_FILE, chat_ids)
 
+
 def broadcast(message):
     for chat_id in list(chat_ids):
         send_message(chat_id, message)
 
-# ---------------- Watchlist ----------------
 
+# ---------------- Watchlist ----------------
 def get_watchlist(chat_id):
     return watchlists.get(str(chat_id), [])
+
 
 def add_to_watchlist(chat_id, symbol):
     key = str(chat_id)
@@ -127,8 +138,8 @@ def add_to_watchlist(chat_id, symbol):
         return True
     return False
 
-# ---------------- Sharia screening ----------------
 
+# ---------------- Sharia screening ----------------
 def check_sharia(symbol):
     now = datetime.now(timezone.utc).timestamp()
     cached = sharia_cache.get(symbol)
@@ -170,11 +181,12 @@ def check_sharia(symbol):
         logger.warning("Mizan check failed for %s: %s", symbol, error)
         return "UNKNOWN"
 
+
 def sharia_label(status):
     return {"HALAL": "🟢 شرعي", "HARAM": "🔴 غير شرعي", "UNKNOWN": "🟡 غير محسوم"}.get(status, "🟡 غير محسوم")
 
-# ---------------- Index constituents ----------------
 
+# ---------------- Index constituents ----------------
 def get_nasdaq_symbols():
     url = "https://api.nasdaq.com/api/quote/list-type/nasdaq100"
     headers = {
@@ -202,6 +214,7 @@ def get_nasdaq_symbols():
         "AMAT", "VRTX", "PANW", "ADP", "GILD", "SBUX"
     ]
 
+
 def get_dow_symbols():
     try:
         tables = pd.read_html(
@@ -227,6 +240,7 @@ def get_dow_symbols():
         "TRV", "UNH", "V", "VZ", "WMT"
     ]
 
+
 def get_market_universe():
     universe = {}
     for symbol in get_nasdaq_symbols():
@@ -235,11 +249,12 @@ def get_market_universe():
         universe.setdefault(symbol, []).append("DOW JONES")
     return universe
 
+
 def market_label(item):
     return " + ".join(item.get("markets", [])) or "WATCHLIST"
 
-# ---------------- Technical analysis: retain V7 rules ----------------
 
+# ---------------- Technical analysis: V7 rules retained ----------------
 def calculate_rsi(series, period=14):
     delta = series.diff()
     gain = delta.clip(lower=0)
@@ -248,6 +263,7 @@ def calculate_rsi(series, period=14):
     avg_loss = loss.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
     rs = avg_gain / avg_loss.replace(0, float("nan"))
     return (100 - 100 / (1 + rs)).fillna(100)
+
 
 def normalize_data(df):
     if df is None or df.empty:
@@ -259,26 +275,31 @@ def normalize_data(df):
         return None
     return df.dropna(subset=["Close", "High"])
 
+
 def get_completed_data(df):
     try:
         now = datetime.now(ZoneInfo("America/New_York"))
-        if now.weekday() < 5 and (now.hour > 9 or (now.hour == 9 and now.minute >= 30)) and now.hour < 16:
+        market_open = (now.hour, now.minute) >= (9, 30) and (now.hour, now.minute) < (16, 0)
+        if now.weekday() < 5 and market_open:
             if pd.Timestamp(df.index[-1]).date() == now.date() and len(df) > 60:
                 return df.iloc[:-1]
     except Exception:
         logger.exception("Completed-candle check failed")
     return df
 
+
 def classify_rsi(value):
+    # RSI label describes momentum only, not the final buy decision.
     if value < 50:
-        return {"status": "WEAK", "label": "🟡 زخم ضعيف - انتظار تحسن RSI", "entry_allowed": False}
+        return {"status": "WEAK", "label": "زخم RSI ضعيف - انتظار تحسن المؤشر"}
     if value <= 68:
-        return {"status": "READY", "label": "🟢 منطقة دخول مناسبة", "entry_allowed": True}
+        return {"status": "READY", "label": "RSI ضمن النطاق المطلوب - يلزم اكتمال بقية الشروط"}
     if value < 70:
-        return {"status": "CAUTION", "label": "🟡 دخول بحذر - زخم مرتفع", "entry_allowed": True}
+        return {"status": "CAUTION", "label": "RSI مرتفع نسبياً - يلزم الحذر"}
     if value <= 75:
-        return {"status": "WAIT", "label": "🟠 انتظار التراجع قبل الدخول", "entry_allowed": False}
-    return {"status": "BLOCK", "label": "🔴 تشبع شرائي مرتفع - لا دخول جديد", "entry_allowed": False}
+        return {"status": "WAIT", "label": "RSI مرتفع - انتظار التراجع"}
+    return {"status": "BLOCK", "label": "تشبع شرائي مرتفع - لا دخول جديد"}
+
 
 def analyze_stock(symbol):
     try:
@@ -353,8 +374,8 @@ def analyze_stock(symbol):
         logger.exception("Analysis failed for %s", symbol)
         return None
 
-# ---------------- Recommendation cards and virtual positions ----------------
 
+# ---------------- Recommendation cards and virtual positions ----------------
 def recommendation_keyboard(symbol):
     return {"inline_keyboard": [
         [
@@ -364,10 +385,11 @@ def recommendation_keyboard(symbol):
         [{"text": "⭐ إضافة للمراقبة", "callback_data": f"watch:{symbol}"}]
     ]}
 
+
 def send_recommendation_card(chat_id, item):
     symbol, price = item["symbol"], item["price"]
     title = "🟢 STRONG BUY" if item["signal"] == "STRONG BUY" else "🟡 MEDIUM - للمراقبة"
-    decision = "دخول مسموح فنياً" if item["entry_allowed"] else "انتظار - لا دخول جديد"
+    decision = "اكتملت جميع شروط الدخول" if item["entry_allowed"] else "انتظار - شروط الدخول غير مكتملة"
     message = (
         f"<b>{title}</b>\n<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
         "━━━━━━━━━━━━━━\n"
@@ -381,6 +403,7 @@ def send_recommendation_card(chat_id, item):
         "<i>الهدف والوقف مستويات نظرية وليسا ضماناً للنتيجة. لا يتم إرسال أوامر تداول فعلية.</i>"
     )
     send_message(chat_id, message, recommendation_keyboard(symbol), "HTML")
+
 
 def check_open_positions(analysis_results):
     messages = []
@@ -413,8 +436,8 @@ def check_open_positions(analysis_results):
     save_json(POSITIONS_FILE, positions)
     return messages
 
-# ---------------- Scan ----------------
 
+# ---------------- Scan ----------------
 def scan_market():
     global latest_results
     if not scan_lock.acquire(blocking=False):
@@ -451,7 +474,6 @@ def scan_market():
         halal_medium.sort(key=lambda x: x["score"], reverse=True)
         entry_ready = [x for x in halal_strong if x["entry_allowed"]]
 
-        # Save only AAOIFI-HALAL STRONG BUY signals that pass existing entry rules.
         for item in entry_ready:
             record, state = create_recommendation({
                 "symbol": item["symbol"], "price": item["price"],
@@ -460,7 +482,6 @@ def scan_market():
             })
             logger.info("Recommendation %s: %s", item["symbol"], state)
 
-        # Virtual positions are separate from the recommendation history.
         for item in entry_ready:
             symbol = item["symbol"]
             if symbol not in positions:
@@ -475,16 +496,16 @@ def scan_market():
         waiting = [x for x in halal_strong + halal_medium if not x["entry_allowed"]]
         caution = [x for x in halal_strong + halal_medium if x["rsi_status"] == "CAUTION"]
         report = (
-            "📊 Nasdaq-100 + Dow Jones Swing Scanner V8\n\n"
+            "📊 Nasdaq-100 + Dow Jones Swing Scanner V9\n\n"
             "📚 Index Coverage\n"
             f"🔵 Nasdaq-100: {sum('NASDAQ-100' in v for v in universe.values())}\n"
             f"🟣 Dow Jones: {sum('DOW JONES' in v for v in universe.values())}\n"
             f"🔍 Unique symbols analyzed: {len(results)}\n⚠️ Failed downloads: {failed}\n\n"
             "📊 Technical Signals (AAOIFI eligible)\n"
             f"🟢 Strong BUY: {len(halal_strong)}\n🟡 Medium: {len(halal_medium)}\n\n"
-            "🎯 RSI Entry Filter\n"
-            f"🟢 Entry Ready: {len(entry_ready)}\n🟡 Caution: {len(caution)}\n"
-            f"🟠 Waiting / No Entry: {len(waiting)}\n\n"
+            "🎯 Entry Conditions\n"
+            f"🟢 Entry Ready: {len(entry_ready)}\n🟡 RSI Caution: {len(caution)}\n"
+            f"🟠 Waiting / Conditions incomplete: {len(waiting)}\n\n"
             "🕌 AAOIFI Screening\n"
             f"🟢 Eligible: {len(halal_strong) + len(halal_medium)}\n"
             f"🔴 Excluded: {len(haram)}\n🟡 Unknown: {len(unknown)}\n"
@@ -499,18 +520,20 @@ def scan_market():
     finally:
         scan_lock.release()
 
+
 def send_scan_results(report, recommendations):
     for chat_id in list(chat_ids):
         send_message(chat_id, report)
         for item in recommendations:
             send_recommendation_card(chat_id, item)
 
+
 def run_scan_and_send():
     report, recs = scan_market()
     send_scan_results(report, recs)
 
-# ---------------- Watchlist ----------------
 
+# ---------------- Watchlist ----------------
 def send_stock_details(chat_id, symbol):
     result = latest_results.get(symbol) or analyze_stock(symbol)
     if not result:
@@ -524,9 +547,11 @@ def send_stock_details(chat_id, symbol):
         f"📉 EMA50: ${result['ema50']:.2f}\n📈 MACD: {result['macd']:.4f}\n"
         f"📦 Volume: {result['volume_ratio']:.2f}x\n"
         f"🟢 الدعم: ${result['support']:.2f}\n🔴 المقاومة: ${result['resistance']:.2f}\n"
-        f"🕌 AAOIFI: {sharia_label(sharia)}\n{html.escape(result['rsi_label'])}"
+        f"🕌 AAOIFI: {sharia_label(sharia)}\n{html.escape(result['rsi_label'])}\n"
+        f"🔎 قرار الدخول: {'مكتملة الشروط' if result['entry_allowed'] else 'غير مكتملة الشروط'}"
     )
     send_message(chat_id, message, parse_mode="HTML")
+
 
 def handle_callback(callback):
     callback_id = callback.get("id")
@@ -555,12 +580,14 @@ def handle_callback(callback):
     else:
         answer_callback(callback_id, "طلب غير معروف")
 
+
 def send_watchlist(chat_id):
     items = get_watchlist(chat_id)
     if not items:
         send_message(chat_id, "⭐ قائمة المراقبة فارغة حالياً.")
         return
     send_message(chat_id, "⭐ قائمة الأسهم للمراقبة\n\n" + "\n".join("• " + s for s in items))
+
 
 def check_watchlist_alerts():
     if not scan_lock.acquire(blocking=False):
@@ -594,8 +621,8 @@ def check_watchlist_alerts():
     finally:
         scan_lock.release()
 
-# ---------------- Recommendation history commands ----------------
 
+# ---------------- Recommendation history commands ----------------
 def handle_recommendations(chat_id):
     records = load_recommendations()
     if not records:
@@ -612,9 +639,15 @@ def handle_recommendations(chat_id):
             f"الهدف: ${float(r.get('target', 0)):.2f}",
             f"الوقف: ${float(r.get('stop', 0)):.2f}",
             f"النتيجة: {float(r.get('profit_loss_pct', 0)):+.2f}%",
+            f"مدة التوصية: {int(r.get('trading_days_elapsed', 0))}/{int(r.get('valid_trading_days', 6))} جلسات",
+            f"المتبقي: {max(0, int(r.get('valid_trading_days', 6)) - int(r.get('trading_days_elapsed', 0)))} جلسات تداول",
+            f"المسافة للهدف: {max(0.0, (float(r.get('target', 0)) - float(r.get('current_price', r.get('entry', 0)))) / max(float(r.get('current_price', r.get('entry', 1))), 0.0001) * 100):.2f}%",
+            f"المسافة للوقف: {max(0.0, (float(r.get('current_price', r.get('entry', 0))) - float(r.get('stop', 0))) / max(float(r.get('current_price', r.get('entry', 1))), 0.0001) * 100):.2f}%",
+            f"آخر تحديث: {r.get('last_updated', '-')}",
             "──────────────"
         ])
     send_message(chat_id, "\n".join(lines))
+
 
 def handle_performance(chat_id):
     s = get_recommendation_summary()
@@ -625,12 +658,27 @@ def handle_performance(chat_id):
         f"🎯 حققت الهدف: {s['target_hit']}\n🛑 وقف الخسارة: {s['stop_hit']}\n"
         f"⏳ المنتهية: {s['expired']}\n⚠️ الملتبسة: {s['ambiguous']}\n"
         f"🏆 نسبة النجاح بين الهدف والوقف: {rate}\n\n"
-        "الحالات الملتبسة والمُنتهية لا تدخل في نسبة النجاح."
+        "الحالات الملتبسة والمنتهية لا تدخل في نسبة النجاح."
     )
+    if s.get("weekly"):
+        message += "\n\n📅 الأداء الأسبوعي (آخر 4 أسابيع)"
+        for key, value in sorted(s["weekly"].items(), reverse=True)[:4]:
+            wr = f"{value['success_rate']:.1f}%" if value["success_rate"] is not None else "-"
+            message += f"\n{key}: هدف {value['target_hit']} | وقف {value['stop_hit']} | نجاح {wr}"
+    if s.get("monthly"):
+        message += "\n\n🗓 الأداء الشهري (آخر 6 أشهر)"
+        for key, value in sorted(s["monthly"].items(), reverse=True)[:6]:
+            mr = f"{value['success_rate']:.1f}%" if value["success_rate"] is not None else "-"
+            message += f"\n{key}: هدف {value['target_hit']} | وقف {value['stop_hit']} | نجاح {mr}"
     send_message(chat_id, message)
 
-# ---------------- Individual stock analysis ----------------
 
+def handle_extend(chat_id, symbol):
+    ok, message = extend_recommendation(symbol)
+    send_message(chat_id, ("✅ " if ok else "⚠️ ") + message)
+
+
+# ---------------- Individual stock analysis ----------------
 def send_individual_analysis(chat_id, symbol):
     symbol = symbol.strip().upper().replace("$", "")
     if not symbol or len(symbol) > 10 or not symbol.replace("-", "").replace(".", "").isalnum():
@@ -643,7 +691,7 @@ def send_individual_analysis(chat_id, symbol):
         return
     sharia = check_sharia(symbol)
     price = result["price"]
-    if result["entry_allowed"]:
+    if result["entry_allowed"] and sharia == "HALAL":
         decision = "🟢 شراء | BUY"
         levels = f"الدخول: ${price:.2f}\nالهدف النظري: ${price*1.10:.2f} (+10%)\nوقف الخسارة النظري: ${price*0.95:.2f} (-5%)"
     elif result["trend_down"] and result["macd"] < result["macd_signal"] and result["rsi"] < 45:
@@ -651,9 +699,9 @@ def send_individual_analysis(chat_id, symbol):
         levels = "⛔ لا توجد فرصة دخول حالياً."
     else:
         decision = "🟡 انتظار | WAIT"
-        levels = "⏳ انتظر اكتمال شروط الشراء."
+        levels = "⏳ انتظر اكتمال شروط الشراء أو تحقق الفلترة الشرعية."
     message = (
-        f"📊 <b>تحليل {html.escape(symbol)} — Swing V8</b>\n━━━━━━━━━━━━━━\n"
+        f"📊 <b>تحليل {html.escape(symbol)} — Swing V9</b>\n━━━━━━━━━━━━━━\n"
         f"💵 السعر: ${price:.2f}\n📈 الاتجاه: {'صاعد' if result['trend_up'] else ('هابط' if result['trend_down'] else 'عرضي / مختلط')}\n"
         f"📊 التقييم: {result['score']}/100\n📉 RSI(14): {result['rsi']:.1f}\n"
         f"📈 MACD: {result['macd']:.4f} | Signal: {result['macd_signal']:.4f}\n"
@@ -665,10 +713,11 @@ def send_individual_analysis(chat_id, symbol):
     )
     send_message(chat_id, message, parse_mode="HTML")
 
-# ---------------- Menu and commands ----------------
 
+# ---------------- Menu and commands ----------------
 def language_of(chat_id):
     return user_languages.get(str(chat_id), "ar")
+
 
 def main_menu_keyboard(chat_id):
     if language_of(chat_id) == "en":
@@ -687,16 +736,18 @@ def main_menu_keyboard(chat_id):
         ]
     return {"keyboard": rows, "resize_keyboard": True, "is_persistent": True}
 
+
 def show_main_menu(chat_id):
     send_message(
         chat_id,
-        "👋 أهلاً بك في US Stocks Scanner V8\n\n"
+        "👋 أهلاً بك في US Stocks Scanner V9\n\n"
         "📊 الأسواق: Nasdaq-100 + Dow Jones\n"
         "📈 الاستراتيجية: Swing Trading\n🕌 الفلترة الشرعية: AAOIFI\n"
         "📋 سجل التوصيات وأداؤها متاحان من القائمة.\n"
         "⚠️ التداول الفعلي غير مفعّل.",
         reply_markup=main_menu_keyboard(chat_id)
     )
+
 
 def handle_start(chat_id):
     register_chat(chat_id)
@@ -710,21 +761,24 @@ def handle_start(chat_id):
     else:
         show_main_menu(chat_id)
 
+
 def request_stock_analysis(chat_id):
     pending_analysis[str(chat_id)] = True
     save_json(PENDING_ANALYSIS_FILE, pending_analysis)
     send_message(chat_id, "أرسل رمز السهم الأمريكي، مثال: AAPL أو NVDA.")
 
+
 def handle_status(chat_id):
     s = get_recommendation_summary()
     send_message(
         chat_id,
-        "📊 US Stocks Scanner V8\n\n"
+        "📊 US Stocks Scanner V9\n\n"
         f"👥 المشتركون: {len(chat_ids)}\n📂 المراكز الافتراضية: {len(positions)}\n"
         f"⭐ قائمة المراقبة: {len(get_watchlist(chat_id))}\n"
         f"📋 التوصيات المسجلة: {s['total']}\n🟢 التوصيات النشطة: {s['active']}\n"
         "🕌 AAOIFI: Mizan\n⚠️ لا يوجد تنفيذ تداول فعلي."
     )
+
 
 def handle_scan(chat_id):
     register_chat(chat_id)
@@ -733,6 +787,7 @@ def handle_scan(chat_id):
         return
     send_message(chat_id, "🔎 بدأ فحص Nasdaq-100 وDow Jones. ستصلك النتائج بعد اكتمال التحليل.")
     threading.Thread(target=run_scan_and_send, daemon=True).start()
+
 
 def handle_update(update):
     try:
@@ -751,7 +806,7 @@ def handle_update(update):
 
         if command == "/start":
             handle_start(chat_id); return
-        if command in ("/scan",) or text in ("🔎 فحص السوق", "🔎 Scan Market"):
+        if command == "/scan" or text in ("🔎 فحص السوق", "🔎 Scan Market"):
             handle_scan(chat_id); return
         if command in ("/status",) or text in ("📈 حالة البوت", "📈 Bot Status"):
             register_chat(chat_id); handle_status(chat_id); return
@@ -761,6 +816,12 @@ def handle_update(update):
             register_chat(chat_id); handle_recommendations(chat_id); return
         if command == "/performance" or text in ("📊 أداء التوصيات", "📊 Performance"):
             register_chat(chat_id); handle_performance(chat_id); return
+        if command == "/extend":
+            if len(text.split()) != 2:
+                send_message(chat_id, "الاستخدام: /extend AAPL")
+            else:
+                handle_extend(chat_id, text.split()[1])
+            return
         if text in ("📊 تحليل سهم", "📊 Analyze Stock"):
             request_stock_analysis(chat_id); return
         if text in ("🌐 English", "🌐 العربية"):
@@ -779,10 +840,10 @@ def handle_update(update):
     except Exception:
         logger.exception("Telegram update handling failed")
 
-# ---------------- Scheduler ----------------
 
+# ---------------- Scheduler ----------------
 def scheduler_loop():
-    logger.info("V8 scheduler started")
+    logger.info("V9 scheduler started")
     ny = ZoneInfo("America/New_York")
     while True:
         try:
@@ -793,7 +854,6 @@ def scheduler_loop():
                 if check_watchlist_alerts():
                     watch_schedule["last_run_date"] = today
                     save_json(WATCH_SCHEDULE_FILE, watch_schedule)
-                # Update tracked recommendation prices once daily after the scan time.
                 try:
                     update_recommendation_prices()
                 except Exception:
@@ -802,21 +862,27 @@ def scheduler_loop():
             logger.exception("Scheduler loop error")
         time.sleep(60)
 
+
 def start_scheduler():
     global scheduler_started
     if scheduler_started:
         return
     scheduler_started = True
-    threading.Thread(target=scheduler_loop, daemon=True, name="V8Scheduler").start()
+    threading.Thread(target=scheduler_loop, daemon=True, name="V9Scheduler").start()
+
 
 # ---------------- Flask webhook ----------------
-
 @app.route("/", methods=["GET"])
 def home():
-    return "US Stocks Scanner V8 is running."
+    return "US Stocks Scanner V9 is running."
+
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
+    if TELEGRAM_WEBHOOK_SECRET:
+        supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if supplied != TELEGRAM_WEBHOOK_SECRET:
+            return "Forbidden", 403
     try:
         update = request.get_json(silent=True)
         if update:
@@ -826,22 +892,27 @@ def webhook():
         logger.exception("Webhook error")
         return "ERROR", 500
 
+
 def setup_webhook():
     if not TELEGRAM_TOKEN or not RENDER_EXTERNAL_URL:
         logger.error("Missing TELEGRAM_BOT_TOKEN or RENDER_EXTERNAL_URL")
         return
     try:
+        payload = {
+            "url": f"{RENDER_EXTERNAL_URL}/webhook",
+            "allowed_updates": ["message", "callback_query"]
+        }
+        if TELEGRAM_WEBHOOK_SECRET:
+            payload["secret_token"] = TELEGRAM_WEBHOOK_SECRET
         response = requests.post(
             f"{TELEGRAM_API}/setWebhook",
-            json={
-                "url": f"{RENDER_EXTERNAL_URL}/webhook",
-                "allowed_updates": ["message", "callback_query"]
-            },
+            json=payload,
             timeout=20
         )
         logger.info("Webhook response: %s", response.text)
     except Exception:
         logger.exception("Webhook setup failed")
+
 
 setup_webhook()
 start_scheduler()
