@@ -4,4 +4,4 @@ gunicorn
 yfinance
 pandas
 lxml
-psycopg[binary]
+psycopg[binary]==3.2.12
