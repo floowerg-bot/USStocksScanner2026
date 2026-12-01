@@ -97,7 +97,7 @@ def _ensure_database():
 
                 count = cur.fetchone()[0]
 
-                # Import existing JSON records once, if the database is empty.
+                # Import existing JSON records once, if database is empty.
                 if count == 0:
                     legacy_records = _read_legacy_file()
 
@@ -124,6 +124,36 @@ def _ensure_database():
 
         DB_READY = True
         logger.info("Neon database initialized successfully")
+
+
+def initialize_database():
+    """
+    Initialize and verify Neon PostgreSQL at bot startup.
+    """
+
+    if not DATABASE_URL:
+        raise RuntimeError(
+            "DATABASE_URL is missing. Neon database is required."
+        )
+
+    logger.info("Connecting to Neon database...")
+
+    _ensure_database()
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT COUNT(*)
+                FROM recommendations
+            """)
+            count = cur.fetchone()[0]
+
+    logger.info(
+        "Neon database ready. Recommendations count: %s",
+        count
+    )
+
+    return count
 
 
 def load_recommendations():
