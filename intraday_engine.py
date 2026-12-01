@@ -1,11 +1,21 @@
-"""
-INTRADAY ENGINE V1.3
 
-Alpaca IEX market data + Signals V1.3 + Risk V1.3.
+"""
+INTRADAY ENGINE V1.4
+
+Alpaca IEX market data
+Signals V1.4
+Risk V1.4
 
 Independent from Swing V10.
 Read-only API access.
 No orders are submitted.
+
+IMPORTANT:
+- No POST, PATCH or DELETE requests.
+- BUY candidates require full risk validation.
+- SELL signals are analytical only until short margin
+  requirements are independently verified.
+- Missing daily P/L blocks execution candidates.
 """
 
 import os
@@ -77,7 +87,6 @@ SESSION_LIMIT = 1000
 
 CANDLE_CLOSE_BUFFER_SECONDS = 2
 
-# Age is measured from candle CLOSE time, not its start timestamp.
 MAX_CANDLE_AGE_SECONDS = {
     "1Min": 180,
     "5Min": 480,
@@ -89,6 +98,12 @@ MIN_SESSION_BARS = 2
 CLOSE_BEFORE_MARKET_END_MINUTES = 10
 
 MAX_CLOCK_DIFFERENCE_SECONDS = 300
+
+RISK_PER_TRADE = 0.005
+MAX_OPEN_POSITIONS = 3
+
+# Short execution remains disabled pending margin verification.
+SHORT_EXECUTION_ENABLED = False
 
 
 # ==========================================================
@@ -199,8 +214,7 @@ def _get(url, params=None, timeout=20):
     """
     GET-only helper.
 
-    No POST, PATCH, DELETE or order-submission endpoint
-    is used anywhere in this engine.
+    No order-submission endpoint is used.
     """
 
     response = SESSION.get(
@@ -247,21 +261,21 @@ def get_paper_account():
     if not math.isfinite(buying_power) or buying_power < 0:
         raise ValueError("Invalid account buying power")
 
-    account = {
+    return {
         "status": payload.get("status"),
         "currency": payload.get("currency"),
         "equity": equity,
         "cash": cash,
         "buying_power": buying_power,
+
         "trading_blocked": _parse_bool(
             payload.get("trading_blocked", False)
         ),
+
         "shorting_enabled": _parse_bool(
             payload.get("shorting_enabled", False)
         ),
     }
-
-    return account
 
 
 # ==========================================================
@@ -271,8 +285,6 @@ def get_paper_account():
 def get_open_positions():
     """
     Read-only positions endpoint.
-
-    Returns actual non-zero positions.
     """
 
     payload = _get(
@@ -312,15 +324,72 @@ def get_open_positions():
         if quantity == 0:
             continue
 
+        try:
+            unrealized_pl = float(
+                item.get("unrealized_pl", 0)
+            )
+        except (TypeError, ValueError):
+            unrealized_pl = None
+
         positions.append({
             "symbol": symbol,
             "qty": quantity,
             "side": item.get("side"),
             "market_value": item.get("market_value"),
-            "unrealized_pl": item.get("unrealized_pl"),
+            "unrealized_pl": unrealized_pl,
         })
 
     return positions
+
+
+# ==========================================================
+# DAILY P/L VALIDATION
+# ==========================================================
+
+def validate_daily_pnl(daily_pnl):
+    """
+    Validate externally supplied session P/L.
+
+    The caller must supply realized plus unrealized
+    session P/L.
+
+    Missing or invalid P/L is not treated as zero.
+    """
+
+    if daily_pnl is None:
+        return False, None, "Daily P/L is unavailable"
+
+    if not _finite_number(daily_pnl):
+        return False, None, "Daily P/L is invalid"
+
+    return True, float(daily_pnl), "Daily P/L available"
+
+
+def calculate_positions_unrealized_pnl(positions):
+    """
+    Sum unrealized P/L from current Alpaca positions.
+
+    This is NOT the full daily P/L.
+    It does not include realized P/L from closed trades.
+    """
+
+    if not isinstance(positions, list):
+        return None
+
+    total = 0.0
+
+    for position in positions:
+        if not isinstance(position, dict):
+            return None
+
+        value = position.get("unrealized_pl")
+
+        if not _finite_number(value):
+            return None
+
+        total += float(value)
+
+    return round(total, 4)
 
 
 # ==========================================================
@@ -330,9 +399,6 @@ def get_open_positions():
 def get_asset_details(symbol):
     """
     Read-only asset lookup.
-
-    Used to confirm that the stock is tradable and,
-    for SELL/short signals, shortable and easy to borrow.
     """
 
     symbol = _valid_symbol(symbol)
@@ -349,15 +415,19 @@ def get_asset_details(symbol):
     return {
         "symbol": symbol,
         "status": payload.get("status"),
+
         "tradable": _parse_bool(
             payload.get("tradable", False)
         ),
+
         "shortable": _parse_bool(
             payload.get("shortable", False)
         ),
+
         "easy_to_borrow": _parse_bool(
             payload.get("easy_to_borrow", False)
         ),
+
         "fractionable": _parse_bool(
             payload.get("fractionable", False)
         ),
@@ -372,8 +442,7 @@ def validate_asset_for_direction(
     """
     Conservative eligibility check.
 
-    SELL means opening a short position in this engine,
-    because symbols with an existing position are skipped.
+    SELL represents opening a short position in this engine.
     """
 
     if direction not in ("BUY", "SELL"):
@@ -386,6 +455,11 @@ def validate_asset_for_direction(
         return False, "Asset is not active"
 
     if direction == "SELL":
+        if not SHORT_EXECUTION_ENABLED:
+            return False, (
+                "Short execution is disabled pending margin verification"
+            )
+
         if not account.get("shorting_enabled", False):
             return False, "Account short selling is not enabled"
 
@@ -466,8 +540,7 @@ def is_opening_range_period(now=None):
 def is_regular_session(now=None, market_clock=None):
     """
     Requires a valid Alpaca clock response.
-
-    Missing timestamps or stale clock data fail closed.
+    Missing or stale clock data fails closed.
     """
 
     now = _as_ny(now)
@@ -738,8 +811,8 @@ def remove_unclosed_candle(
     """
     Alpaca timestamps identify candle start time.
 
-    A candle is accepted only after its full duration
-    plus the configured close buffer has elapsed.
+    Accept only candles whose complete duration plus
+    close buffer has elapsed.
     """
 
     if df is None or df.empty:
@@ -807,9 +880,6 @@ def validate_candle_freshness(
 ):
     """
     Freshness is measured from candle close time.
-
-    This avoids treating the candle's start timestamp
-    as though it were its completion time.
     """
 
     if df is None or df.empty:
@@ -910,9 +980,6 @@ def filter_current_session_bars(
 ):
     """
     Keeps today's New York regular-session bars only.
-
-    market_close can be supplied from Alpaca clock
-    to support early-close sessions.
     """
 
     if df is None or df.empty:
@@ -969,9 +1036,6 @@ def filter_regular_session_history(
 ):
     """
     Keeps regular-session candles across historical dates.
-
-    Premarket and after-hours candles are excluded from
-    the technical indicator and breakout calculations.
     """
 
     if df is None or df.empty:
@@ -1046,7 +1110,9 @@ def validate_timeframe_synchronization(
     bars_15m
 ):
     """
-    Compares candle close times rather than candle start times.
+    Must match intraday_signals.py V1.4.
+
+    Compare candle close times, not start timestamps.
     """
 
     frames = {
@@ -1077,21 +1143,25 @@ def validate_timeframe_synchronization(
     latest_5m = close_times["5m"]
     latest_15m = close_times["15m"]
 
-    # The 1m entry frame should not be materially older
-    # than the 5m signal frame.
-    if latest_1m < latest_5m - pd.Timedelta(minutes=2):
-        return False, "1m data is older than 5m data"
+    if latest_1m < latest_5m:
+        return False, (
+            "1m candle closes before 5m signal candle"
+        )
 
-    if latest_1m > latest_5m + pd.Timedelta(minutes=7):
-        return False, "1m and 5m data are not synchronized"
+    if latest_1m > latest_5m + pd.Timedelta(minutes=2):
+        return False, (
+            "1m and 5m data are not synchronized"
+        )
 
-    # 15m trend data may naturally lag the 1m frame,
-    # but it must not be excessively old.
-    if latest_1m < latest_15m - pd.Timedelta(minutes=2):
-        return False, "15m data is newer than expected"
+    if latest_15m > latest_1m:
+        return False, (
+            "15m trend data is newer than entry data"
+        )
 
-    if latest_1m > latest_15m + pd.Timedelta(minutes=20):
-        return False, "15m trend data is too old"
+    if latest_1m - latest_15m > pd.Timedelta(minutes=20):
+        return False, (
+            "15m trend data is too old"
+        )
 
     return True, "Timeframes synchronized"
 
@@ -1133,11 +1203,14 @@ def analyze_stock(
     """
     Analyze one symbol.
 
-    session_start_equity must be the actual equity
-    recorded at the beginning of the current session.
+    session_start_equity:
+        Actual account equity recorded at session start.
 
-    daily_pnl must include realized and unrealized
-    P/L for the current session.
+    daily_pnl:
+        Externally calculated realized + unrealized
+        session P/L.
+
+    Missing daily P/L blocks execution candidates.
 
     No orders are submitted.
     """
@@ -1197,17 +1270,35 @@ def analyze_stock(
         current_daily_pnl=daily_pnl,
     )
 
+    daily_pnl_valid, normalized_daily_pnl, pnl_message = (
+        validate_daily_pnl(daily_pnl)
+    )
+
     base_result = {
         "symbol": symbol,
         "timestamp": now.isoformat(),
         "market_timezone": "America/New_York",
         "data_feed": DATA_FEED,
-        "current_account_equity": float(account["equity"]),
-        "session_start_equity": float(session_start_equity),
+
+        "current_account_equity": float(
+            account["equity"]
+        ),
+
+        "session_start_equity": float(
+            session_start_equity
+        ),
+
+        "daily_pnl": normalized_daily_pnl,
+        "daily_pnl_available": daily_pnl_valid,
+
         "open_positions": open_position_count,
+
         "daily_loss_guard": daily_guard,
+
         "execution_candidate": False,
         "order_submitted": False,
+
+        "execution_mode": "READ_ONLY",
     }
 
     # ------------------------------------------------------
@@ -1256,7 +1347,7 @@ def analyze_stock(
             "WAIT",
         )
 
-    if open_position_count >= 3:
+    if open_position_count >= MAX_OPEN_POSITIONS:
         return _blocked_result(
             base_result,
             "MAX_POSITIONS_REACHED",
@@ -1332,7 +1423,7 @@ def analyze_stock(
     )
 
     # ------------------------------------------------------
-    # Filter current session VWAP bars
+    # Filter current-session VWAP bars
     # ------------------------------------------------------
 
     market_close = get_market_close_time(
@@ -1450,6 +1541,7 @@ def analyze_stock(
 
     result["status"] = "ANALYZED"
     result["data_quality"] = freshness
+
     result["session_vwap_data"] = {
         "valid": True,
         "bars": len(session_bars_5m),
@@ -1503,8 +1595,47 @@ def analyze_stock(
         return result
 
     # ------------------------------------------------------
+    # Short execution safety
+    # ------------------------------------------------------
+
+    if direction == "SELL":
+        result["status"] = "SHORT_REVIEW_REQUIRED"
+
+        result["short_execution"] = {
+            "enabled": False,
+            "asset_check_performed": False,
+            "reason": (
+                "Short execution is disabled pending "
+                "independent margin and buying-power verification"
+            ),
+        }
+
+        result["risk_check"] = {
+            "approved": False,
+            "reasons": [
+                "Short margin and buying power requirements "
+                "have not been independently verified"
+            ],
+        }
+
+        result["execution_candidate"] = False
+        result["order_submitted"] = False
+
+        return result
+
+    # ------------------------------------------------------
     # Daily loss protection
     # ------------------------------------------------------
+
+    if not daily_pnl_valid:
+        result["status"] = "DAILY_PNL_UNAVAILABLE"
+
+        result["risk_check"] = {
+            "approved": False,
+            "reasons": [pnl_message],
+        }
+
+        return result
 
     if daily_guard["blocked"]:
         result["risk_check"] = {
@@ -1529,7 +1660,6 @@ def analyze_stock(
     )
 
     # Use confirmed 1m entry price.
-    # Do not use the older 5m reference price.
     entry = result.get("entry_price")
 
     atr = result.get("atr")
@@ -1576,50 +1706,59 @@ def analyze_stock(
     # Calculate stop and target
     # ------------------------------------------------------
 
-    try:
-        levels = calculate_trade_levels(
-            direction=direction,
-            entry_price=entry,
-            atr=atr,
-            support=result.get("support"),
-            resistance=result.get("resistance"),
-            risk_reward=2.0,
-        )
+    levels = calculate_trade_levels(
+        direction=direction,
+        entry_price=entry,
+        atr=atr,
+        support=result.get("support"),
+        resistance=result.get("resistance"),
+        risk_reward=2.0,
+    )
 
-    except (ValueError, TypeError) as exc:
+    if not levels.get("valid", False):
         result["risk_check"] = {
             "approved": False,
             "reasons": [
-                f"Trade level calculation failed: {exc}"
+                levels.get(
+                    "reason",
+                    "Trade level calculation failed",
+                )
             ],
         }
+
+        result["trade_levels"] = levels
 
         return result
 
     # ------------------------------------------------------
-    # Calculate size using current account equity
+    # Calculate position size
     # ------------------------------------------------------
 
-    try:
-        size = calculate_position_size(
-            account_equity=current_equity,
-            entry_price=levels["entry"],
-            stop_price=levels["stop_loss"],
-            direction=direction,
-        )
+    size = calculate_position_size(
+        account_equity=current_equity,
+        entry_price=levels["entry"],
+        stop_price=levels["stop_loss"],
+        direction=direction,
+    )
 
-    except (ValueError, TypeError) as exc:
+    if not size.get("valid", False):
         result["risk_check"] = {
             "approved": False,
             "reasons": [
-                f"Position sizing failed: {exc}"
+                size.get(
+                    "reason",
+                    "Position sizing failed",
+                )
             ],
         }
+
+        result["trade_levels"] = levels
+        result["position_size"] = size
 
         return result
 
     # ------------------------------------------------------
-    # Cap size by available buying power
+    # BUY buying-power cap
     # ------------------------------------------------------
 
     buying_power_shares = math.floor(
@@ -1645,12 +1784,12 @@ def analyze_stock(
 
     size["actual_risk"] = round(
         approved_shares * levels["risk_per_share"],
-        2,
+        4,
     )
 
     size["position_notional"] = round(
         approved_shares * levels["entry"],
-        2,
+        4,
     )
 
     size["buying_power_limited"] = bool(
@@ -1667,9 +1806,12 @@ def analyze_stock(
         else None
     )
 
-    # Final defensive check on actual risk.
+    # ------------------------------------------------------
+    # Final actual-risk validation
+    # ------------------------------------------------------
+
     risk_limit = (
-        current_equity * 0.005
+        current_equity * RISK_PER_TRADE
     )
 
     if size["actual_risk"] > risk_limit + 0.01:
@@ -1677,6 +1819,19 @@ def analyze_stock(
             "approved": False,
             "reasons": [
                 "Actual position risk exceeds 0.5% limit"
+            ],
+        }
+
+        result["trade_levels"] = levels
+        result["position_size"] = size
+
+        return result
+
+    if size["shares"] <= 0:
+        result["risk_check"] = {
+            "approved": False,
+            "reasons": [
+                "Insufficient buying power or calculated size is zero"
             ],
         }
 
@@ -1693,33 +1848,32 @@ def analyze_stock(
         signal=direction,
         account_equity=current_equity,
         open_positions=open_position_count,
-        daily_pnl=daily_pnl,
+        daily_pnl=normalized_daily_pnl,
         entry_price=levels["entry"],
         stop_price=levels["stop_loss"],
         target_price=levels["target"],
         session_start_equity=session_start_equity,
     )
 
-    if size["shares"] <= 0:
-        risk_check["approved"] = False
-
-        risk_check["reasons"].append(
-            "Insufficient buying power or calculated size is zero"
-        )
-
     result["trade_levels"] = levels
     result["position_size"] = size
     result["risk_check"] = risk_check
 
-    # Analytical candidate only.
+    # ------------------------------------------------------
+    # Execution candidate
+    # ------------------------------------------------------
+
     result["execution_candidate"] = bool(
         risk_check["approved"]
         and size["shares"] > 0
         and not account.get("trading_blocked", False)
         and asset_valid
+        and daily_pnl_valid
+        and direction == "BUY"
     )
 
     result["order_submitted"] = False
+    result["execution_mode"] = "READ_ONLY"
 
     return result
 
@@ -1737,18 +1891,25 @@ def scan_watchlist(
     """
     Scan up to 30 symbols.
 
-    session_start_equity must be supplied externally.
-    It must be the actual equity at session start.
+    session_start_equity:
+        Must be the actual equity recorded at the
+        beginning of the current trading session.
 
-    daily_pnl must include realized and unrealized P/L.
+    daily_pnl:
+        Must include realized and unrealized P/L
+        for the current session.
 
-    Account, positions and market clock are fetched once
-    and reused across the scan.
+    Neither value is automatically invented or
+    replaced with current account equity.
+
+    Account, positions and market clock are fetched once.
 
     No Telegram messages or orders are sent.
     """
 
-    now = _as_ny(now)
+    fixed_time = now is not None
+
+    scan_now = _as_ny(now)
 
     if not _positive(session_start_equity):
         raise ValueError(
@@ -1773,7 +1934,7 @@ def scan_watchlist(
     symbols = clean_symbols[:MAX_SYMBOLS]
 
     # ------------------------------------------------------
-    # Fetch shared account information once
+    # Shared account information
     # ------------------------------------------------------
 
     account = get_paper_account()
@@ -1785,15 +1946,39 @@ def scan_watchlist(
         current_daily_pnl=daily_pnl,
     )
 
+    daily_pnl_valid, normalized_daily_pnl, pnl_message = (
+        validate_daily_pnl(daily_pnl)
+    )
+
+    positions_unrealized_pnl = (
+        calculate_positions_unrealized_pnl(
+            positions
+        )
+    )
+
     results = []
+
+    # ------------------------------------------------------
+    # Scan each symbol
+    # ------------------------------------------------------
 
     for symbol in symbols:
         try:
+            # Use a fresh time for each symbol when
+            # running a live scan.
+            #
+            # Explicit test time remains fixed.
+            symbol_now = (
+                scan_now
+                if fixed_time
+                else _as_ny()
+            )
+
             result = analyze_stock(
                 symbol=symbol,
                 session_start_equity=session_start_equity,
-                daily_pnl=daily_pnl,
-                now=now,
+                daily_pnl=normalized_daily_pnl,
+                now=symbol_now,
                 account=account,
                 positions=positions,
                 market_clock=market_clock,
@@ -1813,6 +1998,7 @@ def scan_watchlist(
                 "signal": "AVOID",
                 "execution_candidate": False,
                 "order_submitted": False,
+                "execution_mode": "READ_ONLY",
                 "error": "Alpaca data request failed",
             })
 
@@ -1828,6 +2014,7 @@ def scan_watchlist(
                 "signal": "AVOID",
                 "execution_candidate": False,
                 "order_submitted": False,
+                "execution_mode": "READ_ONLY",
                 "error": "Stock analysis failed",
             })
 
@@ -1836,23 +2023,50 @@ def scan_watchlist(
     )
 
     return {
-        "timestamp": now.isoformat(),
+        "timestamp": scan_now.isoformat(),
         "market_timezone": "America/New_York",
         "data_feed": DATA_FEED,
+
         "symbols_scanned": len(symbols),
+
         "current_account_equity": account["equity"],
-        "session_start_equity": float(session_start_equity),
+        "session_start_equity": float(
+            session_start_equity
+        ),
+
         "buying_power": account["buying_power"],
+
         "open_positions": len(positions),
+
+        "positions_unrealized_pnl": (
+            positions_unrealized_pnl
+        ),
+
+        "daily_pnl": normalized_daily_pnl,
+        "daily_pnl_available": daily_pnl_valid,
+
+        "daily_pnl_message": pnl_message,
         "daily_loss_guard": daily_guard,
+
+        "session_equity_available": True,
+
+        "short_execution_enabled": (
+            SHORT_EXECUTION_ENABLED
+        ),
+
+        "execution_mode": "READ_ONLY",
+
         "market_open": bool(
             market_clock.get("is_open", False)
         ),
+
         "market_close": (
             close_time.isoformat()
             if close_time is not None
             else market_clock.get("next_close")
         ),
+
         "results": results,
+
         "orders_submitted": 0,
-        }
+    }
