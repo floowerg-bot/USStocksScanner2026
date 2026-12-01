@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import threading
+import uuid
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -12,7 +13,6 @@ from psycopg.types.json import Jsonb
 
 logger = logging.getLogger(__name__)
 
-DATABASE_URL = os.getenv("DATABASE_URL")
 RECOMMENDATIONS_FILE = os.getenv(
     "RECOMMENDATIONS_FILE", "recommendations.json"
 )
@@ -22,6 +22,12 @@ DB_INIT_LOCK = threading.Lock()
 DB_READY = False
 
 NY = ZoneInfo("America/New_York")
+
+TARGET_PCT = 0.10
+STOP_PCT = 0.05
+DEFAULT_VALIDITY_DAYS = 6
+MAX_VALIDITY_DAYS = 10
+
 ACTIVE_STATUSES = ("ACTIVE",)
 
 
@@ -29,36 +35,59 @@ def _now():
     return datetime.now(timezone.utc)
 
 
+def _now_ny():
+    return datetime.now(NY)
+
+
+def _iso(value):
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
+
+
 def _parse_dt(value):
+    if not value:
+        return None
+
     try:
         result = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         if result.tzinfo is None:
             result = result.replace(tzinfo=timezone.utc)
-        return result
-    except Exception:
+        return result.astimezone(timezone.utc)
+    except (TypeError, ValueError):
         return None
 
 
-# --------------------------------------------------
-# Database
-# --------------------------------------------------
+def _database_url():
+    value = os.getenv("DATABASE_URL", "").strip()
+
+    if not value:
+        raise RuntimeError(
+            "DATABASE_URL is missing. Neon database is required."
+        )
+
+    return value
+
 
 def _connect():
-    if not DATABASE_URL:
-        raise RuntimeError("DATABASE_URL is not configured")
-
     return psycopg.connect(
-        DATABASE_URL,
+        _database_url(),
         connect_timeout=15,
     )
 
 
 def _read_legacy_file():
+    if not os.path.exists(RECOMMENDATIONS_FILE):
+        return {}
+
     try:
         with open(RECOMMENDATIONS_FILE, "r", encoding="utf-8") as file:
             data = json.load(file)
-            return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+
+        return data if isinstance(data, dict) else {}
+
+    except Exception:
+        logger.exception("Could not read legacy recommendations file")
         return {}
 
 
@@ -86,7 +115,7 @@ def _ensure_database():
 
                 cur.execute("""
                     CREATE INDEX IF NOT EXISTS
-                    idx_recommendations_symbol
+                    recommendations_symbol_idx
                     ON recommendations(symbol)
                 """)
 
@@ -97,13 +126,23 @@ def _ensure_database():
 
                 count = cur.fetchone()[0]
 
-                # Import existing JSON records once, if database is empty.
                 if count == 0:
-                    legacy_records = _read_legacy_file()
+                    legacy = _read_legacy_file()
 
-                    for record_id, record in legacy_records.items():
+                    for record_id, record in legacy.items():
                         if not isinstance(record, dict):
                             continue
+
+                        symbol = str(
+                            record.get("symbol", "")
+                        ).upper().strip()
+
+                        if not symbol:
+                            continue
+
+                        status = str(
+                            record.get("status", "ACTIVE")
+                        ).upper()
 
                         cur.execute("""
                             INSERT INTO recommendations
@@ -112,54 +151,34 @@ def _ensure_database():
                             ON CONFLICT (id) DO NOTHING
                         """, (
                             str(record_id),
-                            str(record.get("symbol", "")).upper(),
-                            str(record.get("status", "ACTIVE")),
+                            symbol,
+                            status,
                             Jsonb(record),
                         ))
-
-                    if legacy_records:
-                        logger.info(
-                            "Imported legacy recommendations into Neon"
-                        )
 
         DB_READY = True
         logger.info("Neon database initialized successfully")
 
 
 def initialize_database():
-    """
-    Initialize and verify Neon PostgreSQL at bot startup.
-    """
-
-    if not DATABASE_URL:
-        raise RuntimeError(
-            "DATABASE_URL is missing. Neon database is required."
-        )
-
-    logger.info("Connecting to Neon database...")
+    """Initialize Neon and verify the recommendations table."""
 
     _ensure_database()
 
     with _connect() as conn:
         with conn.cursor() as cur:
-            cur.execute("""
-                SELECT COUNT(*)
-                FROM recommendations
-            """)
+            cur.execute("SELECT COUNT(*) FROM recommendations")
             count = cur.fetchone()[0]
 
     logger.info(
-        "Neon database ready. Recommendations count: %s",
-        count
+        "Neon database ready; recommendations=%s",
+        count,
     )
 
     return count
 
 
 def load_recommendations():
-    if not DATABASE_URL:
-        return _read_legacy_file()
-
     _ensure_database()
 
     with _connect() as conn:
@@ -167,534 +186,582 @@ def load_recommendations():
             cur.execute("""
                 SELECT id, record_data
                 FROM recommendations
+                ORDER BY created_at DESC
             """)
 
             rows = cur.fetchall()
 
-    return {
-        record_id: record_data
-        for record_id, record_data in rows
-    }
+    result = {}
+
+    for record_id, record in rows:
+        if isinstance(record, str):
+            try:
+                record = json.loads(record)
+            except json.JSONDecodeError:
+                continue
+
+        if isinstance(record, dict):
+            result[str(record_id)] = record
+
+    return result
 
 
-def save_recommendations(data):
-    if not DATABASE_URL:
-        temp_file = RECOMMENDATIONS_FILE + ".tmp"
+def save_recommendations(records):
+    """Save a complete recommendations dictionary to Neon."""
 
-        with open(temp_file, "w", encoding="utf-8") as file:
-            json.dump(data, file, ensure_ascii=False, indent=2)
-            file.flush()
-            os.fsync(file.fileno())
-
-        os.replace(temp_file, RECOMMENDATIONS_FILE)
-        return
+    if not isinstance(records, dict):
+        raise ValueError("Recommendations must be a dictionary")
 
     _ensure_database()
 
+    with RECOMMENDATION_LOCK:
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                for record_id, record in records.items():
+                    if not isinstance(record, dict):
+                        continue
+
+                    symbol = str(
+                        record.get("symbol", "")
+                    ).upper().strip()
+
+                    if not symbol:
+                        continue
+
+                    status = str(
+                        record.get("status", "ACTIVE")
+                    ).upper()
+
+                    cur.execute("""
+                        INSERT INTO recommendations
+                            (id, symbol, status, record_data)
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (id)
+                        DO UPDATE SET
+                            symbol = EXCLUDED.symbol,
+                            status = EXCLUDED.status,
+                            record_data = EXCLUDED.record_data
+                    """, (
+                        str(record_id),
+                        symbol,
+                        status,
+                        Jsonb(record),
+                    ))
+
+
+def _save_one(record_id, record):
+    _ensure_database()
+
+    symbol = str(record.get("symbol", "")).upper().strip()
+    status = str(record.get("status", "ACTIVE")).upper()
+
+    if not symbol:
+        raise ValueError("Recommendation symbol is missing")
+
     with _connect() as conn:
         with conn.cursor() as cur:
-            for record_id, record in data.items():
-                cur.execute("""
-                    INSERT INTO recommendations
-                        (id, symbol, status, record_data)
-                    VALUES (%s, %s, %s, %s)
-                    ON CONFLICT (id)
-                    DO UPDATE SET
-                        symbol = EXCLUDED.symbol,
-                        status = EXCLUDED.status,
-                        record_data = EXCLUDED.record_data
-                """, (
-                    str(record_id),
-                    str(record.get("symbol", "")).upper(),
-                    str(record.get("status", "ACTIVE")),
-                    Jsonb(record),
-                ))
+            cur.execute("""
+                INSERT INTO recommendations
+                    (id, symbol, status, record_data)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (id)
+                DO UPDATE SET
+                    symbol = EXCLUDED.symbol,
+                    status = EXCLUDED.status,
+                    record_data = EXCLUDED.record_data
+            """, (
+                str(record_id),
+                symbol,
+                status,
+                Jsonb(record),
+            ))
 
 
-# --------------------------------------------------
-# Create recommendation
-# --------------------------------------------------
+def _trading_day_distance(start, end):
+    start_date = pd.Timestamp(start).date()
+    end_date = pd.Timestamp(end).date()
 
-def create_recommendation(item):
-    symbol = str(item["symbol"]).upper().strip()
-    price = float(item["price"])
+    if end_date <= start_date:
+        return 0
 
-    if price <= 0:
-        return None, "INVALID_PRICE"
-
-    if item.get("signal") != "STRONG BUY" or item.get("sharia") != "HALAL":
-        return None, "NOT_QUALIFIED"
-
-    with RECOMMENDATION_LOCK:
-        records = load_recommendations()
-
-        for record in records.values():
-            if (
-                record.get("symbol") == symbol
-                and record.get("status") in ACTIVE_STATUSES
-            ):
-                return record, "ALREADY_ACTIVE"
-
-        now = _now()
-        recommendation_id = (
-            f"{symbol}_{now.strftime('%Y%m%d%H%M%S%f')}"
-        )
-
-        record = {
-            "id": recommendation_id,
-            "symbol": symbol,
-            "signal": "STRONG BUY",
-            "entry": round(price, 4),
-            "target": round(price * 1.10, 4),
-            "stop": round(price * 0.95, 4),
-            "current_price": round(price, 4),
-            "profit_loss_pct": 0.0,
-            "status": "ACTIVE",
-            "created_at": now.isoformat(),
-            "last_updated": now.isoformat(),
-            "last_processed_session": None,
-            "trading_days_elapsed": 0,
-            "valid_trading_days": 6,
-            "extended": False,
-            "extension_days": 0,
-            "markets": item.get("markets", []),
-            "sharia": "HALAL",
-            "score": int(item.get("score", 0)),
-            "target_touched": False,
-            "stop_touched": False,
-            "ambiguous_exit": False,
-            "exit_date": None,
-            "exit_price": None,
-            "exit_reason": None,
-        }
-
-        records[recommendation_id] = record
-        save_recommendations(records)
-
-        return record, "CREATED"
+    return len(pd.bdate_range(
+        start=start_date,
+        end=end_date,
+        inclusive="right",
+    ))
 
 
-# --------------------------------------------------
-# Market data helpers
-# --------------------------------------------------
+def _expiry_date(created_at, validity_days):
+    created = _parse_dt(created_at)
 
-def _normalize_history(data):
-    if data is None or data.empty:
-        return None
+    if not created:
+        created = _now()
 
-    if isinstance(data.columns, pd.MultiIndex):
-        data.columns = data.columns.get_level_values(0)
-
-    required = {"High", "Low", "Close"}
-
-    if not required.issubset(set(data.columns)):
-        return None
-
-    data = data.dropna(
-        subset=["High", "Low", "Close"]
-    ).copy()
-
-    if data.empty:
-        return None
-
-    return data
-
-
-def _session_date(index_value):
-    ts = pd.Timestamp(index_value)
-
-    if ts.tzinfo is not None:
-        ts = ts.tz_convert(NY)
-
-    return ts.date()
-
-
-def _completed_history(data):
-    if data is None or data.empty:
-        return None
-
-    now_ny = datetime.now(NY)
-
-    if (
-        now_ny.weekday() < 5
-        and (now_ny.hour, now_ny.minute) >= (9, 30)
-        and (now_ny.hour, now_ny.minute) < (16, 0)
-    ):
-        if _session_date(data.index[-1]) == now_ny.date():
-            return data.iloc[:-1]
-
-    return data
-
-
-# --------------------------------------------------
-# Extension conditions
-# --------------------------------------------------
-
-def _extension_conditions(data):
-    """Conservative continuation check after explicit user approval."""
-
-    if data is None or len(data) < 55:
-        return False, "بيانات غير كافية"
-
-    close = data["Close"].astype(float)
-
-    ema20 = close.ewm(span=20, adjust=False).mean()
-    ema50 = close.ewm(span=50, adjust=False).mean()
-
-    macd = (
-        close.ewm(span=12, adjust=False).mean()
-        - close.ewm(span=26, adjust=False).mean()
-    )
-
-    signal = macd.ewm(span=9, adjust=False).mean()
-
-    delta = close.diff()
-    gain = delta.clip(lower=0).ewm(
-        alpha=1 / 14, adjust=False
-    ).mean()
-
-    loss = (-delta.clip(upper=0)).ewm(
-        alpha=1 / 14, adjust=False
-    ).mean()
-
-    rs = gain / loss.replace(0, float("nan"))
-    rsi = (100 - 100 / (1 + rs)).fillna(100)
-
-    ok = (
-        float(close.iloc[-1]) > float(ema20.iloc[-1])
-        and float(ema20.iloc[-1]) > float(ema50.iloc[-1])
-        and float(macd.iloc[-1]) > float(signal.iloc[-1])
-        and 50 <= float(rsi.iloc[-1]) <= 70
-    )
+    start_date = pd.Timestamp(created.astimezone(NY).date())
 
     return (
-        ok,
-        "الشروط الفنية مستمرة"
-        if ok else "الشروط الفنية لم تعد إيجابية"
-    )
+        start_date
+        + pd.offsets.BDay(int(validity_days))
+    ).date().isoformat()
 
 
-# --------------------------------------------------
-# Extend recommendation
-# --------------------------------------------------
+def _record_id():
+    return uuid.uuid4().hex[:16]
+
+
+def create_recommendation(item):
+    """
+    Create a recommendation.
+
+    Returns:
+        (record, status)
+    """
+
+    if not isinstance(item, dict):
+        return None, "INVALID_DATA"
+
+    symbol = str(item.get("symbol", "")).upper().strip()
+
+    if not symbol:
+        return None, "INVALID_SYMBOL"
+
+    signal = str(item.get("signal", "")).upper().strip()
+    sharia = str(item.get("sharia", "")).upper().strip()
+
+    if signal != "STRONG BUY":
+        return None, "NOT_STRONG_BUY"
+
+    halal_values = {
+        "HALAL",
+        "ELIGIBLE",
+        "AAOIFI ELIGIBLE",
+        "🟢 شرعي",
+    }
+
+    if sharia not in halal_values:
+        return None, "NOT_HALAL"
+
+    try:
+        entry_price = float(item.get("price", 0))
+    except (TypeError, ValueError):
+        return None, "INVALID_PRICE"
+
+    if entry_price <= 0:
+        return None, "INVALID_PRICE"
+
+    existing = load_recommendations()
+
+    for record in existing.values():
+        if (
+            str(record.get("symbol", "")).upper() == symbol
+            and str(record.get("status", "")).upper() == "ACTIVE"
+        ):
+            return record, "ALREADY_ACTIVE"
+
+    created_at = _now().isoformat()
+    record_id = _record_id()
+
+    target_price = round(entry_price * (1 + TARGET_PCT), 4)
+    stop_price = round(entry_price * (1 - STOP_PCT), 4)
+
+    record = {
+        "id": record_id,
+        "symbol": symbol,
+        "signal": signal,
+        "markets": item.get("markets", []),
+        "sharia": item.get("sharia"),
+        "score": item.get("score"),
+        "entry_price": entry_price,
+        "price": entry_price,
+        "target_price": target_price,
+        "stop_price": stop_price,
+        "target_pct": TARGET_PCT,
+        "stop_pct": STOP_PCT,
+        "status": "ACTIVE",
+        "created_at": created_at,
+        "updated_at": created_at,
+        "validity_days": DEFAULT_VALIDITY_DAYS,
+        "max_validity_days": MAX_VALIDITY_DAYS,
+        "expires_at": _expiry_date(
+            created_at,
+            DEFAULT_VALIDITY_DAYS,
+        ),
+        "extended": False,
+        "extension_count": 0,
+        "days_remaining": DEFAULT_VALIDITY_DAYS,
+        "result": None,
+    }
+
+    with RECOMMENDATION_LOCK:
+        _save_one(record_id, record)
+
+    logger.info("Recommendation created: %s", symbol)
+
+    return record, "CREATED"
+
+
+def _extension_conditions(symbol):
+    """
+    Check whether market conditions still support extending
+    an active recommendation.
+    """
+
+    try:
+        ticker = yf.Ticker(symbol)
+        df = ticker.history(
+            period="3mo",
+            interval="1d",
+            auto_adjust=True,
+        )
+
+        if df is None or df.empty or len(df) < 55:
+            return False, "لا توجد بيانات كافية للتحقق من السهم"
+
+        df = df.dropna(subset=["Close"])
+
+        close = df["Close"]
+        ema20 = close.ewm(span=20, adjust=False).mean()
+        ema50 = close.ewm(span=50, adjust=False).mean()
+
+        delta = close.diff()
+        gain = delta.clip(lower=0)
+        loss = -delta.clip(upper=0)
+
+        avg_gain = gain.ewm(
+            alpha=1 / 14,
+            min_periods=14,
+            adjust=False,
+        ).mean()
+
+        avg_loss = loss.ewm(
+            alpha=1 / 14,
+            min_periods=14,
+            adjust=False,
+        ).mean()
+
+        rs = avg_gain / avg_loss.replace(0, float("nan"))
+        rsi = 100 - (100 / (1 + rs))
+
+        latest_price = float(close.iloc[-1])
+        latest_ema20 = float(ema20.iloc[-1])
+        latest_ema50 = float(ema50.iloc[-1])
+        latest_rsi = float(rsi.iloc[-1])
+
+        conditions_ok = (
+            latest_price > latest_ema20
+            and latest_ema20 > latest_ema50
+            and 45 <= latest_rsi <= 70
+        )
+
+        if not conditions_ok:
+            return False, "شروط الاتجاه أو RSI لم تعد مناسبة للتمديد"
+
+        return True, "الشروط الفنية ما زالت إيجابية"
+
+    except Exception:
+        logger.exception(
+            "Extension check failed for %s",
+            symbol,
+        )
+        return False, "تعذر التحقق من الشروط الفنية"
+
 
 def extend_recommendation(symbol):
-    """User-invoked extension, never exceeding ten trading sessions."""
+    """
+    Manually extend an active recommendation.
+    Maximum total validity is 10 trading days.
+
+    Returns:
+        (success, Arabic message)
+    """
 
     symbol = str(symbol).upper().strip()
 
-    with RECOMMENDATION_LOCK:
-        records = load_recommendations()
+    records = load_recommendations()
 
-        matches = [
-            r for r in records.values()
-            if r.get("symbol") == symbol
-            and r.get("status") == "ACTIVE"
-        ]
+    selected_id = None
+    selected_record = None
 
-        if not matches:
-            return False, "لا توجد توصية نشطة لهذا السهم"
+    for record_id, record in records.items():
+        if (
+            str(record.get("symbol", "")).upper() == symbol
+            and str(record.get("status", "")).upper() == "ACTIVE"
+        ):
+            selected_id = record_id
+            selected_record = record
+            break
 
-        record = max(
-            matches,
-            key=lambda r: r.get("created_at", "")
+    if not selected_record:
+        return False, "لا توجد توصية نشطة لهذا السهم"
+
+    current_validity = int(
+        selected_record.get(
+            "validity_days",
+            DEFAULT_VALIDITY_DAYS,
         )
+    )
 
-        elapsed = int(record.get("trading_days_elapsed", 0))
-        valid = int(record.get("valid_trading_days", 6))
-        extension_days = int(record.get("extension_days", 0))
+    if current_validity >= MAX_VALIDITY_DAYS:
+        return False, "وصلت التوصية إلى الحد الأقصى للصلاحية"
 
-        if elapsed < 4:
-            return False, "يمكن طلب التمديد بعد مرور 4 جلسات تداول"
+    if selected_record.get("extended"):
+        return False, "تم تمديد هذه التوصية مسبقًا"
 
-        if valid >= 10 or extension_days >= 4:
-            return False, "وصلت التوصية إلى الحد الأقصى 10 جلسات"
+    allowed, message = _extension_conditions(symbol)
 
-        try:
-            history = yf.download(
-                symbol,
-                period="6mo",
-                interval="1d",
-                auto_adjust=True,
-                progress=False,
-                threads=False,
-            )
+    if not allowed:
+        return False, message
 
-            history = _completed_history(
-                _normalize_history(history)
-            )
+    new_validity = min(
+        MAX_VALIDITY_DAYS,
+        current_validity + (MAX_VALIDITY_DAYS - DEFAULT_VALIDITY_DAYS),
+    )
 
-            if history is None:
-                return False, "تعذر جلب البيانات للتحقق من شروط التمديد"
+    selected_record["validity_days"] = new_validity
+    selected_record["extended"] = True
+    selected_record["extension_count"] = (
+        int(selected_record.get("extension_count", 0)) + 1
+    )
+    selected_record["expires_at"] = _expiry_date(
+        selected_record.get("created_at"),
+        new_validity,
+    )
+    selected_record["updated_at"] = _now().isoformat()
 
-            eligible, reason = _extension_conditions(history)
+    _save_one(selected_id, selected_record)
 
-            if not eligible:
-                return False, reason
-
-        except Exception:
-            logger.exception(
-                "Extension check failed for %s", symbol
-            )
-            return False, "تعذر التحقق من شروط التمديد"
-
-        add_days = min(2, 10 - valid)
-
-        record["valid_trading_days"] = valid + add_days
-        record["extension_days"] = extension_days + add_days
-        record["extended"] = True
-        record["last_updated"] = _now().isoformat()
-        record["extension_approved_at"] = _now().isoformat()
-
-        save_recommendations(records)
-
-        return True, (
-            f"تم تمديد {symbol} بإضافة {add_days} جلسة تداول"
-        )
+    return True, (
+        f"تم تمديد توصية {symbol} إلى {new_validity} جلسات تداول"
+    )
 
 
-# --------------------------------------------------
-# Update recommendation prices
-# --------------------------------------------------
+def _get_market_data(symbol):
+    ticker = yf.Ticker(symbol)
+
+    df = ticker.history(
+        period="1mo",
+        interval="1d",
+        auto_adjust=True,
+    )
+
+    if df is None or df.empty:
+        return None
+
+    df = df.dropna(subset=["Close"])
+
+    if df.empty:
+        return None
+
+    return df
+
+
+def _update_record(record_id, record):
+    record["updated_at"] = _now().isoformat()
+    _save_one(record_id, record)
+
 
 def update_recommendation_prices():
     """
-    Processes completed daily candles after the recommendation date.
-    If TP and SL occur in the same candle, marks AMBIGUOUS.
+    Update active recommendations using daily market data.
     """
 
-    with RECOMMENDATION_LOCK:
-        records = load_recommendations()
+    records = load_recommendations()
+    today_ny = _now_ny().date()
 
-        active_symbols = sorted({
-            r.get("symbol")
-            for r in records.values()
-            if r.get("status") == "ACTIVE"
-            and r.get("symbol")
-        })
+    for record_id, record in records.items():
+        if str(record.get("status", "")).upper() != "ACTIVE":
+            continue
 
-        market_data = {}
+        symbol = str(record.get("symbol", "")).upper()
 
-        for symbol in active_symbols:
-            try:
-                data = yf.download(
-                    symbol,
-                    period="6mo",
-                    interval="1d",
-                    auto_adjust=True,
-                    progress=False,
-                    threads=False,
-                )
+        try:
+            df = _get_market_data(symbol)
 
-                data = _completed_history(
-                    _normalize_history(data)
-                )
-
-                if data is not None and not data.empty:
-                    market_data[symbol] = data
-
-            except Exception:
-                logger.exception(
-                    "Recommendation history download failed: %s",
+            if df is None:
+                logger.warning(
+                    "No price data available for %s",
                     symbol,
                 )
-
-        changed = False
-        now_iso = _now().isoformat()
-
-        for record in records.values():
-            if record.get("status") != "ACTIVE":
                 continue
 
-            symbol = record.get("symbol")
-            data = market_data.get(symbol)
-            created = _parse_dt(record.get("created_at"))
+            entry = float(record.get("entry_price", record.get("price", 0)))
+            target = float(record.get("target_price", 0))
+            stop = float(record.get("stop_price", 0))
 
-            if data is None or created is None:
+            if entry <= 0 or target <= 0 or stop <= 0:
+                logger.warning(
+                    "Invalid recommendation prices for %s",
+                    symbol,
+                )
                 continue
 
-            entry = float(record["entry"])
-            target = float(record["target"])
-            stop = float(record["stop"])
+            latest = df.iloc[-1]
+            current_price = float(latest["Close"])
+            high = float(latest.get("High", current_price))
+            low = float(latest.get("Low", current_price))
 
-            creation_date_ny = created.astimezone(NY).date()
+            record["current_price"] = current_price
+            record["price"] = current_price
 
-            sessions = []
+            target_hit = high >= target
+            stop_hit = low <= stop
 
-            for idx, row in data.iterrows():
-                session_date = _session_date(idx)
+            if target_hit and stop_hit:
+                record["status"] = "AMBIGUOUS"
+                record["result"] = "AMBIGUOUS"
+                record["closed_at"] = _now().isoformat()
 
-                if session_date > creation_date_ny:
-                    sessions.append((session_date, row))
+            elif target_hit:
+                record["status"] = "TARGET_HIT"
+                record["result"] = "TARGET_HIT"
+                record["closed_at"] = _now().isoformat()
 
-            valid_days = int(
-                record.get("valid_trading_days", 6)
+            elif stop_hit:
+                record["status"] = "STOP_HIT"
+                record["result"] = "STOP_HIT"
+                record["closed_at"] = _now().isoformat()
+
+            else:
+                created = _parse_dt(record.get("created_at"))
+
+                if created:
+                    elapsed = _trading_day_distance(
+                        created.astimezone(NY).date(),
+                        today_ny,
+                    )
+                else:
+                    elapsed = 0
+
+                validity = int(
+                    record.get(
+                        "validity_days",
+                        DEFAULT_VALIDITY_DAYS,
+                    )
+                )
+
+                record["days_remaining"] = max(
+                    0,
+                    validity - elapsed,
+                )
+
+                if elapsed >= validity:
+                    record["status"] = "EXPIRED"
+                    record["result"] = "EXPIRED"
+                    record["closed_at"] = _now().isoformat()
+
+            _update_record(record_id, record)
+
+        except Exception:
+            logger.exception(
+                "Could not update recommendation for %s",
+                symbol,
             )
 
-            elapsed = 0
-
-            for session_date, row in sessions:
-                elapsed += 1
-
-                high = float(row["High"])
-                low = float(row["Low"])
-                close = float(row["Close"])
-
-                record["current_price"] = round(close, 4)
-                record["profit_loss_pct"] = round(
-                    (close - entry) / entry * 100, 2
-                )
-                record["trading_days_elapsed"] = elapsed
-                record["last_processed_session"] = (
-                    session_date.isoformat()
-                )
-
-                target_hit = high >= target
-                stop_hit = low <= stop
-
-                record["target_touched"] = (
-                    bool(record.get("target_touched"))
-                    or target_hit
-                )
-
-                record["stop_touched"] = (
-                    bool(record.get("stop_touched"))
-                    or stop_hit
-                )
-
-                if target_hit and stop_hit:
-                    record["status"] = "AMBIGUOUS"
-                    record["ambiguous_exit"] = True
-                    record["exit_date"] = session_date.isoformat()
-                    record["exit_reason"] = (
-                        "TP and SL touched in the same daily candle"
-                    )
-                    record["exit_price"] = None
-                    break
-
-                if target_hit:
-                    record["status"] = "TP HIT"
-                    record["exit_date"] = session_date.isoformat()
-                    record["exit_price"] = round(target, 4)
-                    record["exit_reason"] = "TARGET"
-                    break
-
-                if stop_hit:
-                    record["status"] = "SL HIT"
-                    record["exit_date"] = session_date.isoformat()
-                    record["exit_price"] = round(stop, 4)
-                    record["exit_reason"] = "STOP"
-                    break
-
-                if elapsed >= valid_days:
-                    record["status"] = "EXPIRED"
-                    record["exit_date"] = session_date.isoformat()
-                    record["exit_price"] = round(close, 4)
-                    record["exit_reason"] = "VALIDITY_EXPIRED"
-                    break
-
-            record["last_updated"] = now_iso
-            changed = True
-
-        if changed:
-            save_recommendations(records)
-
-        return records
+    return load_recommendations()
 
 
-# --------------------------------------------------
-# Performance summary
-# --------------------------------------------------
+def _completed_history(records):
+    completed = []
+
+    for record in records.values():
+        status = str(record.get("status", "")).upper()
+
+        if status in (
+            "TARGET_HIT",
+            "STOP_HIT",
+            "EXPIRED",
+            "AMBIGUOUS",
+        ):
+            completed.append(record)
+
+    return completed
+
+
+def _success_rate(records):
+    target_hits = sum(
+        1 for record in records
+        if str(record.get("status", "")).upper() == "TARGET_HIT"
+    )
+
+    stop_hits = sum(
+        1 for record in records
+        if str(record.get("status", "")).upper() == "STOP_HIT"
+    )
+
+    decided = target_hits + stop_hits
+
+    if decided == 0:
+        return 0.0
+
+    return round((target_hits / decided) * 100, 2)
+
+
+def _within_days(record, days):
+    created = _parse_dt(record.get("created_at"))
+
+    if not created:
+        return False
+
+    age = _now() - created
+
+    return age.total_seconds() <= days * 86400
+
 
 def get_recommendation_summary():
     records = load_recommendations()
 
-    summary = {
-        "total": len(records),
-        "active": 0,
-        "target_hit": 0,
-        "stop_hit": 0,
-        "expired": 0,
-        "ambiguous": 0,
-        "success_rate": None,
-        "weekly": {},
-        "monthly": {},
-    }
+    all_records = list(records.values())
+    completed = _completed_history(records)
 
-    for record in records.values():
-        status = record.get("status")
-
-        if status == "ACTIVE":
-            summary["active"] += 1
-        elif status == "TP HIT":
-            summary["target_hit"] += 1
-        elif status == "SL HIT":
-            summary["stop_hit"] += 1
-        elif status == "EXPIRED":
-            summary["expired"] += 1
-        elif status == "AMBIGUOUS":
-            summary["ambiguous"] += 1
-
-        if status in ("TP HIT", "SL HIT"):
-            exit_dt = _parse_dt(
-                record.get("exit_date")
-                or record.get("last_updated")
-            )
-
-            if exit_dt is None:
-                try:
-                    exit_dt = datetime.fromisoformat(
-                        record["exit_date"]
-                    ).replace(tzinfo=timezone.utc)
-                except Exception:
-                    exit_dt = None
-
-            if exit_dt:
-                iso = exit_dt.isocalendar()
-                week_key = f"{iso.year}-W{iso.week:02d}"
-                month_key = exit_dt.strftime("%Y-%m")
-
-                for bucket, key in (
-                    (summary["weekly"], week_key),
-                    (summary["monthly"], month_key),
-                ):
-                    bucket.setdefault(
-                        key,
-                        {
-                            "target_hit": 0,
-                            "stop_hit": 0,
-                            "completed": 0,
-                            "success_rate": None,
-                        },
-                    )
-
-                    bucket[key][
-                        "target_hit"
-                        if status == "TP HIT"
-                        else "stop_hit"
-                    ] += 1
-
-                    bucket[key]["completed"] += 1
-
-    completed = (
-        summary["target_hit"] + summary["stop_hit"]
+    active = sum(
+        1 for record in all_records
+        if str(record.get("status", "")).upper() == "ACTIVE"
     )
 
-    if completed:
-        summary["success_rate"] = round(
-            summary["target_hit"] / completed * 100,
-            2,
-        )
+    target_hit = sum(
+        1 for record in all_records
+        if str(record.get("status", "")).upper() == "TARGET_HIT"
+    )
 
-    for bucket in (
-        summary["weekly"],
-        summary["monthly"],
-    ):
-        for item in bucket.values():
-            if item["completed"]:
-                item["success_rate"] = round(
-                    item["target_hit"] / item["completed"] * 100,
-                    2,
-                )
+    stop_hit = sum(
+        1 for record in all_records
+        if str(record.get("status", "")).upper() == "STOP_HIT"
+    )
 
-    return summary
+    expired = sum(
+        1 for record in all_records
+        if str(record.get("status", "")).upper() == "EXPIRED"
+    )
+
+    ambiguous = sum(
+        1 for record in all_records
+        if str(record.get("status", "")).upper() == "AMBIGUOUS"
+    )
+
+    weekly = [
+        record for record in completed
+        if _within_days(record, 7)
+    ]
+
+    monthly = [
+        record for record in completed
+        if _within_days(record, 30)
+    ]
+
+    return {
+        "total": len(all_records),
+        "active": active,
+        "target_hit": target_hit,
+        "stop_hit": stop_hit,
+        "expired": expired,
+        "ambiguous": ambiguous,
+        "success_rate": _success_rate(completed),
+        "weekly": {
+            "total": len(weekly),
+            "success_rate": _success_rate(weekly),
+        },
+        "monthly": {
+            "total": len(monthly),
+            "success_rate": _success_rate(monthly),
+        },
+    }
