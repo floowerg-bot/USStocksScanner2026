@@ -1,11 +1,12 @@
 """
-INTRADAY SIGNALS V1.3
+INTRADAY SIGNALS V1.4
 
 15m = trend direction
 5m  = signal and candle confirmation
 1m  = entry timing
 
 Closed candles only.
+Regular trading session only.
 No orders are submitted.
 """
 
@@ -29,6 +30,14 @@ MIN_1M_BODY_RATIO = 0.30
 
 MIN_CANDLES = 25
 BREAKOUT_LOOKBACK = 20
+
+# Maximum allowed distance between the 5m signal price
+# and the 1m confirmed entry price.
+MAX_ENTRY_DEVIATION_ATR = 0.25
+
+# Maximum permitted age difference between closed frames.
+MAX_1M_AHEAD_OF_5M_SECONDS = 120
+MAX_15M_AGE_SECONDS = 20 * 60
 
 NY_TIMEZONE = "America/New_York"
 
@@ -75,7 +84,7 @@ def _prepare_bars(data):
     if not all(col in df.columns for col in required):
         return None
 
-    # Reject numeric indexes. A real timestamp index is required.
+    # A real timestamp index is mandatory.
     if isinstance(df.index, pd.RangeIndex):
         return None
 
@@ -86,7 +95,7 @@ def _prepare_bars(data):
         df.index = pd.to_datetime(
             df.index,
             utc=True,
-            errors="coerce"
+            errors="coerce",
         )
     except Exception:
         return None
@@ -99,7 +108,7 @@ def _prepare_bars(data):
     for col in required:
         df[col] = pd.to_numeric(
             df[col],
-            errors="coerce"
+            errors="coerce",
         )
 
     df = df.dropna(subset=required)
@@ -127,10 +136,37 @@ def _prepare_bars(data):
 
     df = df.sort_index()
 
-    if df.empty:
+    return df if not df.empty else None
+
+
+def _regular_session_bars(data):
+    """
+    Keep regular-session candles across all dates.
+
+    Premarket and after-hours data must not affect
+    trend, volume, breakout, or entry calculations.
+    """
+
+    df = _prepare_bars(data)
+
+    if df is None:
         return None
 
-    return df
+    ny_index = df.index.tz_convert(NY_TIMEZONE)
+
+    minutes = (
+        ny_index.hour * 60
+        + ny_index.minute
+    )
+
+    regular = (
+        (minutes >= 570)
+        & (minutes < 960)
+    )
+
+    df = df.loc[regular]
+
+    return df if not df.empty else None
 
 
 # ==========================================================
@@ -140,7 +176,7 @@ def _prepare_bars(data):
 def _ema(series, period):
     return series.ewm(
         span=period,
-        adjust=False
+        adjust=False,
     ).mean()
 
 
@@ -153,35 +189,35 @@ def _rsi(series, period=14):
     avg_gain = gain.ewm(
         alpha=1 / period,
         min_periods=period,
-        adjust=False
+        adjust=False,
     ).mean()
 
     avg_loss = loss.ewm(
         alpha=1 / period,
         min_periods=period,
-        adjust=False
+        adjust=False,
     ).mean()
 
     rs = avg_gain / avg_loss.replace(
         0,
-        float("nan")
+        float("nan"),
     )
 
     result = 100 - (100 / (1 + rs))
 
     result = result.mask(
         (avg_loss == 0) & (avg_gain > 0),
-        100
+        100,
     )
 
     result = result.mask(
         (avg_gain == 0) & (avg_loss > 0),
-        0
+        0,
     )
 
     result = result.mask(
         (avg_gain == 0) & (avg_loss == 0),
-        50
+        50,
     )
 
     return result
@@ -196,7 +232,7 @@ def _atr(df, period=14):
             (df["High"] - previous_close).abs(),
             (df["Low"] - previous_close).abs(),
         ],
-        axis=1
+        axis=1,
     )
 
     true_range = ranges.max(axis=1)
@@ -204,7 +240,7 @@ def _atr(df, period=14):
     return true_range.ewm(
         alpha=1 / period,
         min_periods=period,
-        adjust=False
+        adjust=False,
     ).mean()
 
 
@@ -216,15 +252,21 @@ def _add_indicators(df):
     result["RSI"] = _rsi(result["Close"], 14)
     result["ATR"] = _atr(result, 14)
 
+    # IMPORTANT:
+    # Exclude the current candle from its own volume baseline.
+    # Compare current volume against the previous 20 candles.
     result["AVG_VOLUME"] = (
-        result["Volume"].rolling(20).mean()
+        result["Volume"]
+        .rolling(20, min_periods=20)
+        .mean()
+        .shift(1)
     )
 
     result["VOLUME_RATIO"] = (
         result["Volume"]
         / result["AVG_VOLUME"].replace(
             0,
-            float("nan")
+            float("nan"),
         )
     )
 
@@ -257,7 +299,8 @@ def calculate_session_vwap(session_bars):
         return None
 
     session_minutes = (
-        ny_index.hour * 60 + ny_index.minute
+        ny_index.hour * 60
+        + ny_index.minute
     )
 
     regular_session = (
@@ -270,20 +313,29 @@ def calculate_session_vwap(session_bars):
     if df.empty:
         return None
 
-    total_volume = float(df["Volume"].sum())
+    total_volume = float(
+        df["Volume"].sum()
+    )
 
-    if not math.isfinite(total_volume) or total_volume <= 0:
+    if (
+        not math.isfinite(total_volume)
+        or total_volume <= 0
+    ):
         return None
 
     typical_price = (
-        df["High"] + df["Low"] + df["Close"]
+        df["High"]
+        + df["Low"]
+        + df["Close"]
     ) / 3
 
     cumulative_value = (
         typical_price * df["Volume"]
     ).sum()
 
-    value = float(cumulative_value / total_volume)
+    value = float(
+        cumulative_value / total_volume
+    )
 
     if not math.isfinite(value) or value <= 0:
         return None
@@ -314,16 +366,74 @@ def _validate_history(df, name):
     return True, None
 
 
+def _validate_timeframe_sync(df1, df5, df15):
+    """
+    Compare candle CLOSE timestamps, not candle start times.
+
+    The engine is responsible for removing unclosed candles.
+    """
+
+    close_1m = (
+        df1.index[-1]
+        + pd.Timedelta(minutes=1)
+    )
+
+    close_5m = (
+        df5.index[-1]
+        + pd.Timedelta(minutes=5)
+    )
+
+    close_15m = (
+        df15.index[-1]
+        + pd.Timedelta(minutes=15)
+    )
+
+    # The 1m entry confirmation must not precede
+    # the 5m signal candle close.
+    if close_1m < close_5m:
+        return False, (
+            "Latest 1-minute candle closes before "
+            "the latest 5-minute signal candle"
+        )
+
+    ahead_seconds = (
+        close_1m - close_5m
+    ).total_seconds()
+
+    if ahead_seconds > MAX_1M_AHEAD_OF_5M_SECONDS:
+        return False, (
+            "1-minute and 5-minute candles are not synchronized"
+        )
+
+    # The 15m trend candle must not be newer than
+    # the latest 1m candle.
+    if close_15m > close_1m:
+        return False, (
+            "15-minute trend candle is newer than entry data"
+        )
+
+    trend_age = (
+        close_1m - close_15m
+    ).total_seconds()
+
+    if trend_age > MAX_15M_AGE_SECONDS:
+        return False, (
+            "15-minute trend data is too old"
+        )
+
+    return True, "Timeframes synchronized"
+
+
 # ==========================================================
 # 15-MINUTE TREND
 # ==========================================================
 
 def _trend_analysis(data):
-    df = _prepare_bars(data)
+    df = _regular_session_bars(data)
 
     valid, reason = _validate_history(
         df,
-        "15-minute"
+        "15-minute",
     )
 
     if not valid:
@@ -413,11 +523,11 @@ def _candle_confirmation(df):
 # ==========================================================
 
 def _entry_timing(data, direction):
-    df = _prepare_bars(data)
+    df = _regular_session_bars(data)
 
     valid, reason = _validate_history(
         df,
-        "1-minute"
+        "1-minute",
     )
 
     if not valid:
@@ -516,7 +626,7 @@ def analyze_intraday_signal(
     bars_1m,
     bars_5m,
     bars_15m,
-    session_bars_5m=None
+    session_bars_5m=None,
 ):
     """
     bars_1m:
@@ -540,9 +650,9 @@ def analyze_intraday_signal(
             "Current-session VWAP data is required"
         )
 
-    df1 = _prepare_bars(bars_1m)
-    df5 = _prepare_bars(bars_5m)
-    df15 = _prepare_bars(bars_15m)
+    df1 = _regular_session_bars(bars_1m)
+    df5 = _regular_session_bars(bars_5m)
+    df15 = _regular_session_bars(bars_15m)
     session5 = _prepare_bars(session_bars_5m)
 
     for df, name in (
@@ -559,32 +669,73 @@ def analyze_intraday_signal(
         (df5, "5-minute"),
         (df15, "15-minute"),
     ):
-        valid, reason = _validate_history(df, name)
+        valid, reason = _validate_history(
+            df,
+            name,
+        )
 
         if not valid:
             return _failure(reason)
 
-    if len(session5) < 1:
+    # Session VWAP data must belong to one NY session date.
+    session_ny_index = session5.index.tz_convert(
+        NY_TIMEZONE
+    )
+
+    if len(set(session_ny_index.date)) != 1:
         return _failure(
-            "No current-session VWAP candles"
+            "Session VWAP data contains multiple trading dates"
         )
 
-    # Prevent the 1m entry confirmation from being older
-    # than the latest 5m signal candle.
-    latest_1m = df1.index[-1]
-    latest_5m = df5.index[-1]
+    session_minutes = (
+        session_ny_index.hour * 60
+        + session_ny_index.minute
+    )
 
-    if latest_1m < latest_5m:
+    session5 = session5.loc[
+        (session_minutes >= 570)
+        & (session_minutes < 960)
+    ]
+
+    if session5.empty:
         return _failure(
-            "1-minute data is older than 5-minute signal data"
+            "No regular-session VWAP candles"
         )
 
-    # Prevent using a 1m candle excessively far ahead
-    # of the 5m signal candle.
-    if (latest_1m - latest_5m).total_seconds() > 600:
+    # The engine must pass today's session bars.
+    latest_session_date = (
+        session5.index[-1]
+        .tz_convert(NY_TIMEZONE)
+        .date()
+    )
+
+    latest_5m_date = (
+        df5.index[-1]
+        .tz_convert(NY_TIMEZONE)
+        .date()
+    )
+
+    if latest_session_date != latest_5m_date:
         return _failure(
-            "1-minute and 5-minute data are not synchronized"
+            "VWAP session date does not match latest 5-minute data"
         )
+
+    # ------------------------------------------------------
+    # Timeframe synchronization
+    # ------------------------------------------------------
+
+    synchronized, sync_reason = _validate_timeframe_sync(
+        df1,
+        df5,
+        df15,
+    )
+
+    if not synchronized:
+        return _failure(sync_reason)
+
+    # ------------------------------------------------------
+    # Indicators
+    # ------------------------------------------------------
 
     df1 = _add_indicators(df1)
     df5 = _add_indicators(df5)
@@ -596,7 +747,12 @@ def analyze_intraday_signal(
     atr = last["ATR"]
     volume_ratio = last["VOLUME_RATIO"]
 
-    if pd.isna(rsi) or pd.isna(atr):
+    if (
+        pd.isna(rsi)
+        or pd.isna(atr)
+        or pd.isna(last["EMA9"])
+        or pd.isna(last["EMA20"])
+    ):
         return _failure(
             "5-minute indicators unavailable"
         )
@@ -605,15 +761,19 @@ def analyze_intraday_signal(
     atr = float(atr)
 
     volume_ratio = (
-        0.0 if pd.isna(volume_ratio)
+        0.0
+        if pd.isna(volume_ratio)
         else float(volume_ratio)
     )
 
-    if (
-        not math.isfinite(price)
-        or not math.isfinite(rsi)
-        or not math.isfinite(atr)
-        or not math.isfinite(volume_ratio)
+    if not all(
+        math.isfinite(value)
+        for value in (
+            price,
+            rsi,
+            atr,
+            volume_ratio,
+        )
     ):
         return _failure(
             "Non-finite technical indicator value"
@@ -621,6 +781,13 @@ def analyze_intraday_signal(
 
     if atr <= 0:
         return _failure("Invalid ATR")
+
+    if not 0 <= rsi <= 100:
+        return _failure("Invalid RSI value")
+
+    # ------------------------------------------------------
+    # VWAP and trend
+    # ------------------------------------------------------
 
     vwap = calculate_session_vwap(session5)
 
@@ -635,11 +802,15 @@ def analyze_intraday_signal(
         return _failure(
             trend.get(
                 "reason",
-                "15-minute trend unavailable"
+                "15-minute trend unavailable",
             )
         )
 
     candle = _candle_confirmation(df5)
+
+    # ------------------------------------------------------
+    # Support, resistance and breakout
+    # ------------------------------------------------------
 
     previous_bars = df5.iloc[
         -(BREAKOUT_LOOKBACK + 1):-1
@@ -793,25 +964,28 @@ def analyze_intraday_signal(
 
     trend_aligned = (
         (direction == "BUY" and trend["bullish"])
-        or (direction == "SELL" and trend["bearish"])
+        or (
+            direction == "SELL"
+            and trend["bearish"]
+        )
     )
 
     if direction != "NONE" and not trend_aligned:
         score = min(
             score,
-            WAIT_SCORE - 1
+            WAIT_SCORE - 1,
         )
 
     if direction == "BUY" and near_resistance:
         score = min(
             score,
-            SIGNAL_SCORE - 1
+            SIGNAL_SCORE - 1,
         )
 
     if direction == "SELL" and near_support:
         score = min(
             score,
-            SIGNAL_SCORE - 1
+            SIGNAL_SCORE - 1,
         )
 
     # ------------------------------------------------------
@@ -848,9 +1022,8 @@ def analyze_intraday_signal(
     if direction != "NONE":
         timing = _entry_timing(
             df1,
-            direction
+            direction,
         )
-
     else:
         timing = {
             "ready": False,
@@ -864,6 +1037,40 @@ def analyze_intraday_signal(
         volume_ratio >= MIN_VOLUME_RATIO
     )
 
+    # ------------------------------------------------------
+    # ENTRY PRICE DEVIATION CONTROL
+    # ------------------------------------------------------
+
+    entry_deviation = None
+    entry_deviation_atr = None
+    entry_price_valid = False
+
+    if (
+        timing.get("price") is not None
+        and _is_finite_positive(timing["price"])
+    ):
+        entry_deviation = abs(
+            float(timing["price"]) - price
+        )
+
+        entry_deviation_atr = (
+            entry_deviation / atr
+        )
+
+        entry_price_valid = (
+            entry_deviation_atr
+            <= MAX_ENTRY_DEVIATION_ATR
+        )
+
+    if (
+        timing["ready"]
+        and not entry_price_valid
+    ):
+        timing["reason"] = (
+            "1-minute entry price deviates too far "
+            "from the 5-minute signal price"
+        )
+
     entry_ready = bool(
         signal in (
             "STRONG BUY",
@@ -874,6 +1081,7 @@ def analyze_intraday_signal(
         and trend_aligned
         and timing["ready"]
         and volume_confirmed
+        and entry_price_valid
         and not (
             direction == "BUY"
             and near_resistance
@@ -884,10 +1092,9 @@ def analyze_intraday_signal(
         )
     )
 
-    # The actual proposed entry is the confirmed 1m close.
     entry_price = (
         float(timing["price"])
-        if entry_ready and timing.get("price") is not None
+        if entry_ready
         else None
     )
 
@@ -901,6 +1108,7 @@ def analyze_intraday_signal(
         "score": int(score),
 
         "entry_ready": entry_ready,
+
         "entry_price": (
             round(entry_price, 4)
             if entry_price is not None
@@ -946,6 +1154,23 @@ def analyze_intraday_signal(
         ),
 
         "entry_timing": timing,
+
+        "entry_deviation": (
+            round(entry_deviation, 4)
+            if entry_deviation is not None
+            else None
+        ),
+
+        "entry_deviation_atr": (
+            round(entry_deviation_atr, 3)
+            if entry_deviation_atr is not None
+            else None
+        ),
+
+        "max_entry_deviation_atr": (
+            MAX_ENTRY_DEVIATION_ATR
+        ),
+
         "reasons": reasons,
 
         "data_timeframes": [
@@ -961,4 +1186,24 @@ def analyze_intraday_signal(
         ),
 
         "order_submitted": False,
-}
+    }
+
+
+# ==========================================================
+# NUMERIC VALIDATION
+# ==========================================================
+
+def _is_finite_positive(value):
+    try:
+        if isinstance(value, bool):
+            return False
+
+        number = float(value)
+
+        return (
+            math.isfinite(number)
+            and number > 0
+        )
+
+    except (TypeError, ValueError, OverflowError):
+        return False
