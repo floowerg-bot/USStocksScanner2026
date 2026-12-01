@@ -1,14 +1,11 @@
 
 """
-INTRADAY ENGINE V1
-Independent intraday market-data and signal engine.
+INTRADAY ENGINE V1.1
 
-Alpaca IEX data + technical signals + risk validation.
+Alpaca IEX market data + signals + risk validation.
 
-IMPORTANT:
-- Paper trading data/analysis only.
-- This module does not submit orders.
-- The caller is responsible for scheduling repeated scans.
+Independent from the Swing V10 bot.
+No orders are submitted by this module.
 """
 
 import os
@@ -30,6 +27,8 @@ from intraday_risk import (
 logger = logging.getLogger(__name__)
 
 NY = ZoneInfo("America/New_York")
+UTC = ZoneInfo("UTC")
+
 
 # ==========================================================
 # CONFIGURATION
@@ -50,6 +49,8 @@ ALPACA_SECRET_KEY = os.getenv("ALPACA_SECRET_KEY")
 
 DATA_FEED = os.getenv("ALPACA_DATA_FEED", "iex")
 
+MAX_SYMBOLS = 30
+
 DEFAULT_SYMBOLS = [
     "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL",
     "META", "AVGO", "TSLA", "COST", "NFLX",
@@ -59,18 +60,24 @@ DEFAULT_SYMBOLS = [
     "MU", "LRCX", "ADI", "PANW", "VRTX",
 ]
 
-MAX_SYMBOLS = 30
-
-# Opening range: no new entries during first 15 minutes.
-OPENING_RANGE_MINUTES = 15
-
-# Regular US market hours in New York time.
 MARKET_OPEN = dt_time(9, 30)
 MARKET_CLOSE = dt_time(16, 0)
 
+OPENING_RANGE_MINUTES = 15
+
+# Historical candles needed for indicators.
+HISTORY_LIMIT = 200
+
+# A small buffer to avoid using the candle still being formed.
+CANDLE_CLOSE_BUFFER_SECONDS = 2
+
+
 # ==========================================================
-# ALPACA AUTHENTICATION
+# HTTP SESSION
 # ==========================================================
+
+SESSION = requests.Session()
+
 
 def _headers():
     if not ALPACA_API_KEY or not ALPACA_SECRET_KEY:
@@ -85,38 +92,41 @@ def _headers():
     }
 
 
+def _get(url, params=None, timeout=20):
+    response = SESSION.get(
+        url,
+        headers=_headers(),
+        params=params,
+        timeout=timeout
+    )
+
+    response.raise_for_status()
+    return response.json()
+
+
 # ==========================================================
-# ACCOUNT CHECK
+# ACCOUNT
 # ==========================================================
 
 def get_paper_account():
     """
-    Read-only account check.
-    No orders are submitted.
+    Read-only account information.
     """
 
-    url = f"{ALPACA_BASE_URL}/account"
-
-    response = requests.get(
-        url,
-        headers=_headers(),
-        timeout=15
+    payload = _get(
+        f"{ALPACA_BASE_URL}/account"
     )
 
-    response.raise_for_status()
-
-    account = response.json()
-
     return {
-        "status": account.get("status"),
-        "currency": account.get("currency"),
-        "equity": float(account.get("equity", 0)),
-        "cash": float(account.get("cash", 0)),
+        "status": payload.get("status"),
+        "currency": payload.get("currency"),
+        "equity": float(payload.get("equity", 0)),
+        "cash": float(payload.get("cash", 0)),
         "buying_power": float(
-            account.get("buying_power", 0)
+            payload.get("buying_power", 0)
         ),
-        "trading_blocked": account.get(
-            "trading_blocked", False
+        "trading_blocked": bool(
+            payload.get("trading_blocked", False)
         )
     }
 
@@ -127,52 +137,53 @@ def get_paper_account():
 
 def get_market_clock():
     """
-    Read the official Alpaca market clock.
+    Alpaca clock accounts for market holidays and early closes.
     """
 
-    url = f"{ALPACA_BASE_URL}/clock"
-
-    response = requests.get(
-        url,
-        headers=_headers(),
-        timeout=15
+    return _get(
+        f"{ALPACA_BASE_URL}/clock"
     )
-
-    response.raise_for_status()
-
-    return response.json()
 
 
 def is_regular_market_open():
     clock = get_market_clock()
-
     return bool(clock.get("is_open", False))
 
 
-def is_opening_range_period(now=None):
-    """
-    Block new entries during 09:30-09:45 New York time.
-    """
+def _clock_datetime(value):
+    parsed = pd.Timestamp(value)
 
+    if parsed.tzinfo is None:
+        parsed = parsed.tz_localize("UTC")
+
+    return parsed.to_pydatetime().astimezone(NY)
+
+
+def is_opening_range_period(now=None):
     if now is None:
         now = datetime.now(NY)
 
     now = now.astimezone(NY)
 
-    opening_start = datetime.combine(
+    start = datetime.combine(
         now.date(),
         MARKET_OPEN,
         tzinfo=NY
     )
 
-    opening_end = opening_start + timedelta(
+    end = start + timedelta(
         minutes=OPENING_RANGE_MINUTES
     )
 
-    return opening_start <= now < opening_end
+    return start <= now < end
 
 
 def is_regular_session(now=None):
+    """
+    First use Alpaca's official clock for holidays,
+    early closes and market status.
+    """
+
     if now is None:
         now = datetime.now(NY)
 
@@ -181,43 +192,35 @@ def is_regular_session(now=None):
     if now.weekday() >= 5:
         return False
 
+    clock = get_market_clock()
+
+    if not clock.get("is_open", False):
+        return False
+
     current_time = now.time().replace(tzinfo=None)
 
-    return (
-        MARKET_OPEN <= current_time < MARKET_CLOSE
-    )
+    return MARKET_OPEN <= current_time < MARKET_CLOSE
 
 
 # ==========================================================
-# HISTORICAL MARKET DATA
+# BAR FETCHING
 # ==========================================================
 
 def get_stock_bars(
     symbol,
     timeframe,
-    limit=200,
+    limit=HISTORY_LIMIT,
     start=None,
     end=None
 ):
-    """
-    Fetch historical bars from Alpaca market data.
-
-    Free Basic data uses IEX feed.
-    IEX is not the complete US consolidated market feed.
-    """
-
     symbol = str(symbol).upper().strip()
 
     if not symbol.isalnum() or len(symbol) > 10:
         raise ValueError("Invalid stock symbol")
 
-    allowed_timeframes = {
-        "1Min",
-        "5Min",
-        "15Min",
-    }
+    allowed = {"1Min", "5Min", "15Min"}
 
-    if timeframe not in allowed_timeframes:
+    if timeframe not in allowed:
         raise ValueError("Unsupported timeframe")
 
     url = (
@@ -232,22 +235,13 @@ def get_stock_bars(
         "adjustment": "raw",
     }
 
-    if start:
+    if start is not None:
         params["start"] = start
 
-    if end:
+    if end is not None:
         params["end"] = end
 
-    response = requests.get(
-        url,
-        headers=_headers(),
-        params=params,
-        timeout=20
-    )
-
-    response.raise_for_status()
-
-    payload = response.json()
+    payload = _get(url, params=params)
 
     bars = payload.get("bars") or []
 
@@ -279,6 +273,13 @@ def get_stock_bars(
         utc=True
     )
 
+    for col in required:
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce"
+        )
+
+    df = df.dropna(subset=required)
     df = df.sort_values("Timestamp")
     df = df.drop_duplicates("Timestamp")
     df = df.set_index("Timestamp")
@@ -287,16 +288,64 @@ def get_stock_bars(
 
 
 # ==========================================================
-# CURRENT SESSION DATA
+# CLOSED CANDLE FILTER
 # ==========================================================
 
-def get_session_bars(symbol, timeframe, now=None):
-    """
-    Fetch current New York trading-session bars.
+def remove_unclosed_candle(
+    df,
+    timeframe,
+    now=None
+):
+    if df is None or df.empty:
+        return df
 
-    VWAP must be calculated from current-session bars.
-    """
+    if now is None:
+        now = datetime.now(UTC)
 
+    now = now.astimezone(UTC)
+
+    minutes = {
+        "1Min": 1,
+        "5Min": 5,
+        "15Min": 15,
+    }.get(timeframe)
+
+    if minutes is None:
+        raise ValueError("Unsupported timeframe")
+
+    result = df.copy()
+
+    if result.index.tz is None:
+        result.index = result.index.tz_localize("UTC")
+
+    while not result.empty:
+        candle_start = result.index[-1].to_pydatetime()
+
+        candle_end = candle_start + timedelta(
+            minutes=minutes
+        )
+
+        candle_end += timedelta(
+            seconds=CANDLE_CLOSE_BUFFER_SECONDS
+        )
+
+        if now >= candle_end:
+            break
+
+        result = result.iloc[:-1]
+
+    return result
+
+
+# ==========================================================
+# SESSION DATA
+# ==========================================================
+
+def get_session_bars(
+    symbol,
+    timeframe,
+    now=None
+):
     if now is None:
         now = datetime.now(NY)
 
@@ -308,11 +357,8 @@ def get_session_bars(symbol, timeframe, now=None):
         tzinfo=NY
     )
 
-    start_utc = session_start.astimezone(
-        ZoneInfo("UTC")
-    )
-
-    end_utc = now.astimezone(ZoneInfo("UTC"))
+    start_utc = session_start.astimezone(UTC)
+    end_utc = now.astimezone(UTC)
 
     return get_stock_bars(
         symbol=symbol,
@@ -324,50 +370,27 @@ def get_session_bars(symbol, timeframe, now=None):
 
 
 # ==========================================================
-# CLOSED CANDLE FILTER
+# HISTORICAL DATA
 # ==========================================================
 
-def remove_unclosed_candle(df, timeframe, now=None):
-    """
-    Remove the latest candle unless its full timeframe
-    has elapsed.
-
-    This prevents signals from incomplete candles.
-    """
-
-    if df is None or df.empty:
-        return df
-
+def get_historical_bars(
+    symbol,
+    timeframe,
+    now=None
+):
     if now is None:
-        now = datetime.now(NY)
+        now = datetime.now(UTC)
 
-    now = now.astimezone(ZoneInfo("UTC"))
+    end = now.astimezone(UTC)
+    start = end - timedelta(days=30)
 
-    minutes = {
-        "1Min": 1,
-        "5Min": 5,
-        "15Min": 15,
-    }.get(timeframe)
-
-    if minutes is None:
-        raise ValueError("Unsupported timeframe")
-
-    df = df.copy()
-
-    latest_start = df.index[-1]
-
-    if latest_start.tzinfo is None:
-        latest_start = latest_start.tz_localize("UTC")
-
-    latest_end = (
-        latest_start +
-        timedelta(minutes=minutes)
+    return get_stock_bars(
+        symbol=symbol,
+        timeframe=timeframe,
+        limit=HISTORY_LIMIT,
+        start=start.isoformat(),
+        end=end.isoformat()
     )
-
-    if now < latest_end:
-        df = df.iloc[:-1]
-
-    return df
 
 
 # ==========================================================
@@ -376,30 +399,24 @@ def remove_unclosed_candle(df, timeframe, now=None):
 
 def analyze_stock(
     symbol,
-    account_equity,
+    session_start_equity,
     open_positions=0,
     daily_pnl=0,
     now=None
 ):
-    """
-    Analyze one stock using 15m trend, 5m signal,
-    and 1m entry timing.
-
-    No order is placed.
-    """
-
-    symbol = str(symbol).upper().strip()
-
     if now is None:
         now = datetime.now(NY)
 
     now = now.astimezone(NY)
 
+    symbol = str(symbol).upper().strip()
+
     if not is_regular_session(now):
         return {
             "symbol": symbol,
-            "status": "OUTSIDE_MARKET_HOURS",
+            "status": "MARKET_CLOSED",
             "signal": "WAIT",
+            "execution_candidate": False
         }
 
     if is_opening_range_period(now):
@@ -407,26 +424,38 @@ def analyze_stock(
             "symbol": symbol,
             "status": "OPENING_RANGE",
             "signal": "WAIT",
+            "execution_candidate": False,
             "reason": "First 15 minutes are observation only"
         }
 
-    # Fetch data.
-    bars_1m = get_session_bars(
+    # ------------------------------------------------------
+    # Fetch historical candles for indicators.
+    # ------------------------------------------------------
+
+    bars_1m = get_historical_bars(
         symbol, "1Min", now
     )
 
-    bars_5m = get_session_bars(
+    bars_5m = get_historical_bars(
         symbol, "5Min", now
     )
 
-    # 15m history is required for trend indicators.
-    bars_15m = get_stock_bars(
-        symbol,
-        "15Min",
-        limit=200
+    bars_15m = get_historical_bars(
+        symbol, "15Min", now
     )
 
-    # Remove incomplete candles.
+    # ------------------------------------------------------
+    # Fetch today's 5m candles separately for VWAP.
+    # ------------------------------------------------------
+
+    session_bars_5m = get_session_bars(
+        symbol, "5Min", now
+    )
+
+    # ------------------------------------------------------
+    # Remove incomplete candles from all inputs.
+    # ------------------------------------------------------
+
     bars_1m = remove_unclosed_candle(
         bars_1m, "1Min", now
     )
@@ -439,62 +468,75 @@ def analyze_stock(
         bars_15m, "15Min", now
     )
 
-    if (
-        bars_1m.empty or
-        bars_5m.empty or
-        bars_15m.empty
+    session_bars_5m = remove_unclosed_candle(
+        session_bars_5m, "5Min", now
+    )
+
+    if any(
+        df is None or df.empty
+        for df in (
+            bars_1m,
+            bars_5m,
+            bars_15m,
+            session_bars_5m
+        )
     ):
         return {
             "symbol": symbol,
             "status": "NO_DATA",
-            "signal": "AVOID"
+            "signal": "AVOID",
+            "execution_candidate": False
         }
 
-    # Analyze technical signal.
+    # ------------------------------------------------------
+    # Technical signal.
+    # ------------------------------------------------------
+
     result = analyze_intraday_signal(
         bars_1m=bars_1m,
         bars_5m=bars_5m,
-        bars_15m=bars_15m
+        bars_15m=bars_15m,
+        session_bars_5m=session_bars_5m
     )
 
     result["symbol"] = symbol
-
     result["status"] = "ANALYZED"
-
     result["data_feed"] = DATA_FEED
 
+    result["execution_candidate"] = False
+    result["order_submitted"] = False
+
     # ------------------------------------------------------
-    # Risk validation
+    # Risk checks.
     # ------------------------------------------------------
 
     if result.get("direction") not in ("BUY", "SELL"):
         result["risk_check"] = {
             "approved": False,
-            "reasons": ["No valid trade direction"]
+            "reasons": ["No valid direction"]
         }
-
         return result
 
     if result.get("signal") not in (
-        "BUY", "SELL", "STRONG BUY", "STRONG SELL"
+        "BUY",
+        "SELL",
+        "STRONG BUY",
+        "STRONG SELL"
     ):
         result["risk_check"] = {
             "approved": False,
             "reasons": ["Signal score below entry threshold"]
         }
-
         return result
 
     if not result.get("entry_ready"):
         result["risk_check"] = {
             "approved": False,
-            "reasons": ["1-minute entry timing not confirmed"]
+            "reasons": ["Entry timing not confirmed"]
         }
-
         return result
 
     direction = result["direction"]
-
     entry = result["price"]
     atr = result["atr"]
 
@@ -508,14 +550,19 @@ def analyze_stock(
     )
 
     size = calculate_position_size(
-        account_equity=account_equity,
+        account_equity=session_start_equity,
         entry_price=entry,
         stop_price=levels["stop_loss"]
     )
 
+    daily_guard = check_daily_loss_guard(
+        session_start_equity=session_start_equity,
+        current_daily_pnl=daily_pnl
+    )
+
     risk_check = validate_trade(
         signal=direction,
-        account_equity=account_equity,
+        account_equity=session_start_equity,
         open_positions=open_positions,
         daily_pnl=daily_pnl,
         entry_price=levels["entry"],
@@ -525,26 +572,25 @@ def analyze_stock(
 
     result["trade_levels"] = levels
     result["position_size"] = size
+    result["daily_loss_guard"] = daily_guard
     result["risk_check"] = risk_check
 
-    # Final status is analytical, not execution authorization.
     result["execution_candidate"] = bool(
-        risk_check["approved"] and
-        size["shares"] > 0
+        risk_check["approved"]
+        and not daily_guard["blocked"]
+        and size["shares"] > 0
     )
-
-    result["order_submitted"] = False
 
     return result
 
 
 # ==========================================================
-# SCAN WATCHLIST
+# WATCHLIST SCANNER
 # ==========================================================
 
 def scan_watchlist(
     symbols=None,
-    account_equity=None,
+    session_start_equity=None,
     open_positions=0,
     daily_pnl=0,
     now=None
@@ -552,25 +598,27 @@ def scan_watchlist(
     """
     Scan up to 30 symbols.
 
-    This function returns analysis results only.
-    It does not send Telegram messages or place orders.
+    No Telegram messages or orders are sent.
     """
 
     if symbols is None:
         symbols = DEFAULT_SYMBOLS
 
     symbols = list(dict.fromkeys(
-        str(s).upper().strip()
-        for s in symbols
-        if s
+        str(symbol).upper().strip()
+        for symbol in symbols
+        if symbol
     ))[:MAX_SYMBOLS]
 
-    if not account_equity:
+    if session_start_equity is None:
         account = get_paper_account()
-        account_equity = account["equity"]
+        session_start_equity = account["equity"]
+
+    if not session_start_equity or session_start_equity <= 0:
+        raise ValueError("Invalid session starting equity")
 
     daily_guard = check_daily_loss_guard(
-        session_start_equity=account_equity,
+        session_start_equity=session_start_equity,
         current_daily_pnl=daily_pnl
     )
 
@@ -580,7 +628,7 @@ def scan_watchlist(
         try:
             result = analyze_stock(
                 symbol=symbol,
-                account_equity=account_equity,
+                session_start_equity=session_start_equity,
                 open_positions=open_positions,
                 daily_pnl=daily_pnl,
                 now=now
@@ -594,7 +642,7 @@ def scan_watchlist(
 
         except requests.RequestException as exc:
             logger.exception(
-                "Alpaca data request failed for %s",
+                "Alpaca request failed for %s",
                 symbol
             )
 
@@ -602,12 +650,13 @@ def scan_watchlist(
                 "symbol": symbol,
                 "status": "DATA_ERROR",
                 "signal": "AVOID",
+                "execution_candidate": False,
                 "error": str(exc)
             })
 
         except Exception as exc:
             logger.exception(
-                "Intraday analysis failed for %s",
+                "Analysis failed for %s",
                 symbol
             )
 
@@ -615,17 +664,23 @@ def scan_watchlist(
                 "symbol": symbol,
                 "status": "ANALYSIS_ERROR",
                 "signal": "AVOID",
+                "execution_candidate": False,
                 "error": str(exc)
             })
 
+    timestamp = (
+        now.astimezone(NY)
+        if now is not None
+        else datetime.now(NY)
+    )
+
     return {
-        "timestamp": (
-            now or datetime.now(NY)
-        ).isoformat(),
+        "timestamp": timestamp.isoformat(),
         "market_timezone": "America/New_York",
         "data_feed": DATA_FEED,
         "symbols_scanned": len(symbols),
+        "session_start_equity": float(session_start_equity),
         "daily_loss_guard": daily_guard,
         "results": results,
-        "orders_submitted": 0,
+        "orders_submitted": 0
     }
