@@ -1,18 +1,21 @@
 
 """
-INTRADAY SIGNALS V1.1
+INTRADAY SIGNALS V1.2
 Technical analysis engine.
 
-15m = trend
-5m  = signal confirmation
+15m = trend direction
+5m  = signal and candle confirmation
 1m  = entry timing
 
 No orders are submitted by this module.
 """
 
-import math
 import pandas as pd
 
+
+# ==========================================================
+# STRATEGY CONFIGURATION
+# ==========================================================
 
 STRONG_SIGNAL_SCORE = 85
 SIGNAL_SCORE = 75
@@ -21,8 +24,11 @@ WAIT_SCORE = 60
 MIN_VOLUME_RATIO = 0.80
 STRONG_VOLUME_RATIO = 1.20
 
-MIN_RISK_REWARD = 2.0
 RESISTANCE_BUFFER_ATR = 0.25
+MIN_1M_BODY_RATIO = 0.30
+
+MIN_CANDLES = 25
+BREAKOUT_LOOKBACK = 20
 
 
 # ==========================================================
@@ -61,11 +67,17 @@ def _prepare_bars(data):
         return None
 
     for col in required:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce"
+        )
 
     df = df.dropna(subset=required)
 
     df = df[
+        (df["Open"] > 0) &
+        (df["High"] > 0) &
+        (df["Low"] > 0) &
         (df["Close"] > 0) &
         (df["High"] >= df["Low"]) &
         (df["Volume"] >= 0)
@@ -74,7 +86,24 @@ def _prepare_bars(data):
     if df.empty:
         return None
 
-    return df.sort_index()
+    # Require a usable timestamp index.
+    try:
+        df.index = pd.to_datetime(
+            df.index,
+            utc=True,
+            errors="coerce"
+        )
+    except Exception:
+        return None
+
+    df = df[~df.index.isna()]
+    df = df[~df.index.duplicated(keep="last")]
+    df = df.sort_index()
+
+    if df.empty:
+        return None
+
+    return df
 
 
 # ==========================================================
@@ -106,7 +135,10 @@ def _rsi(series, period=14):
         adjust=False
     ).mean()
 
-    rs = avg_gain / avg_loss.replace(0, float("nan"))
+    rs = avg_gain / avg_loss.replace(
+        0,
+        float("nan")
+    )
 
     result = 100 - (100 / (1 + rs))
 
@@ -150,23 +182,26 @@ def _atr(df, period=14):
 
 
 def _add_indicators(df):
-    df = df.copy()
+    result = df.copy()
 
-    df["EMA9"] = _ema(df["Close"], 9)
-    df["EMA20"] = _ema(df["Close"], 20)
-    df["RSI"] = _rsi(df["Close"], 14)
-    df["ATR"] = _atr(df, 14)
+    result["EMA9"] = _ema(result["Close"], 9)
+    result["EMA20"] = _ema(result["Close"], 20)
+    result["RSI"] = _rsi(result["Close"], 14)
+    result["ATR"] = _atr(result, 14)
 
-    df["AVG_VOLUME"] = (
-        df["Volume"].rolling(20).mean()
+    result["AVG_VOLUME"] = (
+        result["Volume"].rolling(20).mean()
     )
 
-    df["VOLUME_RATIO"] = (
-        df["Volume"] /
-        df["AVG_VOLUME"].replace(0, float("nan"))
+    result["VOLUME_RATIO"] = (
+        result["Volume"] /
+        result["AVG_VOLUME"].replace(
+            0,
+            float("nan")
+        )
     )
 
-    return df
+    return result
 
 
 # ==========================================================
@@ -175,13 +210,41 @@ def _add_indicators(df):
 
 def calculate_session_vwap(session_bars):
     """
-    VWAP must use current regular-session bars only.
-    The caller must provide session-only data.
+    Requires current-session bars only.
+
+    Historical bars must never be used as a fallback.
+    The caller is responsible for passing today's
+    regular-session candles.
     """
 
     df = _prepare_bars(session_bars)
 
-    if df is None:
+    if df is None or df.empty:
+        return None
+
+    # All candles must belong to one New York session date.
+    ny_index = df.index.tz_convert(
+        "America/New_York"
+    )
+
+    session_dates = set(ny_index.date)
+
+    if len(session_dates) != 1:
+        return None
+
+    # Exclude candles outside regular market hours.
+    session_minutes = (
+        ny_index.hour * 60 + ny_index.minute
+    )
+
+    regular_session = (
+        (session_minutes >= 570) &
+        (session_minutes < 960)
+    )
+
+    df = df.loc[regular_session]
+
+    if df.empty:
         return None
 
     typical_price = (
@@ -194,15 +257,36 @@ def calculate_session_vwap(session_bars):
         typical_price * df["Volume"]
     ).cumsum()
 
-    vwap = (
-        cumulative_value /
-        cumulative_volume.replace(0, float("nan"))
-    )
+    total_volume = float(cumulative_volume.iloc[-1])
 
-    if vwap.empty or pd.isna(vwap.iloc[-1]):
+    if total_volume <= 0:
         return None
 
-    return float(vwap.iloc[-1])
+    value = (
+        cumulative_value.iloc[-1] / total_volume
+    )
+
+    if pd.isna(value) or value <= 0:
+        return None
+
+    return float(value)
+
+
+# ==========================================================
+# DATA QUALITY
+# ==========================================================
+
+def _validate_history(df, name):
+    if df is None or len(df) < MIN_CANDLES:
+        return False, f"Insufficient {name} candles"
+
+    if not df.index.is_monotonic_increasing:
+        return False, f"{name} timestamps are not ordered"
+
+    if df.index.has_duplicates:
+        return False, f"{name} contains duplicate timestamps"
+
+    return True, None
 
 
 # ==========================================================
@@ -212,12 +296,15 @@ def calculate_session_vwap(session_bars):
 def _trend_analysis(data):
     df = _prepare_bars(data)
 
-    if df is None or len(df) < 25:
+    valid, reason = _validate_history(df, "15-minute")
+
+    if not valid:
         return {
             "trend": "UNKNOWN",
             "bullish": False,
             "bearish": False,
-            "valid": False
+            "valid": False,
+            "reason": reason
         }
 
     df = _add_indicators(df)
@@ -229,7 +316,8 @@ def _trend_analysis(data):
             "trend": "UNKNOWN",
             "bullish": False,
             "bearish": False,
-            "valid": False
+            "valid": False,
+            "reason": "15-minute indicators unavailable"
         }
 
     bullish = (
@@ -297,32 +385,53 @@ def _candle_confirmation(df):
 def _entry_timing(data, direction):
     df = _prepare_bars(data)
 
-    if df is None or len(df) < 25:
+    valid, reason = _validate_history(df, "1-minute")
+
+    if not valid:
         return {
             "ready": False,
-            "reason": "Insufficient 1-minute history"
+            "reason": reason
         }
 
     df = _add_indicators(df)
 
     last = df.iloc[-1]
+    previous = df.iloc[-2]
 
     if pd.isna(last["EMA9"]):
         return {
             "ready": False,
-            "reason": "1-minute EMA not ready"
+            "reason": "1-minute EMA unavailable"
         }
+
+    candle_range = float(
+        last["High"] - last["Low"]
+    )
+
+    if candle_range <= 0:
+        return {
+            "ready": False,
+            "reason": "Invalid 1-minute candle range"
+        }
+
+    body_ratio = abs(
+        float(last["Close"] - last["Open"])
+    ) / candle_range
 
     if direction == "BUY":
         ready = (
             last["Close"] > last["EMA9"] and
-            last["Close"] > last["Open"]
+            last["Close"] > last["Open"] and
+            last["Close"] > previous["High"] and
+            body_ratio >= MIN_1M_BODY_RATIO
         )
 
     elif direction == "SELL":
         ready = (
             last["Close"] < last["EMA9"] and
-            last["Close"] < last["Open"]
+            last["Close"] < last["Open"] and
+            last["Close"] < previous["Low"] and
+            body_ratio >= MIN_1M_BODY_RATIO
         )
 
     else:
@@ -331,11 +440,27 @@ def _entry_timing(data, direction):
     return {
         "ready": bool(ready),
         "price": float(last["Close"]),
+        "body_ratio": round(float(body_ratio), 3),
         "reason": (
-            "1-minute timing confirmed"
+            "1-minute momentum confirmed"
             if ready else
-            "Waiting for 1-minute confirmation"
+            "Waiting for stronger 1-minute confirmation"
         )
+    }
+
+
+# ==========================================================
+# STANDARD FAILURE RESPONSE
+# ==========================================================
+
+def _failure(reason):
+    return {
+        "signal": "AVOID",
+        "direction": "NONE",
+        "score": 0,
+        "entry_ready": False,
+        "reason": reason,
+        "order_submitted": False
     }
 
 
@@ -360,38 +485,43 @@ def analyze_intraday_signal(
         Historical closed 15-minute candles.
 
     session_bars_5m:
-        Current session's closed 5-minute candles only.
-        Used for VWAP.
+        Current regular-session closed 5-minute candles only.
 
     All inputs must exclude incomplete candles.
     """
 
+    # VWAP input is mandatory in V1.2.
+    if session_bars_5m is None:
+        return _failure(
+            "Current-session VWAP data is required"
+        )
+
     df1 = _prepare_bars(bars_1m)
     df5 = _prepare_bars(bars_5m)
     df15 = _prepare_bars(bars_15m)
+    session5 = _prepare_bars(session_bars_5m)
 
-    session5 = _prepare_bars(
-        session_bars_5m if session_bars_5m is not None
-        else bars_5m
-    )
+    for df, name in (
+        (df1, "1-minute"),
+        (df5, "5-minute"),
+        (df15, "15-minute"),
+        (session5, "session VWAP")
+    ):
+        if df is None or df.empty:
+            return _failure(f"Missing {name} data")
 
-    if any(x is None for x in (df1, df5, df15, session5)):
-        return {
-            "signal": "AVOID",
-            "direction": "NONE",
-            "score": 0,
-            "entry_ready": False,
-            "reason": "Missing market data"
-        }
+    for df, name in (
+        (df1, "1-minute"),
+        (df5, "5-minute"),
+        (df15, "15-minute")
+    ):
+        valid, reason = _validate_history(df, name)
 
-    if len(df1) < 25 or len(df5) < 25 or len(df15) < 25:
-        return {
-            "signal": "AVOID",
-            "direction": "NONE",
-            "score": 0,
-            "entry_ready": False,
-            "reason": "Insufficient historical candles"
-        }
+        if not valid:
+            return _failure(reason)
+
+    if len(session5) < 1:
+        return _failure("No current-session VWAP candles")
 
     df1 = _add_indicators(df1)
     df5 = _add_indicators(df5)
@@ -403,14 +533,8 @@ def analyze_intraday_signal(
     atr = last["ATR"]
     volume_ratio = last["VOLUME_RATIO"]
 
-    if any(pd.isna(x) for x in (rsi, atr)):
-        return {
-            "signal": "AVOID",
-            "direction": "NONE",
-            "score": 0,
-            "entry_ready": False,
-            "reason": "Indicators not ready"
-        }
+    if pd.isna(rsi) or pd.isna(atr):
+        return _failure("5-minute indicators unavailable")
 
     rsi = float(rsi)
     atr = float(atr)
@@ -421,48 +545,31 @@ def analyze_intraday_signal(
     )
 
     if atr <= 0:
-        return {
-            "signal": "AVOID",
-            "direction": "NONE",
-            "score": 0,
-            "entry_ready": False,
-            "reason": "Invalid ATR"
-        }
+        return _failure("Invalid ATR")
 
     vwap = calculate_session_vwap(session5)
 
     if vwap is None:
-        return {
-            "signal": "AVOID",
-            "direction": "NONE",
-            "score": 0,
-            "entry_ready": False,
-            "reason": "Session VWAP unavailable"
-        }
+        return _failure("Valid session VWAP unavailable")
 
     trend = _trend_analysis(df15)
 
     if not trend["valid"]:
-        return {
-            "signal": "AVOID",
-            "direction": "NONE",
-            "score": 0,
-            "entry_ready": False,
-            "reason": "15-minute trend unavailable"
-        }
+        return _failure(
+            trend.get(
+                "reason",
+                "15-minute trend unavailable"
+            )
+        )
 
     candle = _candle_confirmation(df5)
 
-    previous_bars = df5.iloc[-21:-1]
+    previous_bars = df5.iloc[
+        -(BREAKOUT_LOOKBACK + 1):-1
+    ]
 
-    if len(previous_bars) < 20:
-        return {
-            "signal": "AVOID",
-            "direction": "NONE",
-            "score": 0,
-            "entry_ready": False,
-            "reason": "Insufficient breakout history"
-        }
+    if len(previous_bars) < BREAKOUT_LOOKBACK:
+        return _failure("Insufficient breakout history")
 
     resistance = float(previous_bars["High"].max())
     support = float(previous_bars["Low"].min())
@@ -470,20 +577,19 @@ def analyze_intraday_signal(
     bullish_breakout = price > resistance
     bearish_breakout = price < support
 
-    # Distance to the nearest previous range boundary.
     resistance_distance = resistance - price
     support_distance = price - support
 
     near_resistance = (
         not bullish_breakout and
-        resistance_distance >= 0 and
-        resistance_distance <= atr * RESISTANCE_BUFFER_ATR
+        0 <= resistance_distance <=
+        atr * RESISTANCE_BUFFER_ATR
     )
 
     near_support = (
         not bearish_breakout and
-        support_distance >= 0 and
-        support_distance <= atr * RESISTANCE_BUFFER_ATR
+        0 <= support_distance <=
+        atr * RESISTANCE_BUFFER_ATR
     )
 
     # ------------------------------------------------------
@@ -508,19 +614,17 @@ def analyze_intraday_signal(
     if volume_ratio >= STRONG_VOLUME_RATIO:
         buy_score += 20
         buy_reasons.append("Strong volume")
-
     elif volume_ratio >= MIN_VOLUME_RATIO:
         buy_score += 10
         buy_reasons.append("Acceptable volume")
 
     if bullish_breakout:
         buy_score += 15
-        buy_reasons.append("Resistance breakout")
+        buy_reasons.append("20-candle resistance breakout")
 
     if 50 <= rsi <= 68:
         buy_score += 10
         buy_reasons.append("Positive RSI momentum")
-
     elif 45 <= rsi < 50:
         buy_score += 5
 
@@ -550,19 +654,17 @@ def analyze_intraday_signal(
     if volume_ratio >= STRONG_VOLUME_RATIO:
         sell_score += 20
         sell_reasons.append("Strong volume")
-
     elif volume_ratio >= MIN_VOLUME_RATIO:
         sell_score += 10
         sell_reasons.append("Acceptable volume")
 
     if bearish_breakout:
         sell_score += 15
-        sell_reasons.append("Support breakdown")
+        sell_reasons.append("20-candle support breakdown")
 
     if 32 <= rsi <= 50:
         sell_score += 10
         sell_reasons.append("Negative RSI momentum")
-
     elif 50 < rsi <= 55:
         sell_score += 5
 
@@ -589,16 +691,15 @@ def analyze_intraday_signal(
         score = buy_score
         reasons = []
 
-    # Never allow a trade against the 15m trend.
     trend_aligned = (
         (direction == "BUY" and trend["bullish"]) or
         (direction == "SELL" and trend["bearish"])
     )
 
+    # A signal against the 15m trend cannot qualify.
     if direction != "NONE" and not trend_aligned:
         score = min(score, WAIT_SCORE - 1)
 
-    # Prevent strong signals too close to a nearby boundary.
     if direction == "BUY" and near_resistance:
         score = min(score, SIGNAL_SCORE - 1)
 
@@ -631,19 +732,20 @@ def analyze_intraday_signal(
         signal = "AVOID"
 
     # ------------------------------------------------------
-    # 1m TIMING
+    # ENTRY TIMING
     # ------------------------------------------------------
 
-    timing = (
-        _entry_timing(df1, direction)
-        if direction != "NONE"
-        else {
+    if direction != "NONE":
+        timing = _entry_timing(df1, direction)
+    else:
+        timing = {
             "ready": False,
             "reason": "No clear direction"
         }
-    )
 
-    volume_confirmed = volume_ratio >= MIN_VOLUME_RATIO
+    volume_confirmed = (
+        volume_ratio >= MIN_VOLUME_RATIO
+    )
 
     entry_ready = bool(
         signal in (
@@ -662,6 +764,10 @@ def analyze_intraday_signal(
             direction == "SELL" and near_support
         )
     )
+
+    # ------------------------------------------------------
+    # RESULT
+    # ------------------------------------------------------
 
     return {
         "signal": signal,
@@ -711,5 +817,7 @@ def analyze_intraday_signal(
             "Analytical signal only. No order is placed. "
             "Risk validation is required before considering "
             "any trade."
-        )
+        ),
+
+        "order_submitted": False
     }
