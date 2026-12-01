@@ -1,28 +1,40 @@
 """
-INTRADAY RISK V1.3
+INTRADAY RISK V1.4
 
-Position sizing, stop loss, targets,
-breakeven, trailing stop and daily protection.
+Risk management module.
 
-No orders are submitted.
+- 0.5% maximum risk per trade
+- 3 maximum open positions
+- 1.5% maximum daily loss
+- Minimum 2:1 risk/reward
+- ATR-based stop loss
+- Breakeven at +1R
+- ATR trailing stop
+- No order execution
 """
 
 import math
 
 
 # ==========================================================
-# CONFIGURATION
+# RISK CONFIGURATION
 # ==========================================================
 
 RISK_PER_TRADE = 0.005
 MAX_OPEN_POSITIONS = 3
 MAX_DAILY_LOSS = 0.015
+
 MIN_RISK_REWARD = 2.0
+MAX_RISK_REWARD = 10.0
 
 ATR_STOP_MULTIPLIER = 1.5
 ATR_TRAILING_MULTIPLIER = 1.5
 
 BREAKEVEN_TRIGGER_R = 1.0
+
+STRUCTURE_BUFFER_ATR = 0.10
+
+EPSILON = 1e-9
 
 
 # ==========================================================
@@ -32,42 +44,66 @@ BREAKEVEN_TRIGGER_R = 1.0
 def _number(value):
     try:
         if isinstance(value, bool):
-            return False
+            return None
 
-        return math.isfinite(float(value))
+        result = float(value)
+
+        if not math.isfinite(result):
+            return None
+
+        return result
 
     except (TypeError, ValueError, OverflowError):
-        return False
+        return None
 
 
 def _positive(value):
-    return _number(value) and float(value) > 0
+    result = _number(value)
+
+    if result is None or result <= 0:
+        return None
+
+    return result
 
 
 def _valid_direction(direction):
-    return direction in ("BUY", "SELL")
+    return (
+        isinstance(direction, str)
+        and direction.upper() in ("BUY", "SELL")
+    )
 
 
 def _valid_position_count(value):
-    if not _number(value):
-        return False
+    if isinstance(value, bool):
+        return None
 
-    number = float(value)
+    try:
+        count = int(value)
 
-    return number >= 0 and number.is_integer()
+        if count < 0 or count != value:
+            return None
+
+        return count
+
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _valid_risk_fraction(value):
-    if not _number(value):
-        return False
+    result = _positive(value)
 
-    number = float(value)
+    if result is None or result > RISK_PER_TRADE:
+        return None
 
-    return 0 < number <= RISK_PER_TRADE
+    return result
+
+
+def _round_price(value):
+    return round(float(value), 4)
 
 
 # ==========================================================
-# POSITION SIZE
+# POSITION SIZING
 # ==========================================================
 
 def calculate_position_size(
@@ -75,10 +111,10 @@ def calculate_position_size(
     entry_price,
     stop_price,
     risk_fraction=RISK_PER_TRADE,
-    direction=None
+    direction=None,
 ):
     """
-    Calculate whole-share position size.
+    Calculate position size using fixed fractional risk.
 
     BUY:
         Stop must be below entry.
@@ -86,93 +122,123 @@ def calculate_position_size(
     SELL:
         Stop must be above entry.
 
-    If direction is omitted, it is inferred from stop location.
-
-    The result is a sizing calculation only.
-    It does not submit an order.
+    Returns whole shares only.
+    Does not submit orders.
     """
 
-    if not _positive(account_equity):
-        raise ValueError("Invalid account equity")
+    equity = _positive(account_equity)
+    entry = _positive(entry_price)
+    stop = _positive(stop_price)
+    risk_pct = _valid_risk_fraction(risk_fraction)
 
-    if not _positive(entry_price):
-        raise ValueError("Invalid entry price")
+    if any(
+        value is None
+        for value in (equity, entry, stop, risk_pct)
+    ):
+        return {
+            "valid": False,
+            "shares": 0,
+            "reason": "Invalid equity, price, stop or risk fraction",
+        }
 
-    if not _positive(stop_price):
-        raise ValueError("Invalid stop price")
+    if direction is not None:
+        if not _valid_direction(direction):
+            return {
+                "valid": False,
+                "shares": 0,
+                "reason": "Invalid trade direction",
+            }
 
-    if not _valid_risk_fraction(risk_fraction):
-        raise ValueError(
-            "Risk fraction must be greater than zero "
-            "and no greater than 0.5%"
+        direction = direction.upper()
+
+    else:
+        direction = (
+            "BUY"
+            if stop < entry
+            else "SELL"
         )
-
-    equity = float(account_equity)
-    entry = float(entry_price)
-    stop = float(stop_price)
-    risk_fraction = float(risk_fraction)
-
-    if direction is None:
-        if stop < entry:
-            direction = "BUY"
-        elif stop > entry:
-            direction = "SELL"
-        else:
-            raise ValueError("Entry and stop cannot be equal")
-
-    if not _valid_direction(direction):
-        raise ValueError("Direction must be BUY or SELL")
 
     if direction == "BUY" and stop >= entry:
-        raise ValueError(
-            "BUY stop must be below entry"
-        )
+        return {
+            "valid": False,
+            "shares": 0,
+            "reason": "BUY stop must be below entry",
+        }
 
     if direction == "SELL" and stop <= entry:
-        raise ValueError(
-            "SELL stop must be above entry"
-        )
+        return {
+            "valid": False,
+            "shares": 0,
+            "reason": "SELL stop must be above entry",
+        }
 
-    distance = abs(entry - stop)
+    risk_per_share = abs(entry - stop)
 
-    if not math.isfinite(distance) or distance <= 0:
-        raise ValueError("Invalid stop distance")
+    if risk_per_share <= EPSILON:
+        return {
+            "valid": False,
+            "shares": 0,
+            "reason": "Risk per share is zero",
+        }
 
-    risk_amount = equity * risk_fraction
-
-    if not _positive(risk_amount):
-        raise ValueError("Invalid risk amount")
+    risk_amount = equity * risk_pct
 
     shares = math.floor(
-        risk_amount / distance
+        risk_amount / risk_per_share
     )
 
-    if shares < 0:
-        raise ValueError("Invalid calculated share quantity")
+    if shares <= 0:
+        return {
+            "valid": False,
+            "shares": 0,
+            "reason": "Position size is below one share",
+        }
 
-    actual_risk = shares * distance
+    actual_risk = shares * risk_per_share
+
     position_notional = shares * entry
 
-    # Defensive check: actual whole-share risk must not
-    # exceed the configured risk amount.
-    if actual_risk > risk_amount + 0.000001:
-        raise ValueError(
-            "Calculated position exceeds risk limit"
-        )
+    actual_risk_fraction = (
+        actual_risk / equity
+    )
+
+    if actual_risk > risk_amount + EPSILON:
+        return {
+            "valid": False,
+            "shares": 0,
+            "reason": "Calculated risk exceeds allowed risk",
+        }
 
     return {
+        "valid": True,
         "shares": int(shares),
-        "risk_amount": round(risk_amount, 2),
-        "actual_risk": round(actual_risk, 2),
-        "risk_fraction": risk_fraction,
-        "risk_per_share": round(distance, 4),
-        "position_notional": round(position_notional, 2),
+
+        "risk_amount": round(risk_amount, 4),
+        "actual_risk": round(actual_risk, 4),
+
+        "risk_fraction": round(
+            actual_risk_fraction,
+            6,
+        ),
+
+        "risk_per_share": round(
+            risk_per_share,
+            4,
+        ),
+
+        "position_notional": round(
+            position_notional,
+            4,
+        ),
+
         "direction": direction,
+
+        "reason": "Position size calculated",
     }
 
 
 # ==========================================================
-# TRADE LEVELS
+# STOP LOSS AND TARGET CALCULATION
 # ==========================================================
 
 def calculate_trade_levels(
@@ -181,187 +247,261 @@ def calculate_trade_levels(
     atr,
     support=None,
     resistance=None,
-    risk_reward=MIN_RISK_REWARD
+    risk_reward=MIN_RISK_REWARD,
 ):
     """
-    ATR-based initial stop with an optional structural stop.
+    Calculate ATR stop and reward target.
 
-    The structural stop may tighten the ATR stop,
-    but it cannot invalidate the trade direction.
+    Structural levels may tighten the ATR stop.
+    They must never reverse the stop direction.
 
-    Target is calculated from the final stop distance.
+    Target must satisfy minimum 2:1 RR.
     """
 
     if not _valid_direction(direction):
-        raise ValueError("Direction must be BUY or SELL")
+        return {
+            "valid": False,
+            "reason": "Invalid direction",
+        }
 
-    if not _positive(entry_price):
-        raise ValueError("Invalid entry price")
+    direction = direction.upper()
 
-    if not _positive(atr):
-        raise ValueError("Invalid ATR")
+    entry = _positive(entry_price)
+    atr_value = _positive(atr)
+    rr = _positive(risk_reward)
 
-    if not _number(risk_reward):
-        raise ValueError("Invalid risk/reward ratio")
+    if any(
+        value is None
+        for value in (entry, atr_value, rr)
+    ):
+        return {
+            "valid": False,
+            "reason": "Invalid entry, ATR or risk/reward",
+        }
 
-    entry = float(entry_price)
-    atr = float(atr)
-    risk_reward = float(risk_reward)
+    if rr < MIN_RISK_REWARD:
+        return {
+            "valid": False,
+            "reason": "Risk/reward below minimum 2:1",
+        }
 
-    if risk_reward < MIN_RISK_REWARD:
-        raise ValueError(
-            "Risk/reward must be at least 2:1"
-        )
+    if rr > MAX_RISK_REWARD:
+        return {
+            "valid": False,
+            "reason": "Risk/reward exceeds maximum allowed",
+        }
 
-    if risk_reward > 10:
-        raise ValueError(
-            "Risk/reward exceeds the permitted calculation range"
-        )
+    support_value = _positive(support)
+    resistance_value = _positive(resistance)
 
-    risk_distance = atr * ATR_STOP_MULTIPLIER
-
-    if not _positive(risk_distance):
-        raise ValueError("Invalid ATR stop distance")
+    atr_distance = (
+        atr_value * ATR_STOP_MULTIPLIER
+    )
 
     if direction == "BUY":
-        stop = entry - risk_distance
+        stop = entry - atr_distance
 
-        if _positive(support):
-            support_value = float(support)
-
+        # Structural support can tighten the stop.
+        if (
+            support_value is not None
+            and support_value < entry
+        ):
             structural_stop = (
-                support_value - atr * 0.15
+                support_value
+                - atr_value * STRUCTURE_BUFFER_ATR
             )
 
-            # Only use a structural stop that tightens
-            # the ATR stop while remaining below entry.
-            if entry > structural_stop > stop:
+            if (
+                structural_stop > stop
+                and structural_stop < entry
+            ):
                 stop = structural_stop
 
-        if not (0 < stop < entry):
-            raise ValueError("Invalid BUY stop")
+        if stop <= 0 or stop >= entry:
+            return {
+                "valid": False,
+                "reason": "Invalid BUY stop level",
+            }
 
-        risk = entry - stop
-        target = entry + risk * risk_reward
+        risk_per_share = entry - stop
 
-    else:
-        stop = entry + risk_distance
-
-        if _positive(resistance):
-            resistance_value = float(resistance)
-
-            structural_stop = (
-                resistance_value + atr * 0.15
-            )
-
-            # Only use a structural stop that tightens
-            # the ATR stop while remaining above entry.
-            if entry < structural_stop < stop:
-                stop = structural_stop
-
-        if not stop > entry:
-            raise ValueError("Invalid SELL stop")
-
-        risk = stop - entry
-        target = entry - risk * risk_reward
-
-        if target <= 0:
-            raise ValueError("Invalid SELL target")
-
-    reward = abs(target - entry)
-
-    if not _positive(risk) or not _positive(reward):
-        raise ValueError("Invalid trade risk or reward")
-
-    actual_rr = reward / risk
-
-    if not math.isfinite(actual_rr):
-        raise ValueError("Invalid risk/reward calculation")
-
-    if actual_rr < MIN_RISK_REWARD:
-        raise ValueError(
-            "Risk/reward below minimum 2:1"
+        target = (
+            entry
+            + risk_per_share * rr
         )
 
+    else:
+        stop = entry + atr_distance
+
+        # Structural resistance can tighten the stop.
+        if (
+            resistance_value is not None
+            and resistance_value > entry
+        ):
+            structural_stop = (
+                resistance_value
+                + atr_value * STRUCTURE_BUFFER_ATR
+            )
+
+            if (
+                structural_stop < stop
+                and structural_stop > entry
+            ):
+                stop = structural_stop
+
+        if stop <= entry:
+            return {
+                "valid": False,
+                "reason": "Invalid SELL stop level",
+            }
+
+        risk_per_share = stop - entry
+
+        target = (
+            entry
+            - risk_per_share * rr
+        )
+
+    if target <= 0:
+        return {
+            "valid": False,
+            "reason": "Calculated target is invalid",
+        }
+
+    reward_per_share = abs(
+        target - entry
+    )
+
+    calculated_rr = (
+        reward_per_share / risk_per_share
+    )
+
+    if calculated_rr < MIN_RISK_REWARD:
+        return {
+            "valid": False,
+            "reason": "Calculated reward/risk is insufficient",
+        }
+
     return {
+        "valid": True,
+
         "direction": direction,
-        "entry": round(entry, 4),
-        "stop_loss": round(stop, 4),
-        "target": round(target, 4),
-        "risk_per_share": round(risk, 4),
-        "reward_per_share": round(reward, 4),
-        "risk_reward": round(actual_rr, 2),
-        "atr": round(atr, 4),
+
+        "entry": _round_price(entry),
+
+        "stop_loss": _round_price(stop),
+
+        "target": _round_price(target),
+
+        "risk_per_share": round(
+            risk_per_share,
+            4,
+        ),
+
+        "reward_per_share": round(
+            reward_per_share,
+            4,
+        ),
+
+        "risk_reward": round(
+            calculated_rr,
+            2,
+        ),
+
+        "atr": round(
+            atr_value,
+            4,
+        ),
+
+        "reason": "Trade levels calculated",
     }
 
 
 # ==========================================================
-# DAILY LOSS GUARD
+# DAILY LOSS PROTECTION
 # ==========================================================
 
 def check_daily_loss_guard(
     session_start_equity,
-    current_daily_pnl
+    current_daily_pnl,
 ):
     """
-    session_start_equity:
-        Actual equity recorded at the beginning of the session.
+    Block new entries when daily loss reaches 1.5%
+    of session-start equity.
 
-    current_daily_pnl:
-        Realized + unrealized P/L for the current session.
-
-    Missing or invalid values block new entries.
+    Missing data blocks trading.
     """
 
-    if not _positive(session_start_equity):
+    equity = _positive(
+        session_start_equity
+    )
+
+    pnl = _number(
+        current_daily_pnl
+    )
+
+    if equity is None:
         return {
             "blocked": True,
-            "reason": "Invalid session starting equity",
+            "reason": "Session-start equity is unavailable",
             "session_start_equity": None,
             "daily_loss_limit": None,
-            "current_daily_pnl": None,
+            "current_daily_pnl": pnl,
+            "daily_loss_fraction": None,
         }
 
-    if not _number(current_daily_pnl):
+    if pnl is None:
         return {
             "blocked": True,
-            "reason": "Invalid or missing daily P/L",
-            "session_start_equity": round(
-                float(session_start_equity), 2
-            ),
+            "reason": "Current daily P/L is unavailable",
+            "session_start_equity": equity,
             "daily_loss_limit": round(
-                float(session_start_equity) * MAX_DAILY_LOSS,
-                2
+                equity * MAX_DAILY_LOSS,
+                4,
             ),
             "current_daily_pnl": None,
+            "daily_loss_fraction": None,
         }
 
-    starting_equity = float(session_start_equity)
-    pnl = float(current_daily_pnl)
+    daily_loss_limit = (
+        equity * MAX_DAILY_LOSS
+    )
 
-    limit = starting_equity * MAX_DAILY_LOSS
+    daily_loss_fraction = (
+        max(0.0, -pnl) / equity
+    )
 
-    if not _positive(limit):
-        return {
-            "blocked": True,
-            "reason": "Invalid daily loss limit",
-            "session_start_equity": round(starting_equity, 2),
-            "daily_loss_limit": None,
-            "current_daily_pnl": round(pnl, 2),
-        }
-
-    blocked = pnl <= -limit
+    blocked = (
+        pnl <= -daily_loss_limit
+    )
 
     return {
         "blocked": bool(blocked),
-        "session_start_equity": round(starting_equity, 2),
-        "daily_loss_limit": round(limit, 2),
-        "current_daily_pnl": round(pnl, 2),
-        "daily_loss_fraction": MAX_DAILY_LOSS,
+
         "reason": (
             "Daily loss limit reached"
             if blocked
-            else "Daily loss limit not reached"
+            else "Daily loss guard passed"
+        ),
+
+        "session_start_equity": round(
+            equity,
+            4,
+        ),
+
+        "daily_loss_limit": round(
+            daily_loss_limit,
+            4,
+        ),
+
+        "current_daily_pnl": round(
+            pnl,
+            4,
+        ),
+
+        "daily_loss_fraction": round(
+            daily_loss_fraction,
+            6,
         ),
     }
 
@@ -378,158 +518,223 @@ def validate_trade(
     entry_price,
     stop_price,
     target_price,
-    session_start_equity=None
+    session_start_equity=None,
 ):
     """
-    Validate a proposed trade.
+    Final risk validation before a trade candidate
+    can be considered execution-ready.
 
-    session_start_equity is mandatory.
-    It must never be replaced by current account equity.
-
-    This function validates analytical risk conditions only.
+    This function does not submit orders.
     """
 
     reasons = []
 
-    # Direction.
-    if not _valid_direction(signal):
+    direction = (
+        signal.upper()
+        if isinstance(signal, str)
+        else None
+    )
+
+    equity = _positive(account_equity)
+    entry = _positive(entry_price)
+    stop = _positive(stop_price)
+    target = _positive(target_price)
+
+    position_count = _valid_position_count(
+        open_positions
+    )
+
+    if not _valid_direction(direction):
         reasons.append("Invalid trade direction")
 
-    # Current account equity.
-    if not _positive(account_equity):
+    if equity is None:
         reasons.append("Invalid account equity")
 
-    # Open positions.
-    if not _valid_position_count(open_positions):
-        reasons.append("Invalid open position count")
-        position_count = MAX_OPEN_POSITIONS
-    else:
-        position_count = int(float(open_positions))
+    if entry is None:
+        reasons.append("Invalid entry price")
 
-    if position_count >= MAX_OPEN_POSITIONS:
+    if stop is None:
+        reasons.append("Invalid stop price")
+
+    if target is None:
+        reasons.append("Invalid target price")
+
+    if position_count is None:
+        reasons.append("Invalid open position count")
+
+    if (
+        direction == "BUY"
+        and entry is not None
+        and stop is not None
+        and stop >= entry
+    ):
+        reasons.append(
+            "BUY stop must be below entry"
+        )
+
+    if (
+        direction == "SELL"
+        and entry is not None
+        and stop is not None
+        and stop <= entry
+    ):
+        reasons.append(
+            "SELL stop must be above entry"
+        )
+
+    if (
+        direction == "BUY"
+        and entry is not None
+        and target is not None
+        and target <= entry
+    ):
+        reasons.append(
+            "BUY target must be above entry"
+        )
+
+    if (
+        direction == "SELL"
+        and entry is not None
+        and target is not None
+        and target >= entry
+    ):
+        reasons.append(
+            "SELL target must be below entry"
+        )
+
+    risk_reward = None
+
+    if all(
+        value is not None
+        for value in (entry, stop, target)
+    ):
+        risk = abs(entry - stop)
+        reward = abs(target - entry)
+
+        if risk <= EPSILON:
+            reasons.append("Invalid zero trade risk")
+
+        else:
+            risk_reward = reward / risk
+
+            if risk_reward < MIN_RISK_REWARD:
+                reasons.append(
+                    "Risk/reward below minimum 2:1"
+                )
+
+            if risk_reward > MAX_RISK_REWARD:
+                reasons.append(
+                    "Risk/reward exceeds maximum allowed"
+                )
+
+    if (
+        position_count is not None
+        and position_count >= MAX_OPEN_POSITIONS
+    ):
         reasons.append(
             "Maximum open positions reached"
         )
 
-    # Session starting equity.
-    if not _positive(session_start_equity):
-        reasons.append(
-            "Missing or invalid session starting equity"
-        )
+    # ------------------------------------------------------
+    # Daily loss guard
+    # ------------------------------------------------------
 
-    # Daily P/L.
-    if not _number(daily_pnl):
-        reasons.append("Invalid or missing daily P/L")
+    start_equity = (
+        session_start_equity
+        if session_start_equity is not None
+        else equity
+    )
 
     daily_guard = check_daily_loss_guard(
-        session_start_equity=session_start_equity,
-        current_daily_pnl=daily_pnl
+        session_start_equity=start_equity,
+        current_daily_pnl=daily_pnl,
     )
 
     if daily_guard["blocked"]:
-        if daily_guard["reason"] not in reasons:
-            reasons.append(daily_guard["reason"])
+        reasons.append(
+            daily_guard["reason"]
+        )
 
-    # Price validation.
-    if not _positive(entry_price):
-        reasons.append("Invalid entry price")
+    # ------------------------------------------------------
+    # Per-trade risk check
+    # ------------------------------------------------------
 
-    if not _positive(stop_price):
-        reasons.append("Invalid stop price")
-
-    if not _positive(target_price):
-        reasons.append("Invalid target price")
-
-    rr = None
+    risk_amount = None
+    risk_fraction = None
 
     if (
-        _valid_direction(signal)
-        and _positive(entry_price)
-        and _positive(stop_price)
-        and _positive(target_price)
+        equity is not None
+        and entry is not None
+        and stop is not None
+        and abs(entry - stop) > EPSILON
     ):
-        entry = float(entry_price)
-        stop = float(stop_price)
-        target = float(target_price)
+        risk_amount = (
+            equity * RISK_PER_TRADE
+        )
 
-        if signal == "BUY":
-            valid_structure = (
-                stop < entry < target
-            )
+        # This is the maximum permitted dollar risk
+        # for the planned position.
+        risk_fraction = RISK_PER_TRADE
 
-            if valid_structure:
-                rr = (
-                    (target - entry)
-                    / (entry - stop)
-                )
-
-        else:
-            valid_structure = (
-                target < entry < stop
-            )
-
-            if valid_structure:
-                rr = (
-                    (entry - target)
-                    / (stop - entry)
-                )
-
-        if not valid_structure:
-            reasons.append(
-                "Invalid entry/stop/target structure"
-            )
-
-        elif not math.isfinite(rr):
-            reasons.append(
-                "Invalid risk/reward calculation"
-            )
-
-        elif rr < MIN_RISK_REWARD:
-            reasons.append(
-                "Risk/reward below 2:1"
-            )
+    approved = len(reasons) == 0
 
     return {
-        "approved": len(reasons) == 0,
+        "approved": bool(approved),
+
         "reasons": reasons,
+
         "risk_reward": (
-            round(rr, 2)
-            if rr is not None and math.isfinite(rr)
+            round(risk_reward, 2)
+            if risk_reward is not None
             else None
         ),
+
         "max_open_positions": MAX_OPEN_POSITIONS,
+
         "risk_per_trade": RISK_PER_TRADE,
+
         "max_daily_loss": MAX_DAILY_LOSS,
+
         "daily_loss_guard": daily_guard,
+
+        "risk_amount": (
+            round(risk_amount, 4)
+            if risk_amount is not None
+            else None
+        ),
+
+        "risk_fraction": risk_fraction,
     }
 
 
 # ==========================================================
-# BREAKEVEN
+# BREAKEVEN MANAGEMENT
 # ==========================================================
 
 def should_move_to_breakeven(
     direction,
     entry_price,
     current_price,
-    stop_price
+    stop_price,
 ):
+    """
+    Move stop to entry after price reaches +1R.
+    """
+
     if not _valid_direction(direction):
         return False
 
-    if not all(
-        _positive(value)
-        for value in (
-            entry_price,
-            current_price,
-            stop_price,
-        )
+    direction = direction.upper()
+
+    entry = _positive(entry_price)
+    current = _positive(current_price)
+    stop = _positive(stop_price)
+
+    if any(
+        value is None
+        for value in (entry, current, stop)
     ):
         return False
-
-    entry = float(entry_price)
-    current = float(current_price)
-    stop = float(stop_price)
 
     if direction == "BUY":
         risk = entry - stop
@@ -537,8 +742,9 @@ def should_move_to_breakeven(
         if risk <= 0:
             return False
 
-        return current >= (
-            entry + risk * BREAKEVEN_TRIGGER_R
+        return (
+            current >= entry + risk * BREAKEVEN_TRIGGER_R
+            and stop < entry
         )
 
     risk = stop - entry
@@ -546,67 +752,63 @@ def should_move_to_breakeven(
     if risk <= 0:
         return False
 
-    return current <= (
-        entry - risk * BREAKEVEN_TRIGGER_R
+    return (
+        current <= entry - risk * BREAKEVEN_TRIGGER_R
+        and stop > entry
     )
 
 
 def move_stop_to_breakeven(
     direction,
     entry_price,
-    stop_price
+    stop_price,
 ):
+    """
+    Move stop to entry only if this reduces risk.
+    """
+
     if not _valid_direction(direction):
-        raise ValueError("Invalid direction")
+        return None
 
-    if (
-        not _positive(entry_price)
-        or not _positive(stop_price)
-    ):
-        raise ValueError("Invalid price")
+    direction = direction.upper()
 
-    entry = float(entry_price)
-    stop = float(stop_price)
+    entry = _positive(entry_price)
+    stop = _positive(stop_price)
+
+    if entry is None or stop is None:
+        return None
 
     if direction == "BUY":
         if stop >= entry:
-            return round(stop, 4)
+            return _round_price(stop)
 
-        return round(max(stop, entry), 4)
+        return _round_price(entry)
 
     if stop <= entry:
-        return round(stop, 4)
+        return _round_price(stop)
 
-    return round(min(stop, entry), 4)
+    return _round_price(entry)
 
 
 # ==========================================================
-# STOP TRIGGER CHECK
+# STOP TRIGGER
 # ==========================================================
 
 def is_stop_triggered(
     direction,
     current_price,
-    stop_price
+    stop_price,
 ):
-    """
-    Detect whether price has reached or crossed the stop.
-
-    This reports an exit condition only.
-    It does not submit an order or guarantee execution price.
-    """
-
     if not _valid_direction(direction):
         return False
 
-    if (
-        not _positive(current_price)
-        or not _positive(stop_price)
-    ):
-        return False
+    direction = direction.upper()
 
-    current = float(current_price)
-    stop = float(stop_price)
+    current = _positive(current_price)
+    stop = _positive(stop_price)
+
+    if current is None or stop is None:
+        return False
 
     if direction == "BUY":
         return current <= stop
@@ -623,116 +825,129 @@ def calculate_trailing_stop(
     current_price,
     atr,
     previous_stop,
-    entry_price
+    entry_price,
 ):
     """
-    Only tightens the stop.
+    Calculate a trailing stop.
 
-    Never moves the stop in the direction of greater risk.
+    The stop may tighten but must never widen risk.
 
-    If the existing stop has already been crossed,
-    use is_stop_triggered() to detect the exit condition.
+    BUY:
+        New stop cannot be lower than previous stop.
+
+    SELL:
+        New stop cannot be higher than previous stop.
     """
 
     if not _valid_direction(direction):
-        raise ValueError("Invalid direction")
+        return None
 
-    if not all(
-        _positive(value)
+    direction = direction.upper()
+
+    current = _positive(current_price)
+    atr_value = _positive(atr)
+    previous = _positive(previous_stop)
+    entry = _positive(entry_price)
+
+    if any(
+        value is None
         for value in (
-            current_price,
-            atr,
-            previous_stop,
-            entry_price,
+            current,
+            atr_value,
+            previous,
+            entry,
         )
     ):
-        raise ValueError(
-            "Invalid trailing stop inputs"
-        )
+        return None
 
-    current = float(current_price)
-    atr = float(atr)
-    previous = float(previous_stop)
-    entry = float(entry_price)
+    distance = (
+        atr_value * ATR_TRAILING_MULTIPLIER
+    )
 
     if direction == "BUY":
-        if previous >= current:
-            return round(previous, 4)
+        candidate = current - distance
 
-        candidate = current - (
-            atr * ATR_TRAILING_MULTIPLIER
+        # Never move below entry after breakeven.
+        if previous >= entry:
+            candidate = max(
+                candidate,
+                entry,
+            )
+
+        # Never widen the stop.
+        new_stop = max(
+            previous,
+            candidate,
         )
 
-        # A trailing stop must never loosen.
-        return round(
-            max(previous, candidate),
-            4
+        if new_stop >= current:
+            return _round_price(previous)
+
+    else:
+        candidate = current + distance
+
+        # Never move above entry after breakeven.
+        if previous <= entry:
+            candidate = min(
+                candidate,
+                entry,
+            )
+
+        # Never widen the stop.
+        new_stop = min(
+            previous,
+            candidate,
         )
 
-    if previous <= current:
-        return round(previous, 4)
+        if new_stop <= current:
+            return _round_price(previous)
 
-    candidate = current + (
-        atr * ATR_TRAILING_MULTIPLIER
-    )
-
-    return round(
-        min(previous, candidate),
-        4
-    )
+    return _round_price(new_stop)
 
 
 # ==========================================================
-# SESSION EXIT
+# MARKET CLOSE PROTECTION
 # ==========================================================
 
 def should_close_before_market_close(
     current_minutes,
     market_close_minutes=16 * 60,
-    minutes_before_close=10
+    minutes_before_close=10,
 ):
     """
-    Returns True when the current time has reached
+    Return True when the current time reaches
     the configured pre-close window.
 
-    Uses actual market close minutes supplied by Engine,
-    including early-close sessions.
+    The caller must provide NY local minutes.
     """
 
-    if not all(
-        _number(value)
+    current = _number(current_minutes)
+    market_close = _number(
+        market_close_minutes
+    )
+    buffer_minutes = _number(
+        minutes_before_close
+    )
+
+    if any(
+        value is None
         for value in (
-            current_minutes,
-            market_close_minutes,
-            minutes_before_close,
+            current,
+            market_close,
+            buffer_minutes,
         )
     ):
         return False
 
-    current = float(current_minutes)
-    close = float(market_close_minutes)
-    buffer = float(minutes_before_close)
-
-    if not current.is_integer():
+    if buffer_minutes < 0:
         return False
 
-    if not close.is_integer():
+    if current < 0 or current >= 24 * 60:
         return False
 
-    if not buffer.is_integer():
+    if market_close <= 0 or market_close > 24 * 60:
         return False
 
-    current = int(current)
-    close = int(close)
-    buffer = int(buffer)
-
-    if not (0 <= current < 24 * 60):
-        return False
-
-    if not (0 < close <= 24 * 60):
-        return False
-
-    if buffer < 0:
-        return False
-
-    return current >= close - buffer
+    return (
+        current >= market_close - buffer_minutes
+    )
