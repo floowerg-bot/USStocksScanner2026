@@ -1,3 +1,4 @@
+
 """
 INTRADAY SIGNALS V1.4
 
@@ -31,11 +32,8 @@ MIN_1M_BODY_RATIO = 0.30
 MIN_CANDLES = 25
 BREAKOUT_LOOKBACK = 20
 
-# Maximum allowed distance between the 5m signal price
-# and the 1m confirmed entry price.
 MAX_ENTRY_DEVIATION_ATR = 0.25
 
-# Maximum permitted age difference between closed frames.
 MAX_1M_AHEAD_OF_5M_SECONDS = 120
 MAX_15M_AGE_SECONDS = 20 * 60
 
@@ -91,12 +89,26 @@ def _prepare_bars(data):
     if pd.api.types.is_numeric_dtype(df.index.dtype):
         return None
 
+    # ------------------------------------------------------
+    # STRICT TIMEZONE VALIDATION
+    # ------------------------------------------------------
+
     try:
-        df.index = pd.to_datetime(
+        parsed_index = pd.to_datetime(
             df.index,
-            utc=True,
             errors="coerce",
         )
+
+        if not isinstance(parsed_index, pd.DatetimeIndex):
+            return None
+
+        # Reject timestamps without an explicit timezone.
+        if parsed_index.tz is None:
+            return None
+
+        # Convert timezone-aware timestamps to UTC.
+        df.index = parsed_index.tz_convert("UTC")
+
     except Exception:
         return None
 
@@ -252,9 +264,7 @@ def _add_indicators(df):
     result["RSI"] = _rsi(result["Close"], 14)
     result["ATR"] = _atr(result, 14)
 
-    # IMPORTANT:
     # Exclude the current candle from its own volume baseline.
-    # Compare current volume against the previous 20 candles.
     result["AVG_VOLUME"] = (
         result["Volume"]
         .rolling(20, min_periods=20)
@@ -388,8 +398,6 @@ def _validate_timeframe_sync(df1, df5, df15):
         + pd.Timedelta(minutes=15)
     )
 
-    # The 1m entry confirmation must not precede
-    # the 5m signal candle close.
     if close_1m < close_5m:
         return False, (
             "Latest 1-minute candle closes before "
@@ -405,8 +413,6 @@ def _validate_timeframe_sync(df1, df5, df15):
             "1-minute and 5-minute candles are not synchronized"
         )
 
-    # The 15m trend candle must not be newer than
-    # the latest 1m candle.
     if close_15m > close_1m:
         return False, (
             "15-minute trend candle is newer than entry data"
@@ -702,7 +708,6 @@ def analyze_intraday_signal(
             "No regular-session VWAP candles"
         )
 
-    # The engine must pass today's session bars.
     latest_session_date = (
         session5.index[-1]
         .tz_convert(NY_TIMEZONE)
@@ -721,7 +726,17 @@ def analyze_intraday_signal(
         )
 
     # ------------------------------------------------------
-    # Timeframe synchronization
+    # PREVENT FUTURE VWAP DATA
+    # ------------------------------------------------------
+
+    if session5.index[-1] > df5.index[-1]:
+        return _failure(
+            "VWAP contains candles newer than the latest "
+            "5-minute signal"
+        )
+
+    # ------------------------------------------------------
+    # TIMEFRAME SYNCHRONIZATION
     # ------------------------------------------------------
 
     synchronized, sync_reason = _validate_timeframe_sync(
@@ -734,7 +749,7 @@ def analyze_intraday_signal(
         return _failure(sync_reason)
 
     # ------------------------------------------------------
-    # Indicators
+    # INDICATORS
     # ------------------------------------------------------
 
     df1 = _add_indicators(df1)
@@ -786,7 +801,7 @@ def analyze_intraday_signal(
         return _failure("Invalid RSI value")
 
     # ------------------------------------------------------
-    # VWAP and trend
+    # VWAP AND TREND
     # ------------------------------------------------------
 
     vwap = calculate_session_vwap(session5)
@@ -809,7 +824,7 @@ def analyze_intraday_signal(
     candle = _candle_confirmation(df5)
 
     # ------------------------------------------------------
-    # Support, resistance and breakout
+    # SUPPORT, RESISTANCE AND BREAKOUT
     # ------------------------------------------------------
 
     previous_bars = df5.iloc[
@@ -1115,7 +1130,6 @@ def analyze_intraday_signal(
             else None
         ),
 
-        # 5m analytical reference price.
         "price": round(price, 4),
 
         "vwap": round(vwap, 4),
