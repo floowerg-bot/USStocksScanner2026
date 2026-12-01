@@ -11,7 +11,6 @@ No API credentials required.
 No orders submitted.
 """
 
-import ast
 import inspect
 import unittest
 
@@ -516,12 +515,21 @@ class TestTradeValidation(unittest.TestCase):
 
         self.assertFalse(result["approved"])
 
-    def test_missing_session_equity_blocks_trade(self):
+    def test_missing_session_equity_falls_back_to_account_equity(self):
         result = self.valid_buy(
             session_start_equity=None,
         )
 
-        self.assertFalse(result["approved"])
+        self.assertTrue(result["approved"])
+
+        self.assertFalse(
+            result["daily_loss_guard"]["blocked"]
+        )
+
+        self.assertEqual(
+            result["daily_loss_guard"]["session_start_equity"],
+            10000,
+        )
 
     def test_buy_wrong_stop_blocks_trade(self):
         result = self.valid_buy(
