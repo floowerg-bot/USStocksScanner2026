@@ -1,16 +1,14 @@
 """
-INTRADAY STATE TESTS V1.0
+INTRADAY STATE TESTS V1.1
 
-Tests intraday_state.py using a mocked database.
-
+Mock database only.
 No Neon connection.
-No DATABASE_URL required.
 No real database changes.
 """
 
 import unittest
 
-from datetime import datetime, date, time
+from datetime import datetime, date
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 from unittest.mock import patch
@@ -48,6 +46,10 @@ class FakeCursor:
             return
 
         if normalized.startswith("CREATE INDEX"):
+            self.result = None
+            return
+
+        if normalized.startswith("ALTER TABLE"):
             self.result = None
             return
 
@@ -93,6 +95,7 @@ class FakeCursor:
                 session_date,
                 current_equity,
                 net_cash_flows,
+                cash_flows_verified,
                 daily_pnl,
                 snapshot_at,
             ) = params
@@ -102,6 +105,7 @@ class FakeCursor:
                 "session_date": session_date,
                 "current_equity": current_equity,
                 "net_cash_flows": net_cash_flows,
+                "cash_flows_verified": cash_flows_verified,
                 "daily_pnl": daily_pnl,
                 "snapshot_at": snapshot_at,
             })
@@ -122,7 +126,6 @@ class FakeDatabase:
     def __init__(self):
         self.sessions = {}
         self.snapshots = []
-        self.executed_statements = []
 
     def __enter__(self):
         return self
@@ -150,28 +153,14 @@ class IntradayStateTestBase(unittest.TestCase):
         )
 
         self.database_patch.start()
-
         self.addCleanup(self.database_patch.stop)
 
         self.opening_time = datetime(
-            2026, 12, 1, 9, 30,
+            2026, 12, 1, 9, 25,
             tzinfo=NY,
         )
 
-        self.valid_baseline = {
-            "available": True,
-            "session_date": str(TEST_DATE),
-            "session_start_equity": 10000.0,
-            "captured_at": self.opening_time.isoformat(),
-            "baseline_valid": True,
-            "reason": "Baseline captured within opening window",
-        }
-
-    def add_baseline(
-        self,
-        valid=True,
-        equity=Decimal("10000"),
-    ):
+    def add_baseline(self, valid=True, equity=Decimal("10000")):
         key = (state.ACCOUNT_SCOPE, TEST_DATE)
 
         self.database.sessions[key] = {
@@ -181,59 +170,56 @@ class IntradayStateTestBase(unittest.TestCase):
             "captured_at": self.opening_time.astimezone(UTC),
             "baseline_valid": valid,
             "baseline_reason": (
-                "Baseline captured within opening window"
+                "Baseline captured before market open"
                 if valid
                 else "Invalid test baseline"
             ),
         }
 
+    def snapshot_time(self):
+        return datetime(
+            2026, 12, 1, 11, 0,
+            tzinfo=NY,
+        )
+
 
 # ==========================================================
-# VALIDATION TESTS
+# VALIDATION
 # ==========================================================
 
 class TestValidation(IntradayStateTestBase):
 
     def test_valid_decimal(self):
-        result = state._to_decimal(
-            "123.45",
-            "test value",
+        self.assertEqual(
+            state._to_decimal("123.45", "test"),
+            Decimal("123.45"),
         )
-
-        self.assertEqual(result, Decimal("123.45"))
-
-    def test_decimal_integer(self):
-        result = state._to_decimal(
-            100,
-            "test value",
-        )
-
-        self.assertEqual(result, Decimal("100"))
 
     def test_rejects_none(self):
         with self.assertRaises(ValueError):
-            state._to_decimal(None, "test value")
+            state._to_decimal(None, "test")
 
     def test_rejects_boolean(self):
         with self.assertRaises(ValueError):
-            state._to_decimal(True, "test value")
+            state._to_decimal(True, "test")
 
     def test_rejects_nan(self):
         with self.assertRaises(ValueError):
-            state._to_decimal("NaN", "test value")
+            state._to_decimal("NaN", "test")
 
     def test_rejects_infinity(self):
         with self.assertRaises(ValueError):
-            state._to_decimal("Infinity", "test value")
+            state._to_decimal("Infinity", "test")
 
     def test_rejects_invalid_number(self):
         with self.assertRaises(ValueError):
-            state._to_decimal("not-a-number", "test value")
+            state._to_decimal("invalid", "test")
 
     def test_positive_equity(self):
-        result = state._positive_equity("10000")
-
-        self.assertEqual(result, Decimal("10000"))
+        self.assertEqual(
+            state._positive_equity(10000),
+            Decimal("10000"),
+        )
 
     def test_rejects_zero_equity(self):
         with self.assertRaises(ValueError):
@@ -244,36 +230,32 @@ class TestValidation(IntradayStateTestBase):
             state._positive_equity(-100)
 
     def test_aware_datetime_converts_to_utc(self):
-        result = state._aware_datetime(
-            self.opening_time
-        )
-
+        result = state._aware_datetime(self.opening_time)
         self.assertEqual(result.tzinfo, UTC)
 
     def test_rejects_naive_datetime(self):
         with self.assertRaises(ValueError):
             state._aware_datetime(
-                datetime(2026, 12, 1, 9, 30)
+                datetime(2026, 12, 1, 9, 25)
             )
 
-    def test_rejects_non_datetime_timestamp(self):
+    def test_rejects_invalid_datetime(self):
         with self.assertRaises(ValueError):
             state._aware_datetime("2026-12-01")
 
-    def test_session_date_from_aware_datetime(self):
-        result = state._session_date(
-            self.opening_time
+    def test_session_date_from_datetime(self):
+        self.assertEqual(
+            state._session_date(self.opening_time),
+            TEST_DATE,
         )
-
-        self.assertEqual(result, TEST_DATE)
 
     def test_rejects_naive_session_datetime(self):
         with self.assertRaises(ValueError):
             state._session_date(
-                datetime(2026, 12, 1, 9, 30)
+                datetime(2026, 12, 1, 9, 25)
             )
 
-    def test_accepts_date_object(self):
+    def test_accepts_date(self):
         self.assertEqual(
             state._session_date(TEST_DATE),
             TEST_DATE,
@@ -285,19 +267,21 @@ class TestValidation(IntradayStateTestBase):
 
 
 # ==========================================================
-# DATABASE INITIALIZATION TESTS
+# DATABASE INITIALIZATION
 # ==========================================================
 
 class TestDatabaseInitialization(IntradayStateTestBase):
 
     def test_initialization_succeeds(self):
         result = state.initialize_intraday_state()
-
         self.assertTrue(result["success"])
 
-    def test_initialization_returns_message(self):
+    def test_initialization_version(self):
         result = state.initialize_intraday_state()
+        self.assertEqual(result["version"], "1.1")
 
+    def test_initialization_message(self):
+        result = state.initialize_intraday_state()
         self.assertEqual(
             result["message"],
             "Intraday state tables initialized",
@@ -305,70 +289,75 @@ class TestDatabaseInitialization(IntradayStateTestBase):
 
 
 # ==========================================================
-# SESSION BASELINE TESTS
+# SESSION BASELINE
 # ==========================================================
 
 class TestSessionBaseline(IntradayStateTestBase):
 
-    def test_records_baseline_at_market_open(self):
+    def test_baseline_valid_at_0925(self):
         result = state.record_session_start(
-            session_start_equity=10000,
-            captured_at=self.opening_time,
+            10000,
+            captured_at=datetime(
+                2026, 12, 1, 9, 25,
+                tzinfo=NY,
+            ),
             session_date=TEST_DATE,
         )
 
         self.assertTrue(result["created"])
         self.assertTrue(result["baseline_valid"])
-        self.assertEqual(
-            result["session_start_equity"],
-            10000.0,
-        )
 
-    def test_records_baseline_at_five_minute_boundary(self):
-        captured = datetime(
-            2026, 12, 1, 9, 35,
-            tzinfo=NY,
-        )
-
+    def test_baseline_valid_at_092959(self):
         result = state.record_session_start(
             10000,
-            captured_at=captured,
+            captured_at=datetime(
+                2026, 12, 1, 9, 29, 59,
+                tzinfo=NY,
+            ),
             session_date=TEST_DATE,
         )
 
         self.assertTrue(result["baseline_valid"])
 
-    def test_rejects_baseline_before_market_open_for_trading(self):
-        captured = datetime(
-            2026, 12, 1, 9, 29, 59,
-            tzinfo=NY,
-        )
-
+    def test_baseline_invalid_before_0925(self):
         result = state.record_session_start(
             10000,
-            captured_at=captured,
+            captured_at=datetime(
+                2026, 12, 1, 9, 24, 59,
+                tzinfo=NY,
+            ),
             session_date=TEST_DATE,
         )
 
         self.assertFalse(result["baseline_valid"])
-        self.assertIn("before", result["reason"])
+        self.assertIn("early", result["reason"])
 
-    def test_rejects_late_baseline_for_trading(self):
-        captured = datetime(
-            2026, 12, 1, 9, 35, 1,
-            tzinfo=NY,
-        )
-
+    def test_baseline_invalid_at_market_open(self):
         result = state.record_session_start(
             10000,
-            captured_at=captured,
+            captured_at=datetime(
+                2026, 12, 1, 9, 30,
+                tzinfo=NY,
+            ),
             session_date=TEST_DATE,
         )
 
         self.assertFalse(result["baseline_valid"])
-        self.assertIn("late", result["reason"])
+        self.assertIn("after market open", result["reason"])
 
-    def test_does_not_overwrite_existing_baseline(self):
+    def test_baseline_invalid_after_market_open(self):
+        result = state.record_session_start(
+            10000,
+            captured_at=datetime(
+                2026, 12, 1, 9, 31,
+                tzinfo=NY,
+            ),
+            session_date=TEST_DATE,
+        )
+
+        self.assertFalse(result["baseline_valid"])
+
+    def test_existing_baseline_not_overwritten(self):
         first = state.record_session_start(
             10000,
             captured_at=self.opening_time,
@@ -378,7 +367,7 @@ class TestSessionBaseline(IntradayStateTestBase):
         second = state.record_session_start(
             12000,
             captured_at=datetime(
-                2026, 12, 1, 9, 32,
+                2026, 12, 1, 9, 27,
                 tzinfo=NY,
             ),
             session_date=TEST_DATE,
@@ -386,13 +375,12 @@ class TestSessionBaseline(IntradayStateTestBase):
 
         self.assertTrue(first["created"])
         self.assertFalse(second["created"])
-
         self.assertEqual(
             second["session_start_equity"],
             10000.0,
         )
 
-    def test_rejects_non_positive_equity(self):
+    def test_rejects_zero_equity(self):
         with self.assertRaises(ValueError):
             state.record_session_start(
                 0,
@@ -404,7 +392,7 @@ class TestSessionBaseline(IntradayStateTestBase):
         with self.assertRaises(ValueError):
             state.record_session_start(
                 10000,
-                captured_at=datetime(2026, 12, 1, 9, 30),
+                captured_at=datetime(2026, 12, 1, 9, 25),
                 session_date=TEST_DATE,
             )
 
@@ -418,18 +406,18 @@ class TestSessionBaseline(IntradayStateTestBase):
 
 
 # ==========================================================
-# LOAD BASELINE TESTS
+# LOAD BASELINE
 # ==========================================================
 
 class TestLoadSessionBaseline(IntradayStateTestBase):
 
-    def test_missing_baseline_returns_unavailable(self):
+    def test_missing_baseline(self):
         result = state.get_session_start(TEST_DATE)
 
         self.assertFalse(result["available"])
         self.assertFalse(result["baseline_valid"])
 
-    def test_existing_baseline_is_loaded(self):
+    def test_existing_baseline(self):
         self.add_baseline()
 
         result = state.get_session_start(TEST_DATE)
@@ -441,7 +429,7 @@ class TestLoadSessionBaseline(IntradayStateTestBase):
             10000.0,
         )
 
-    def test_invalid_baseline_remains_invalid(self):
+    def test_invalid_baseline(self):
         self.add_baseline(valid=False)
 
         result = state.get_session_start(TEST_DATE)
@@ -451,69 +439,115 @@ class TestLoadSessionBaseline(IntradayStateTestBase):
 
 
 # ==========================================================
-# DAILY P/L TESTS
+# DAILY P/L
 # ==========================================================
 
 class TestDailyPnL(IntradayStateTestBase):
 
-    def test_calculates_positive_daily_pnl(self):
+    def test_verified_positive_pnl(self):
         self.add_baseline()
 
         result = state.calculate_daily_pnl(
             current_equity=10500,
             net_cash_flows=200,
             session_date=TEST_DATE,
-            snapshot_at=datetime(
-                2026, 12, 1, 11, 0,
-                tzinfo=NY,
-            ),
+            snapshot_at=self.snapshot_time(),
+            cash_flows_verified=True,
         )
 
         self.assertTrue(result["available"])
+        self.assertTrue(result["daily_pnl_verified"])
+        self.assertTrue(result["risk_usable"])
         self.assertEqual(result["daily_pnl"], 300.0)
 
-    def test_calculates_negative_daily_pnl(self):
+    def test_verified_negative_pnl(self):
         self.add_baseline()
 
         result = state.calculate_daily_pnl(
             current_equity=9500,
             net_cash_flows=0,
             session_date=TEST_DATE,
-            snapshot_at=datetime(
-                2026, 12, 1, 11, 0,
-                tzinfo=NY,
-            ),
+            snapshot_at=self.snapshot_time(),
+            cash_flows_verified=True,
         )
 
         self.assertEqual(result["daily_pnl"], -500.0)
 
-    def test_withdrawal_is_subtracted_as_negative_cash_flow(self):
+    def test_verified_withdrawal(self):
         self.add_baseline()
 
         result = state.calculate_daily_pnl(
             current_equity=9900,
             net_cash_flows=-100,
             session_date=TEST_DATE,
-            snapshot_at=datetime(
-                2026, 12, 1, 11, 0,
-                tzinfo=NY,
-            ),
+            snapshot_at=self.snapshot_time(),
+            cash_flows_verified=True,
         )
 
         self.assertEqual(result["daily_pnl"], 0.0)
 
+    def test_unverified_pnl_is_estimated(self):
+        self.add_baseline()
+
+        result = state.calculate_daily_pnl(
+            current_equity=10500,
+            session_date=TEST_DATE,
+            snapshot_at=self.snapshot_time(),
+        )
+
+        self.assertTrue(result["available"])
+        self.assertFalse(result["daily_pnl_verified"])
+        self.assertFalse(result["risk_usable"])
+        self.assertEqual(result["daily_pnl"], 500.0)
+        self.assertIn("Estimated", result["reason"])
+
+    def test_unverified_cash_flow_not_subtracted(self):
+        self.add_baseline()
+
+        result = state.calculate_daily_pnl(
+            current_equity=10500,
+            net_cash_flows=200,
+            session_date=TEST_DATE,
+            snapshot_at=self.snapshot_time(),
+            cash_flows_verified=False,
+        )
+
+        self.assertEqual(result["daily_pnl"], 500.0)
+        self.assertFalse(result["risk_usable"])
+
+    def test_verified_cash_flow_requires_value(self):
+        self.add_baseline()
+
+        with self.assertRaises(ValueError):
+            state.calculate_daily_pnl(
+                current_equity=10500,
+                net_cash_flows=None,
+                session_date=TEST_DATE,
+                snapshot_at=self.snapshot_time(),
+                cash_flows_verified=True,
+            )
+
+    def test_verified_flag_must_be_boolean(self):
+        self.add_baseline()
+
+        with self.assertRaises(ValueError):
+            state.calculate_daily_pnl(
+                current_equity=10500,
+                net_cash_flows=0,
+                session_date=TEST_DATE,
+                snapshot_at=self.snapshot_time(),
+                cash_flows_verified=1,
+            )
+
     def test_missing_baseline_blocks_pnl(self):
         result = state.calculate_daily_pnl(
             current_equity=10500,
-            net_cash_flows=0,
             session_date=TEST_DATE,
-            snapshot_at=datetime(
-                2026, 12, 1, 11, 0,
-                tzinfo=NY,
-            ),
+            snapshot_at=self.snapshot_time(),
         )
 
         self.assertFalse(result["available"])
+        self.assertFalse(result["risk_usable"])
         self.assertIsNone(result["daily_pnl"])
 
     def test_invalid_baseline_blocks_pnl(self):
@@ -521,65 +555,67 @@ class TestDailyPnL(IntradayStateTestBase):
 
         result = state.calculate_daily_pnl(
             current_equity=10500,
-            net_cash_flows=0,
             session_date=TEST_DATE,
-            snapshot_at=datetime(
-                2026, 12, 1, 11, 0,
-                tzinfo=NY,
-            ),
+            snapshot_at=self.snapshot_time(),
         )
 
         self.assertFalse(result["available"])
         self.assertIsNone(result["daily_pnl"])
 
-    def test_successful_calculation_records_snapshot(self):
+    def test_verified_calculation_records_snapshot(self):
         self.add_baseline()
 
         state.calculate_daily_pnl(
             current_equity=10500,
             net_cash_flows=200,
             session_date=TEST_DATE,
-            snapshot_at=datetime(
-                2026, 12, 1, 11, 0,
-                tzinfo=NY,
-            ),
+            snapshot_at=self.snapshot_time(),
+            cash_flows_verified=True,
         )
 
-        self.assertEqual(
-            len(self.database.snapshots),
-            1,
-        )
+        self.assertEqual(len(self.database.snapshots), 1)
 
         snapshot = self.database.snapshots[0]
 
+        self.assertTrue(snapshot["cash_flows_verified"])
         self.assertEqual(
             snapshot["daily_pnl"],
             Decimal("300"),
         )
 
+    def test_unverified_calculation_records_unverified_snapshot(self):
+        self.add_baseline()
+
+        state.calculate_daily_pnl(
+            current_equity=10500,
+            session_date=TEST_DATE,
+            snapshot_at=self.snapshot_time(),
+        )
+
+        snapshot = self.database.snapshots[0]
+
+        self.assertFalse(snapshot["cash_flows_verified"])
+        self.assertIsNone(snapshot["net_cash_flows"])
+        self.assertEqual(
+            snapshot["daily_pnl"],
+            Decimal("500"),
+        )
+
     def test_missing_baseline_does_not_record_snapshot(self):
         state.calculate_daily_pnl(
             current_equity=10500,
-            net_cash_flows=0,
             session_date=TEST_DATE,
-            snapshot_at=datetime(
-                2026, 12, 1, 11, 0,
-                tzinfo=NY,
-            ),
+            snapshot_at=self.snapshot_time(),
         )
 
-        self.assertEqual(
-            len(self.database.snapshots),
-            0,
-        )
+        self.assertEqual(len(self.database.snapshots), 0)
 
-    def test_rejects_naive_snapshot_timestamp(self):
+    def test_rejects_naive_snapshot(self):
         self.add_baseline()
 
         with self.assertRaises(ValueError):
             state.calculate_daily_pnl(
                 current_equity=10500,
-                net_cash_flows=0,
                 session_date=TEST_DATE,
                 snapshot_at=datetime(2026, 12, 1, 11, 0),
             )
@@ -590,7 +626,6 @@ class TestDailyPnL(IntradayStateTestBase):
         with self.assertRaises(ValueError):
             state.calculate_daily_pnl(
                 current_equity=10500,
-                net_cash_flows=0,
                 session_date=TEST_DATE,
                 snapshot_at=datetime(
                     2026, 12, 2, 11, 0,
@@ -606,10 +641,8 @@ class TestDailyPnL(IntradayStateTestBase):
                 current_equity=10500,
                 net_cash_flows=float("nan"),
                 session_date=TEST_DATE,
-                snapshot_at=datetime(
-                    2026, 12, 1, 11, 0,
-                    tzinfo=NY,
-                ),
+                snapshot_at=self.snapshot_time(),
+                cash_flows_verified=True,
             )
 
     def test_rejects_non_positive_current_equity(self):
@@ -618,58 +651,57 @@ class TestDailyPnL(IntradayStateTestBase):
         with self.assertRaises(ValueError):
             state.calculate_daily_pnl(
                 current_equity=0,
-                net_cash_flows=0,
                 session_date=TEST_DATE,
-                snapshot_at=datetime(
-                    2026, 12, 1, 11, 0,
-                    tzinfo=NY,
-                ),
+                snapshot_at=self.snapshot_time(),
             )
 
 
 # ==========================================================
-# DAILY RISK INPUT TESTS
+# DAILY RISK INPUTS
 # ==========================================================
 
 class TestDailyRiskInputs(IntradayStateTestBase):
 
-    def test_valid_risk_inputs(self):
+    def test_verified_inputs_are_usable(self):
         self.add_baseline()
 
         result = state.get_daily_risk_inputs(
             current_equity=10500,
             net_cash_flows=200,
             session_date=TEST_DATE,
-            snapshot_at=datetime(
-                2026, 12, 1, 11, 0,
-                tzinfo=NY,
-            ),
+            snapshot_at=self.snapshot_time(),
+            cash_flows_verified=True,
         )
 
         self.assertTrue(result["available"])
-        self.assertEqual(
-            result["session_start_equity"],
-            10000.0,
+        self.assertTrue(result["risk_usable"])
+        self.assertTrue(result["daily_pnl_verified"])
+        self.assertEqual(result["daily_pnl"], 300.0)
+
+    def test_unverified_inputs_are_not_usable(self):
+        self.add_baseline()
+
+        result = state.get_daily_risk_inputs(
+            current_equity=10500,
+            session_date=TEST_DATE,
+            snapshot_at=self.snapshot_time(),
         )
-        self.assertEqual(
-            result["daily_pnl"],
-            300.0,
-        )
+
+        self.assertFalse(result["available"])
+        self.assertFalse(result["risk_usable"])
+        self.assertIsNone(result["daily_pnl"])
+        self.assertIn("Estimated", result["reason"])
 
     def test_missing_baseline_blocks_risk_inputs(self):
         result = state.get_daily_risk_inputs(
             current_equity=10500,
-            net_cash_flows=0,
             session_date=TEST_DATE,
-            snapshot_at=datetime(
-                2026, 12, 1, 11, 0,
-                tzinfo=NY,
-            ),
+            snapshot_at=self.snapshot_time(),
         )
 
         self.assertFalse(result["available"])
-        self.assertIsNone(result["session_start_equity"])
         self.assertIsNone(result["daily_pnl"])
+        self.assertIsNone(result["session_start_equity"])
 
 
 if __name__ == "__main__":
