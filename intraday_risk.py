@@ -1,5 +1,6 @@
+
 """
-INTRADAY RISK V1.4
+INTRADAY RISK V1.5
 
 Risk management module.
 
@@ -10,6 +11,7 @@ Risk management module.
 - ATR-based stop loss
 - Breakeven at +1R
 - ATR trailing stop
+- Missing session baseline blocks risk approval
 - No order execution
 """
 
@@ -301,7 +303,6 @@ def calculate_trade_levels(
     if direction == "BUY":
         stop = entry - atr_distance
 
-        # Structural support can tighten the stop.
         if (
             support_value is not None
             and support_value < entry
@@ -333,7 +334,6 @@ def calculate_trade_levels(
     else:
         stop = entry + atr_distance
 
-        # Structural resistance can tighten the stop.
         if (
             resistance_value is not None
             and resistance_value > entry
@@ -429,7 +429,7 @@ def check_daily_loss_guard(
     Block new entries when daily loss reaches 1.5%
     of session-start equity.
 
-    Missing data blocks trading.
+    Missing or invalid data blocks trading.
     """
 
     equity = _positive(
@@ -523,6 +523,9 @@ def validate_trade(
     """
     Final risk validation before a trade candidate
     can be considered execution-ready.
+
+    A valid session-start baseline is mandatory.
+    Missing baseline always blocks approval.
 
     This function does not submit orders.
     """
@@ -636,17 +639,17 @@ def validate_trade(
         )
 
     # ------------------------------------------------------
-    # Daily loss guard
+    # DAILY LOSS GUARD
     # ------------------------------------------------------
 
-    start_equity = (
-        session_start_equity
-        if session_start_equity is not None
-        else equity
-    )
+    # IMPORTANT:
+    # Never replace missing session baseline
+    # with current account equity.
+    #
+    # Missing baseline must block approval.
 
     daily_guard = check_daily_loss_guard(
-        session_start_equity=start_equity,
+        session_start_equity=session_start_equity,
         current_daily_pnl=daily_pnl,
     )
 
@@ -656,7 +659,7 @@ def validate_trade(
         )
 
     # ------------------------------------------------------
-    # Per-trade risk check
+    # PER-TRADE RISK CHECK
     # ------------------------------------------------------
 
     risk_amount = None
@@ -672,8 +675,6 @@ def validate_trade(
             equity * RISK_PER_TRADE
         )
 
-        # This is the maximum permitted dollar risk
-        # for the planned position.
         risk_fraction = RISK_PER_TRADE
 
     approved = len(reasons) == 0
@@ -867,14 +868,12 @@ def calculate_trailing_stop(
     if direction == "BUY":
         candidate = current - distance
 
-        # Never move below entry after breakeven.
         if previous >= entry:
             candidate = max(
                 candidate,
                 entry,
             )
 
-        # Never widen the stop.
         new_stop = max(
             previous,
             candidate,
@@ -886,14 +885,12 @@ def calculate_trailing_stop(
     else:
         candidate = current + distance
 
-        # Never move above entry after breakeven.
         if previous <= entry:
             candidate = min(
                 candidate,
                 entry,
             )
 
-        # Never widen the stop.
         new_stop = min(
             previous,
             candidate,
