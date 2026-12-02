@@ -1,5 +1,6 @@
+
 """
-INTRADAY ENGINE V1.5
+INTRADAY ENGINE V1.6
 
 Alpaca IEX market data
 Signals V1.4
@@ -861,6 +862,7 @@ def get_stock_bars(
         "limit": limit,
         "feed": DATA_FEED,
         "adjustment": "raw",
+        "sort": "desc",
     }
 
     if start is not None:
