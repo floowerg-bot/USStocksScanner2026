@@ -1,15 +1,21 @@
 
 """
-INTRADAY ENGINE V1.6
+INTRADAY ENGINE V1.7
 
 Alpaca IEX market data
-Signals V1.4
-Risk V1.4
+Signals V1.6 - BUY ONLY
+Risk V1.5
 State V1.1 - Neon PostgreSQL
 
 Independent from Swing V10.
 Read-only API access.
 No orders are submitted.
+
+STRATEGY:
+- BUY and STRONG BUY opportunities only.
+- No short selling.
+- Take Profit and Stop Loss only.
+- No breakeven or trailing-stop management.
 
 SECURITY:
 - GET requests only.
@@ -17,6 +23,7 @@ SECURITY:
 - Missing session baseline blocks risk approval.
 - Unverified cash flows make P/L informational only.
 - Technical analysis continues when Neon is unavailable.
+- Analytical trade levels are calculated before risk approval.
 - Session baseline is captured only by the dedicated
   function during 09:25-09:30 New York time.
 - No automatic order submission.
@@ -670,27 +677,15 @@ def get_asset_details(symbol):
 
 
 def validate_asset_for_direction(asset, account, direction):
-    if direction not in ("BUY", "SELL"):
-        return False, "Invalid trade direction"
+    # Strategy is BUY-only. SELL is not a valid opportunity.
+    if direction != "BUY":
+        return False, "Only BUY direction is supported"
 
     if not asset.get("tradable", False):
         return False, "Asset is not tradable"
 
     if asset.get("status") != "active":
         return False, "Asset is not active"
-
-    if direction == "SELL":
-        if not SHORT_EXECUTION_ENABLED:
-            return False, "Short execution is disabled"
-
-        if not account.get("shorting_enabled", False):
-            return False, "Account short selling is not enabled"
-
-        if not asset.get("shortable", False):
-            return False, "Asset is not shortable"
-
-        if not asset.get("easy_to_borrow", False):
-            return False, "Asset is not easy to borrow"
 
     return True, "Asset eligible"
 
@@ -1244,13 +1239,20 @@ def analyze_stock(
     """
     Analyze one symbol.
 
-    Technical analysis can continue without Neon baseline.
+    BUY-only strategy.
+
+    Technical analysis and analytical trade levels can
+    continue without Neon risk approval.
 
     Risk approval requires:
     - Valid session-start equity.
     - Verified daily P/L.
     - Explicit risk_usable=True.
+    - Daily loss guard approval.
+    - Asset eligibility.
+    - Valid position sizing and buying power.
 
+    Trade levels are analytical only.
     No orders are submitted.
     """
 
@@ -1564,67 +1566,108 @@ def analyze_stock(
 
     result["order_submitted"] = False
     result["execution_candidate"] = False
+    result["execution_mode"] = "READ_ONLY"
 
     # ------------------------------------------------------
-    # Signal validation
+    # BUY-ONLY SIGNAL VALIDATION
     # ------------------------------------------------------
 
     direction = result.get("direction")
 
-    if direction not in ("BUY", "SELL"):
+    if direction != "BUY":
         result["risk_check"] = {
             "approved": False,
-            "reasons": ["No valid trade direction"],
+            "reasons": [
+                "No valid BUY direction. SELL signals are not tradable."
+            ],
         }
+        result["execution_candidate"] = False
         return result
 
     if result.get("signal") not in (
         "BUY",
-        "SELL",
         "STRONG BUY",
-        "STRONG SELL",
     ):
         result["risk_check"] = {
             "approved": False,
-            "reasons": ["Signal score below entry threshold"],
+            "reasons": [
+                "Signal is not BUY or STRONG BUY"
+            ],
         }
         return result
 
     if not result.get("entry_ready", False):
         result["risk_check"] = {
             "approved": False,
-            "reasons": ["Entry timing not confirmed"],
+            "reasons": [
+                "BUY entry timing is not confirmed"
+            ],
         }
         return result
 
     # ------------------------------------------------------
-    # Short execution safety
+    # VALIDATE ENTRY AND ATR
     # ------------------------------------------------------
 
-    if direction == "SELL":
-        result["status"] = "SHORT_REVIEW_REQUIRED"
+    entry = result.get("entry_price")
+    atr = result.get("atr")
 
-        result["short_execution"] = {
-            "enabled": False,
-            "asset_check_performed": False,
-            "reason": (
-                "Short execution disabled pending independent "
-                "margin and buying-power verification"
-            ),
-        }
-
+    if not _positive(entry) or not _positive(atr):
         result["risk_check"] = {
             "approved": False,
             "reasons": [
-                "Short margin and buying power requirements "
-                "have not been independently verified"
+                "Invalid confirmed BUY entry price or ATR"
             ],
         }
-
         return result
 
     # ------------------------------------------------------
-    # Risk input gate
+    # ANALYTICAL TAKE PROFIT AND STOP LOSS
+    # ------------------------------------------------------
+    #
+    # This calculation intentionally occurs BEFORE:
+    # - Neon risk input approval.
+    # - Verified daily P/L gate.
+    # - Daily loss guard.
+    # - Asset eligibility.
+    # - Position sizing.
+    #
+    # These levels are analytical only.
+    # They do not authorize or submit an order.
+    # ------------------------------------------------------
+
+    levels = calculate_trade_levels(
+        direction="BUY",
+        entry_price=entry,
+        atr=atr,
+        support=result.get("support"),
+        resistance=result.get("resistance"),
+        risk_reward=2.0,
+    )
+
+    result["trade_levels"] = levels
+
+    result["trade_levels_analytical_only"] = True
+    result["trade_levels_execution_approved"] = False
+
+    if not isinstance(levels, dict) or not levels.get("valid", False):
+        result["risk_check"] = {
+            "approved": False,
+            "reasons": [
+                (
+                    levels.get(
+                        "reason",
+                        "Trade level calculation failed",
+                    )
+                    if isinstance(levels, dict)
+                    else "Invalid trade level calculation response"
+                )
+            ],
+        }
+        return result
+
+    # ------------------------------------------------------
+    # RISK INPUT GATE
     # ------------------------------------------------------
 
     if not risk_inputs_available:
@@ -1656,26 +1699,14 @@ def analyze_stock(
         return result
 
     # ------------------------------------------------------
-    # Current account values
+    # CURRENT ACCOUNT VALUES
     # ------------------------------------------------------
 
     current_equity = float(account["equity"])
     buying_power = float(account["buying_power"])
 
-    entry = result.get("entry_price")
-    atr = result.get("atr")
-
-    if not _positive(entry) or not _positive(atr):
-        result["risk_check"] = {
-            "approved": False,
-            "reasons": [
-                "Invalid confirmed entry price or ATR"
-            ],
-        }
-        return result
-
     # ------------------------------------------------------
-    # Asset eligibility
+    # ASSET ELIGIBILITY
     # ------------------------------------------------------
 
     asset = get_asset_details(symbol)
@@ -1683,7 +1714,7 @@ def analyze_stock(
     asset_valid, asset_reason = validate_asset_for_direction(
         asset=asset,
         account=account,
-        direction=direction,
+        direction="BUY",
     )
 
     result["asset_eligibility"] = {
@@ -1700,40 +1731,14 @@ def analyze_stock(
         return result
 
     # ------------------------------------------------------
-    # Trade levels
-    # ------------------------------------------------------
-
-    levels = calculate_trade_levels(
-        direction=direction,
-        entry_price=entry,
-        atr=atr,
-        support=result.get("support"),
-        resistance=result.get("resistance"),
-        risk_reward=2.0,
-    )
-
-    if not levels.get("valid", False):
-        result["risk_check"] = {
-            "approved": False,
-            "reasons": [
-                levels.get(
-                    "reason",
-                    "Trade level calculation failed",
-                )
-            ],
-        }
-        result["trade_levels"] = levels
-        return result
-
-    # ------------------------------------------------------
-    # Position sizing
+    # POSITION SIZING
     # ------------------------------------------------------
 
     size = calculate_position_size(
         account_equity=current_equity,
         entry_price=levels["entry"],
         stop_price=levels["stop_loss"],
-        direction=direction,
+        direction="BUY",
     )
 
     if not size.get("valid", False):
@@ -1746,12 +1751,11 @@ def analyze_stock(
                 )
             ],
         }
-        result["trade_levels"] = levels
         result["position_size"] = size
         return result
 
     # ------------------------------------------------------
-    # Buying power cap
+    # BUYING POWER CAP
     # ------------------------------------------------------
 
     buying_power_shares = math.floor(
@@ -1796,7 +1800,6 @@ def analyze_stock(
                 "Actual position risk exceeds 0.5% limit"
             ],
         }
-        result["trade_levels"] = levels
         result["position_size"] = size
         return result
 
@@ -1807,16 +1810,15 @@ def analyze_stock(
                 "Insufficient buying power or calculated size is zero"
             ],
         }
-        result["trade_levels"] = levels
         result["position_size"] = size
         return result
 
     # ------------------------------------------------------
-    # Final risk validation
+    # FINAL RISK VALIDATION
     # ------------------------------------------------------
 
     risk_check = validate_trade(
-        signal=direction,
+        signal="BUY",
         account_equity=current_equity,
         open_positions=open_position_count,
         daily_pnl=risk_pnl,
@@ -1826,7 +1828,6 @@ def analyze_stock(
         session_start_equity=session_start_equity,
     )
 
-    result["trade_levels"] = levels
     result["position_size"] = size
     result["risk_check"] = risk_check
 
@@ -1838,6 +1839,10 @@ def analyze_stock(
         and verified_pnl_valid
         and session_available
         and direction == "BUY"
+    )
+
+    result["trade_levels_execution_approved"] = (
+        result["execution_candidate"]
     )
 
     result["order_submitted"] = False
@@ -1894,7 +1899,7 @@ def scan_watchlist(
     symbols = clean_symbols[:MAX_SYMBOLS]
 
     # ------------------------------------------------------
-    # Shared Alpaca account data
+    # SHARED ALPACA ACCOUNT DATA
     # ------------------------------------------------------
 
     account = get_paper_account()
@@ -1902,7 +1907,7 @@ def scan_watchlist(
     market_clock = get_market_clock()
 
     # ------------------------------------------------------
-    # Read baseline and calculate P/L ONCE per scan
+    # READ BASELINE AND CALCULATE P/L ONCE PER SCAN
     # ------------------------------------------------------
 
     session_state = get_intraday_session_state(
@@ -1940,7 +1945,7 @@ def scan_watchlist(
     results = []
 
     # ------------------------------------------------------
-    # Scan symbols
+    # SCAN SYMBOLS
     # ------------------------------------------------------
 
     for symbol in symbols:
