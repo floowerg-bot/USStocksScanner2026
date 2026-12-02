@@ -1,6 +1,6 @@
 
 """
-INTRADAY SIGNALS V1.4
+INTRADAY SIGNALS V1.5
 
 15m = trend direction
 5m  = signal and candle confirmation
@@ -124,6 +124,16 @@ def _prepare_bars(data):
         )
 
     df = df.dropna(subset=required)
+
+    # Reject non-finite OHLCV values, including Infinity.
+    finite_rows = df[required].apply(
+        lambda column: column.map(math.isfinite)
+    ).all(axis=1)
+
+    df = df.loc[finite_rows]
+
+    if df.empty:
+        return None
 
     # Reject impossible OHLCV candles.
     df = df[
