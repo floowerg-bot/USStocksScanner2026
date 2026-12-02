@@ -1,6 +1,7 @@
-
 """
-INTRADAY SIGNALS V1.5
+INTRADAY SIGNALS V1.6
+
+BUY-ONLY strategy.
 
 15m = trend direction
 5m  = signal and candle confirmation
@@ -8,6 +9,7 @@ INTRADAY SIGNALS V1.5
 
 Closed candles only.
 Regular trading session only.
+No short selling.
 No orders are submitted.
 """
 
@@ -82,17 +84,13 @@ def _prepare_bars(data):
     if not all(col in df.columns for col in required):
         return None
 
-    # A real timestamp index is mandatory.
     if isinstance(df.index, pd.RangeIndex):
         return None
 
     if pd.api.types.is_numeric_dtype(df.index.dtype):
         return None
 
-    # ------------------------------------------------------
-    # STRICT TIMEZONE VALIDATION
-    # ------------------------------------------------------
-
+    # Strict timezone validation.
     try:
         parsed_index = pd.to_datetime(
             df.index,
@@ -102,11 +100,9 @@ def _prepare_bars(data):
         if not isinstance(parsed_index, pd.DatetimeIndex):
             return None
 
-        # Reject timestamps without an explicit timezone.
         if parsed_index.tz is None:
             return None
 
-        # Convert timezone-aware timestamps to UTC.
         df.index = parsed_index.tz_convert("UTC")
 
     except Exception:
@@ -125,7 +121,7 @@ def _prepare_bars(data):
 
     df = df.dropna(subset=required)
 
-    # Reject non-finite OHLCV values, including Infinity.
+    # Reject non-finite OHLCV values.
     finite_rows = df[required].apply(
         lambda column: column.map(math.isfinite)
     ).all(axis=1)
@@ -135,7 +131,7 @@ def _prepare_bars(data):
     if df.empty:
         return None
 
-    # Reject impossible OHLCV candles.
+    # Reject impossible candles.
     df = df[
         (df["Open"] > 0)
         & (df["High"] > 0)
@@ -314,7 +310,6 @@ def calculate_session_vwap(session_bars):
         NY_TIMEZONE
     )
 
-    # All candles must belong to one session date.
     if len(set(ny_index.date)) != 1:
         return None
 
@@ -535,10 +530,10 @@ def _candle_confirmation(df):
 
 
 # ==========================================================
-# 1-MINUTE ENTRY TIMING
+# 1-MINUTE BUY ENTRY TIMING
 # ==========================================================
 
-def _entry_timing(data, direction):
+def _entry_timing(data, direction="BUY"):
     df = _regular_session_bars(data)
 
     valid, reason = _validate_history(
@@ -553,6 +548,15 @@ def _entry_timing(data, direction):
             "timestamp": None,
             "body_ratio": None,
             "reason": reason,
+        }
+
+    if direction != "BUY":
+        return {
+            "ready": False,
+            "price": None,
+            "timestamp": None,
+            "body_ratio": None,
+            "reason": "Only BUY entry timing is supported",
         }
 
     df = _add_indicators(df)
@@ -586,24 +590,12 @@ def _entry_timing(data, direction):
         float(last["Close"] - last["Open"])
     ) / candle_range
 
-    if direction == "BUY":
-        ready = (
-            last["Close"] > last["EMA9"]
-            and last["Close"] > last["Open"]
-            and last["Close"] > previous["High"]
-            and body_ratio >= MIN_1M_BODY_RATIO
-        )
-
-    elif direction == "SELL":
-        ready = (
-            last["Close"] < last["EMA9"]
-            and last["Close"] < last["Open"]
-            and last["Close"] < previous["Low"]
-            and body_ratio >= MIN_1M_BODY_RATIO
-        )
-
-    else:
-        ready = False
+    ready = (
+        last["Close"] > last["EMA9"]
+        and last["Close"] > last["Open"]
+        and last["Close"] > previous["High"]
+        and body_ratio >= MIN_1M_BODY_RATIO
+    )
 
     return {
         "ready": bool(ready),
@@ -611,9 +603,9 @@ def _entry_timing(data, direction):
         "timestamp": last.name.isoformat(),
         "body_ratio": round(float(body_ratio), 3),
         "reason": (
-            "1-minute momentum confirmed"
+            "1-minute bullish momentum confirmed"
             if ready
-            else "Waiting for stronger 1-minute confirmation"
+            else "Waiting for stronger 1-minute BUY confirmation"
         ),
     }
 
@@ -645,6 +637,8 @@ def analyze_intraday_signal(
     session_bars_5m=None,
 ):
     """
+    BUY-only intraday analysis.
+
     bars_1m:
         Historical closed 1-minute candles.
 
@@ -659,6 +653,9 @@ def analyze_intraday_signal(
 
     All timestamps must be timezone-aware.
     All candles must be closed before being passed here.
+
+    SELL signals are not generated.
+    No orders are submitted.
     """
 
     if session_bars_5m is None:
@@ -735,20 +732,14 @@ def analyze_intraday_signal(
             "VWAP session date does not match latest 5-minute data"
         )
 
-    # ------------------------------------------------------
-    # PREVENT FUTURE VWAP DATA
-    # ------------------------------------------------------
-
+    # Prevent future VWAP data.
     if session5.index[-1] > df5.index[-1]:
         return _failure(
             "VWAP contains candles newer than the latest "
             "5-minute signal"
         )
 
-    # ------------------------------------------------------
-    # TIMEFRAME SYNCHRONIZATION
-    # ------------------------------------------------------
-
+    # Timeframe synchronization.
     synchronized, sync_reason = _validate_timeframe_sync(
         df1,
         df5,
@@ -855,10 +846,8 @@ def analyze_intraday_signal(
     )
 
     bullish_breakout = price > resistance
-    bearish_breakout = price < support
 
     resistance_distance = resistance - price
-    support_distance = price - support
 
     near_resistance = (
         not bullish_breakout
@@ -867,8 +856,8 @@ def analyze_intraday_signal(
     )
 
     near_support = (
-        not bearish_breakout
-        and 0 <= support_distance
+        price > support
+        and 0 <= price - support
         <= atr * RESISTANCE_BUFFER_ATR
     )
 
@@ -921,93 +910,30 @@ def analyze_intraday_signal(
         )
 
     # ------------------------------------------------------
-    # SELL SCORE
+    # BUY-ONLY DIRECTION SELECTION
     # ------------------------------------------------------
 
-    sell_score = 0
-    sell_reasons = []
-
-    if trend["bearish"]:
-        sell_score += 20
-        sell_reasons.append("15m bearish trend")
-
-    if price < vwap:
-        sell_score += 15
-        sell_reasons.append("Price below session VWAP")
-
-    if last["EMA9"] < last["EMA20"]:
-        sell_score += 10
-        sell_reasons.append("5m EMA9 below EMA20")
-
-    if volume_ratio >= STRONG_VOLUME_RATIO:
-        sell_score += 20
-        sell_reasons.append("Strong volume")
-
-    elif volume_ratio >= MIN_VOLUME_RATIO:
-        sell_score += 10
-        sell_reasons.append("Acceptable volume")
-
-    if bearish_breakout:
-        sell_score += 15
-        sell_reasons.append(
-            "20-candle support breakdown"
-        )
-
-    if 32 <= rsi <= 50:
-        sell_score += 10
-        sell_reasons.append(
-            "Negative RSI momentum"
-        )
-
-    elif 50 < rsi <= 55:
-        sell_score += 5
-
-    if candle["bearish"]:
-        sell_score += 10
-        sell_reasons.append(
-            "5m bearish candle confirmation"
-        )
-
-    # ------------------------------------------------------
-    # DIRECTION SELECTION
-    # ------------------------------------------------------
-
-    if buy_score > sell_score:
+    if buy_score > 0:
         direction = "BUY"
         score = buy_score
-        reasons = buy_reasons
-
-    elif sell_score > buy_score:
-        direction = "SELL"
-        score = sell_score
-        reasons = sell_reasons
-
+        reasons = buy_reasons.copy()
     else:
         direction = "NONE"
-        score = buy_score
+        score = 0
         reasons = []
 
-    trend_aligned = (
-        (direction == "BUY" and trend["bullish"])
-        or (
-            direction == "SELL"
-            and trend["bearish"]
-        )
+    trend_aligned = bool(
+        direction == "BUY"
+        and trend["bullish"]
     )
 
-    if direction != "NONE" and not trend_aligned:
+    if direction == "BUY" and not trend_aligned:
         score = min(
             score,
             WAIT_SCORE - 1,
         )
 
     if direction == "BUY" and near_resistance:
-        score = min(
-            score,
-            SIGNAL_SCORE - 1,
-        )
-
-    if direction == "SELL" and near_support:
         score = min(
             score,
             SIGNAL_SCORE - 1,
@@ -1021,18 +947,10 @@ def analyze_intraday_signal(
         signal = "WAIT"
 
     elif score >= STRONG_SIGNAL_SCORE:
-        signal = (
-            "STRONG BUY"
-            if direction == "BUY"
-            else "STRONG SELL"
-        )
+        signal = "STRONG BUY"
 
     elif score >= SIGNAL_SCORE:
-        signal = (
-            "BUY"
-            if direction == "BUY"
-            else "SELL"
-        )
+        signal = "BUY"
 
     elif score >= WAIT_SCORE:
         signal = "WAIT"
@@ -1041,13 +959,13 @@ def analyze_intraday_signal(
         signal = "AVOID"
 
     # ------------------------------------------------------
-    # ENTRY TIMING
+    # BUY ENTRY TIMING
     # ------------------------------------------------------
 
-    if direction != "NONE":
+    if direction == "BUY":
         timing = _entry_timing(
             df1,
-            direction,
+            direction="BUY",
         )
     else:
         timing = {
@@ -1055,7 +973,7 @@ def analyze_intraday_signal(
             "price": None,
             "timestamp": None,
             "body_ratio": None,
-            "reason": "No clear direction",
+            "reason": "No valid BUY direction",
         }
 
     volume_confirmed = (
@@ -1100,21 +1018,13 @@ def analyze_intraday_signal(
         signal in (
             "STRONG BUY",
             "BUY",
-            "STRONG SELL",
-            "SELL",
         )
+        and direction == "BUY"
         and trend_aligned
         and timing["ready"]
         and volume_confirmed
         and entry_price_valid
-        and not (
-            direction == "BUY"
-            and near_resistance
-        )
-        and not (
-            direction == "SELL"
-            and near_support
-        )
+        and not near_resistance
     )
 
     entry_price = (
@@ -1161,20 +1071,10 @@ def analyze_intraday_signal(
         "near_resistance": bool(near_resistance),
         "near_support": bool(near_support),
 
-        "breakout": bool(
-            bullish_breakout
-            if direction == "BUY"
-            else bearish_breakout
-            if direction == "SELL"
-            else False
-        ),
+        "breakout": bool(bullish_breakout),
 
         "candle_confirmation": bool(
             candle["bullish"]
-            if direction == "BUY"
-            else candle["bearish"]
-            if direction == "SELL"
-            else False
         ),
 
         "entry_timing": timing,
@@ -1204,9 +1104,9 @@ def analyze_intraday_signal(
         ],
 
         "note": (
-            "Analytical signal only. No order is placed. "
-            "Risk validation is required before considering "
-            "any trade."
+            "BUY-only analytical signal. No short selling. "
+            "No order is placed. Risk validation is required "
+            "before considering any trade."
         ),
 
         "order_submitted": False,
