@@ -1,12 +1,17 @@
-"""
-INTRADAY APP V1.0
 
-Independent Flask service for Intraday V1.5.
-- Manual scan through a protected internal endpoint.
-- Automatic scans every 5 minutes during regular US market hours.
-- Captures session baseline at 09:25 New York time.
-- Sends scan results to the existing Telegram chat.
-- No trading orders are submitted.
+"""
+INTRADAY APP V1.1
+
+Professional Telegram presentation:
+Dashboard + Stock Cards.
+
+Preserves:
+- Existing scan engine
+- Neon state and risk controls
+- Scheduler and session baseline
+- Protected manual endpoint
+- READ_ONLY execution mode
+- No trading orders are submitted
 """
 
 import os
@@ -20,6 +25,7 @@ from flask import Flask, jsonify, request
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
+
 
 from intraday_engine import (
     scan_watchlist,
@@ -55,10 +61,260 @@ scan_lock = threading.Lock()
 
 
 # ==========================================================
+# FORMATTING HELPERS
+# ==========================================================
+
+def display_value(value, unavailable="N/A"):
+    if value is None:
+        return unavailable
+
+    if isinstance(value, float):
+        return f"{value:,.2f}"
+
+    return str(value)
+
+
+def display_price(value):
+    if value is None:
+        return "N/A"
+
+    try:
+        return f"${float(value):,.2f}"
+    except (TypeError, ValueError):
+        return "N/A"
+
+
+def display_ratio(value):
+    if value is None:
+        return "N/A"
+
+    try:
+        return f"{float(value):.2f}x"
+    except (TypeError, ValueError):
+        return "N/A"
+
+
+def signal_label(signal):
+    labels = {
+        "STRONG BUY": "🟢 STRONG BUY",
+        "STRONG_BUY": "🟢 STRONG BUY",
+        "BUY": "🟢 BUY",
+        "WAIT": "🟡 WAIT",
+        "AVOID": "🔴 AVOID",
+        "SELL": "🔴 SELL",
+    }
+
+    normalized = str(signal or "UNKNOWN").upper()
+    return labels.get(normalized, f"⚪ {normalized}")
+
+
+def execution_label(item):
+    ready = item.get(
+        "execution_ready",
+        item.get("execution_candidate", False),
+    )
+
+    if ready is True:
+        return "🟢 READY"
+
+    return "⏸ NOT READY"
+
+
+def data_quality_summary(item):
+    quality = item.get("data_quality")
+
+    if not isinstance(quality, dict) or not quality:
+        return "Data quality: N/A"
+
+    invalid = []
+
+    for timeframe, details in quality.items():
+        if not isinstance(details, dict):
+            continue
+
+        if details.get("valid") is False:
+            message = details.get("message", "Invalid data")
+            invalid.append(f"{timeframe}: {message}")
+
+    if invalid:
+        return "⚠️ " + " | ".join(invalid)
+
+    return "🟢 Data quality: FRESH"
+
+
+def format_stock_card(item):
+    symbol = item.get("symbol", "UNKNOWN")
+    signal = item.get("signal", "UNKNOWN")
+
+    lines = [
+        "━━━━━━━━━━━━━━━━",
+        f"📌 {symbol}",
+        f"Signal: {signal_label(signal)}",
+        f"Direction: {display_value(item.get('direction'))}",
+        f"Score: {display_value(item.get('score'))}/100",
+        "",
+        f"💵 Current Price: {display_price(item.get('price'))}",
+        f"🎯 Entry: {display_price(item.get('entry_price'))}",
+        f"🏁 Target: {display_price(item.get('target_price'))}",
+        f"🛑 Stop Loss: {display_price(item.get('stop_price'))}",
+        "",
+        f"📊 VWAP: {display_price(item.get('vwap'))}",
+        f"RSI: {display_value(item.get('rsi'))}",
+        f"ATR: {display_value(item.get('atr'))}",
+        f"Volume: {display_ratio(item.get('volume_ratio'))}",
+        f"15m Trend: {display_value(item.get('trend_15m'))}",
+        f"Trend Aligned: {display_value(item.get('trend_aligned'))}",
+        "",
+        f"Execution: {execution_label(item)}",
+        f"Entry Ready: {display_value(item.get('entry_ready'))}",
+        f"Status: {display_value(item.get('status'))}",
+        data_quality_summary(item),
+    ]
+
+    reason = item.get("reason")
+
+    if reason:
+        lines.append(f"Reason: {reason}")
+
+    return "\n".join(lines)
+
+
+# ==========================================================
+# TELEGRAM REPORT
+# ==========================================================
+
+def format_intraday_report(result, source="automatic"):
+
+    if not isinstance(result, dict):
+        return "INTRADAY SCAN\nUnable to format scan result."
+
+    results = result.get("results", [])
+
+    if not isinstance(results, list):
+        results = []
+
+    total = len(results)
+
+    strong_buy = 0
+    buy = 0
+    wait = 0
+    avoid = 0
+
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+
+        signal = str(item.get("signal", "")).upper()
+
+        if signal in ("STRONG BUY", "STRONG_BUY"):
+            strong_buy += 1
+        elif signal == "BUY":
+            buy += 1
+        elif signal == "WAIT":
+            wait += 1
+        elif signal in ("AVOID", "SELL"):
+            avoid += 1
+
+    opportunities = [
+        item for item in results
+        if isinstance(item, dict)
+        and str(item.get("signal", "")).upper()
+        in ("STRONG BUY", "STRONG_BUY", "BUY")
+    ]
+
+    opportunities.sort(
+        key=lambda item: (
+            0 if str(item.get("signal", "")).upper()
+            in ("STRONG BUY", "STRONG_BUY") else 1,
+            -(item.get("score") or 0),
+        )
+    )
+
+    timestamp = result.get("timestamp", "N/A")
+
+    lines = [
+        "📊 INTRADAY INTELLIGENCE",
+        "━━━━━━━━━━━━━━━━",
+        f"🕒 Time: {timestamp}",
+        f"📡 Source: {source.upper()}",
+        f"📈 Market: {'OPEN' if result.get('market_open') else 'CLOSED'}",
+        f"📊 Data Feed: {result.get('data_feed', 'N/A')}",
+        "",
+        "01 — MARKET DASHBOARD",
+        "━━━━━━━━━━━━━━━━",
+        f"💰 Account Equity: {display_price(result.get('current_account_equity'))}",
+        f"💵 Buying Power: {display_price(result.get('buying_power'))}",
+        f"📌 Stocks Scanned: {result.get('symbols_scanned', total)}",
+        f"📂 Open Positions: {result.get('open_positions', 0)}",
+        "",
+        "SIGNAL DISTRIBUTION",
+        f"🟢 STRONG BUY: {strong_buy}",
+        f"🟢 BUY: {buy}",
+        f"🟡 WAIT: {wait}",
+        f"🔴 AVOID / SELL: {avoid}",
+        "",
+        "02 — TOP OPPORTUNITIES",
+        "━━━━━━━━━━━━━━━━",
+    ]
+
+    if opportunities:
+        for item in opportunities[:5]:
+            lines.append(format_stock_card(item))
+    else:
+        lines.append("No qualified BUY opportunities in this scan.")
+
+    lines.extend([
+        "",
+        "03 — RISK CONTROL",
+        "━━━━━━━━━━━━━━━━",
+        f"Session Equity: {display_price(result.get('session_start_equity'))}",
+        f"Daily P/L: {display_price(result.get('daily_pnl'))}",
+        f"Risk Inputs Available: {display_value(result.get('risk_inputs_available'))}",
+    ])
+
+    guard = result.get("daily_loss_guard", {})
+
+    if isinstance(guard, dict):
+        blocked = guard.get("blocked")
+
+        if blocked is True:
+            lines.append("🛑 Daily Loss Guard: BLOCKED")
+        elif blocked is False:
+            lines.append("🟢 Daily Loss Guard: CLEAR")
+        else:
+            lines.append("Daily Loss Guard: N/A")
+
+        if guard.get("reason"):
+            lines.append(f"Reason: {guard.get('reason')}")
+
+    lines.extend([
+        "",
+        "04 — SYSTEM STATUS",
+        "━━━━━━━━━━━━━━━━",
+        f"🗄 Neon State: {'AVAILABLE' if result.get('state_available') else 'UNAVAILABLE'}",
+        f"📡 Data Feed: {result.get('data_feed', 'N/A')}",
+        f"🔒 Execution Mode: {result.get('execution_mode', 'READ_ONLY')}",
+        f"🚫 Orders Submitted: {result.get('orders_submitted', 0)}",
+    ])
+
+    if result.get("state_message"):
+        lines.append(f"State: {result.get('state_message')}")
+
+    lines.extend([
+        "",
+        "⚠️ Analytical signals only.",
+        "No trading orders are submitted.",
+    ])
+
+    return "\n".join(lines)
+
+
+# ==========================================================
 # TELEGRAM
 # ==========================================================
 
 def send_telegram_message(message):
+
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         logger.error("Telegram credentials are missing.")
         return False
@@ -88,6 +344,7 @@ def send_telegram_message(message):
 # ==========================================================
 
 def run_intraday_scan(source="automatic"):
+
     if not scan_lock.acquire(blocking=False):
         return {
             "success": False,
@@ -99,15 +356,9 @@ def run_intraday_scan(source="automatic"):
 
         result = scan_watchlist()
 
-        message = (
-            "INTRADAY SCAN\n"
-            f"Source: {source}\n\n"
-            + json.dumps(
-                result,
-                ensure_ascii=False,
-                indent=2,
-                default=str,
-            )
+        message = format_intraday_report(
+            result,
+            source=source,
         )
 
         telegram_sent = send_telegram_message(message)
@@ -135,6 +386,7 @@ def run_intraday_scan(source="automatic"):
 # ==========================================================
 
 def capture_session_baseline():
+
     try:
         result = capture_intraday_session_start()
         logger.info("Session baseline result: %s", result)
@@ -185,9 +437,10 @@ def manual_scan():
 
 @app.route("/health", methods=["GET"])
 def health():
+
     return jsonify({
         "service": "Intraday",
-        "version": "1.0",
+        "version": "1.1",
         "status": "running",
         "execution_mode": "READ_ONLY",
         "orders_submitted": 0,
@@ -288,4 +541,3 @@ if __name__ == "__main__":
         host="0.0.0.0",
         port=int(os.getenv("PORT", "10000")),
     )
-
