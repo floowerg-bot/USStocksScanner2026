@@ -1,6 +1,6 @@
 
 """
-INTRADAY APP V1.1
+INTRADAY APP V1.2
 
 Professional Telegram presentation:
 Dashboard + Stock Cards.
@@ -12,10 +12,16 @@ Preserves:
 - Protected manual endpoint
 - READ_ONLY execution mode
 - No trading orders are submitted
+
+SCHEDULER:
+- Session baseline: 09:25 New York time
+- Market scans: every 5 minutes from 09:30 to 16:00
+- Weekdays only
+- No overlapping scans
+- Missed jobs are not accumulated
 """
 
 import os
-import json
 import logging
 import threading
 import hmac
@@ -58,6 +64,9 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("intraday")
 
 scan_lock = threading.Lock()
+
+scheduler = None
+scheduler_lock = threading.Lock()
 
 
 # ==========================================================
@@ -346,6 +355,10 @@ def send_telegram_message(message):
 def run_intraday_scan(source="automatic"):
 
     if not scan_lock.acquire(blocking=False):
+        logger.warning(
+            "Scan skipped because another scan is already running."
+        )
+
         return {
             "success": False,
             "reason": "A scan is already running.",
@@ -440,10 +453,16 @@ def health():
 
     return jsonify({
         "service": "Intraday",
-        "version": "1.1",
+        "version": "1.2",
         "status": "running",
         "execution_mode": "READ_ONLY",
         "orders_submitted": 0,
+        "scheduler_enabled": ENABLE_SCHEDULER,
+        "scheduler_running": (
+            scheduler is not None and scheduler.running
+        ),
+        "market_timezone": "America/New_York",
+        "scan_schedule": "Weekdays, every 5 minutes, 09:30-16:00",
     })
 
 
@@ -453,72 +472,114 @@ def health():
 
 def start_scheduler():
 
-    scheduler = BackgroundScheduler(
-        timezone=NEW_YORK
-    )
+    global scheduler
 
-    # Capture baseline at 09:25 New York time.
-    scheduler.add_job(
-        capture_session_baseline,
-        CronTrigger(
-            day_of_week="mon-fri",
-            hour=9,
-            minute=25,
+    with scheduler_lock:
+
+        if scheduler is not None and scheduler.running:
+            logger.info("Intraday scheduler is already running.")
+            return
+
+        new_scheduler = BackgroundScheduler(
             timezone=NEW_YORK,
-        ),
-        id="intraday_session_baseline",
-        replace_existing=True,
-        max_instances=1,
-    )
+            job_defaults={
+                "coalesce": True,
+                "max_instances": 1,
+                "misfire_grace_time": 120,
+            },
+        )
 
-    # Market scans: 09:45 through 09:55.
-    scheduler.add_job(
-        run_intraday_scan,
-        CronTrigger(
-            day_of_week="mon-fri",
-            hour=9,
-            minute="45-55/5",
-            timezone=NEW_YORK,
-        ),
-        kwargs={"source": "automatic"},
-        id="intraday_opening_scan",
-        replace_existing=True,
-        max_instances=1,
-    )
+        # --------------------------------------------------
+        # SESSION BASELINE: 09:25 NEW YORK TIME
+        # --------------------------------------------------
 
-    # Market scans: 10:00 through 14:55.
-    scheduler.add_job(
-        run_intraday_scan,
-        CronTrigger(
-            day_of_week="mon-fri",
-            hour="10-14",
-            minute="*/5",
-            timezone=NEW_YORK,
-        ),
-        kwargs={"source": "automatic"},
-        id="intraday_regular_scan",
-        replace_existing=True,
-        max_instances=1,
-    )
+        new_scheduler.add_job(
+            capture_session_baseline,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour=9,
+                minute=25,
+                timezone=NEW_YORK,
+            ),
+            id="intraday_session_baseline",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
 
-    # Market scans: 15:00 through 15:50.
-    scheduler.add_job(
-        run_intraday_scan,
-        CronTrigger(
-            day_of_week="mon-fri",
-            hour=15,
-            minute="0-50/5",
-            timezone=NEW_YORK,
-        ),
-        kwargs={"source": "automatic"},
-        id="intraday_closing_scan",
-        replace_existing=True,
-        max_instances=1,
-    )
+        # --------------------------------------------------
+        # OPENING SCANS: 09:30 TO 09:55
+        # --------------------------------------------------
 
-    scheduler.start()
+        new_scheduler.add_job(
+            run_intraday_scan,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour=9,
+                minute="30-55/5",
+                timezone=NEW_YORK,
+            ),
+            kwargs={"source": "automatic"},
+            id="intraday_opening_scan",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
 
-    logger.info("Intraday scheduler started.")
+        # --------------------------------------------------
+        # REGULAR SCANS: 10:00 TO 15:55
+        # --------------------------------------------------
+
+        new_scheduler.add_job(
+            run_intraday_scan,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour="10-15",
+                minute="*/5",
+                timezone=NEW_YORK,
+            ),
+            kwargs={"source": "automatic"},
+            id="intraday_regular_scan",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
+        # --------------------------------------------------
+        # FINAL SCAN: 16:00
+        # --------------------------------------------------
+
+        new_scheduler.add_job(
+            run_intraday_scan,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour=16,
+                minute=0,
+                timezone=NEW_YORK,
+            ),
+            kwargs={"source": "automatic"},
+            id="intraday_final_scan",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
+        try:
+            new_scheduler.start()
+            scheduler = new_scheduler
+
+            logger.info(
+                "Intraday scheduler started: "
+                "weekdays, every 5 minutes, 09:30-16:00 New York time."
+            )
+
+        except Exception:
+            logger.exception("Failed to start Intraday scheduler.")
+            raise
 
 
 # ==========================================================
