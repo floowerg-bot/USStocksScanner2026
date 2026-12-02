@@ -1,9 +1,21 @@
+
 """
-INTRADAY STATE TESTS V1.1
+INTRADAY STATE TESTS V1.2
 
 Mock database only.
 No Neon connection.
 No real database changes.
+
+Coverage:
+- Validation
+- Database initialization
+- Session baseline
+- Baseline immutability
+- Account scope isolation
+- Daily P/L
+- Verified and unverified cash flows
+- Daily risk inputs
+- Database failure handling
 """
 
 import unittest
@@ -155,16 +167,36 @@ class IntradayStateTestBase(unittest.TestCase):
         self.database_patch.start()
         self.addCleanup(self.database_patch.stop)
 
+        self.scope_patch = patch.object(
+            state,
+            "ACCOUNT_SCOPE",
+            "alpaca_paper",
+        )
+
+        self.scope_patch.start()
+        self.addCleanup(self.scope_patch.stop)
+
         self.opening_time = datetime(
             2026, 12, 1, 9, 25,
             tzinfo=NY,
         )
 
-    def add_baseline(self, valid=True, equity=Decimal("10000")):
-        key = (state.ACCOUNT_SCOPE, TEST_DATE)
+    def add_baseline(
+        self,
+        valid=True,
+        equity=Decimal("10000"),
+        account_scope=None,
+    ):
+        scope = (
+            account_scope
+            if account_scope is not None
+            else state.ACCOUNT_SCOPE
+        )
+
+        key = (scope, TEST_DATE)
 
         self.database.sessions[key] = {
-            "account_scope": state.ACCOUNT_SCOPE,
+            "account_scope": scope,
             "session_date": TEST_DATE,
             "session_start_equity": equity,
             "captured_at": self.opening_time.astimezone(UTC),
@@ -380,6 +412,34 @@ class TestSessionBaseline(IntradayStateTestBase):
             10000.0,
         )
 
+    def test_invalid_first_baseline_is_not_replaced(self):
+        first = state.record_session_start(
+            10000,
+            captured_at=datetime(
+                2026, 12, 1, 9, 24,
+                tzinfo=NY,
+            ),
+            session_date=TEST_DATE,
+        )
+
+        second = state.record_session_start(
+            12000,
+            captured_at=datetime(
+                2026, 12, 1, 9, 27,
+                tzinfo=NY,
+            ),
+            session_date=TEST_DATE,
+        )
+
+        self.assertTrue(first["created"])
+        self.assertFalse(first["baseline_valid"])
+        self.assertFalse(second["created"])
+        self.assertFalse(second["baseline_valid"])
+        self.assertEqual(
+            second["session_start_equity"],
+            10000.0,
+        )
+
     def test_rejects_zero_equity(self):
         with self.assertRaises(ValueError):
             state.record_session_start(
@@ -436,6 +496,100 @@ class TestLoadSessionBaseline(IntradayStateTestBase):
 
         self.assertTrue(result["available"])
         self.assertFalse(result["baseline_valid"])
+
+    def test_baseline_isolated_by_account_scope(self):
+        self.add_baseline(
+            equity=Decimal("10000"),
+            account_scope="alpaca_paper",
+        )
+
+        self.add_baseline(
+            equity=Decimal("20000"),
+            account_scope="another_account",
+        )
+
+        result = state.get_session_start(TEST_DATE)
+
+        self.assertTrue(result["available"])
+        self.assertEqual(
+            result["session_start_equity"],
+            10000.0,
+        )
+
+    def test_other_account_baseline_does_not_authorize_current_scope(self):
+        self.add_baseline(
+            equity=Decimal("20000"),
+            account_scope="another_account",
+        )
+
+        result = state.get_session_start(TEST_DATE)
+
+        self.assertFalse(result["available"])
+        self.assertFalse(result["baseline_valid"])
+
+
+# ==========================================================
+# DATABASE FAILURE HANDLING
+# ==========================================================
+
+class TestDatabaseFailureHandling(IntradayStateTestBase):
+
+    def test_connection_failure_during_baseline_read_raises(self):
+        with patch.object(
+            state,
+            "_connect",
+            side_effect=RuntimeError("Neon unavailable"),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Neon unavailable",
+            ):
+                state.get_session_start(TEST_DATE)
+
+    def test_connection_failure_during_baseline_write_raises(self):
+        with patch.object(
+            state,
+            "_connect",
+            side_effect=RuntimeError("Neon unavailable"),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Neon unavailable",
+            ):
+                state.record_session_start(
+                    10000,
+                    captured_at=self.opening_time,
+                    session_date=TEST_DATE,
+                )
+
+    def test_connection_failure_during_pnl_calculation_raises(self):
+        with patch.object(
+            state,
+            "_connect",
+            side_effect=RuntimeError("Neon unavailable"),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Neon unavailable",
+            ):
+                state.calculate_daily_pnl(
+                    current_equity=10500,
+                    session_date=TEST_DATE,
+                    snapshot_at=self.snapshot_time(),
+                )
+
+    def test_database_failure_does_not_return_usable_risk_inputs(self):
+        with patch.object(
+            state,
+            "_connect",
+            side_effect=RuntimeError("Neon unavailable"),
+        ):
+            with self.assertRaises(RuntimeError):
+                state.get_daily_risk_inputs(
+                    current_equity=10500,
+                    session_date=TEST_DATE,
+                    snapshot_at=self.snapshot_time(),
+                )
 
 
 # ==========================================================
