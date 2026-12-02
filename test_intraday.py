@@ -1,5 +1,6 @@
+
 """
-INTRADAY TEST SUITE V1.5
+INTRADAY TEST SUITE V1.6
 
 Tests the actual public interfaces of:
 - intraday_signals.py
@@ -14,9 +15,87 @@ No orders submitted.
 import inspect
 import unittest
 
+import pandas as pd
+
 import intraday_signals
 import intraday_risk as risk
 import intraday_engine
+
+
+# ==========================================================
+# SIGNAL DATA QUALITY
+# ==========================================================
+
+class TestSignalDataQuality(unittest.TestCase):
+
+    def create_valid_bars(self):
+        index = pd.date_range(
+            "2026-12-01 15:00:00",
+            periods=30,
+            freq="1min",
+            tz="UTC",
+        )
+
+        return pd.DataFrame(
+            {
+                "Open": [100.0] * 30,
+                "High": [101.0] * 30,
+                "Low": [99.0] * 30,
+                "Close": [100.0] * 30,
+                "Volume": [1000.0] * 30,
+            },
+            index=index,
+        )
+
+    def test_positive_infinity_candle_is_removed(self):
+        bars = self.create_valid_bars()
+        bars.iloc[10, bars.columns.get_loc("High")] = float("inf")
+
+        result = intraday_signals._prepare_bars(bars)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result), 29)
+        self.assertTrue(
+            all(
+                __import__("math").isfinite(float(value))
+                for value in result[
+                    ["Open", "High", "Low", "Close", "Volume"]
+                ].to_numpy().flatten()
+            )
+        )
+
+    def test_negative_infinity_candle_is_removed(self):
+        bars = self.create_valid_bars()
+        bars.iloc[10, bars.columns.get_loc("Low")] = float("-inf")
+
+        result = intraday_signals._prepare_bars(bars)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result), 29)
+        self.assertTrue(
+            all(
+                __import__("math").isfinite(float(value))
+                for value in result[
+                    ["Open", "High", "Low", "Close", "Volume"]
+                ].to_numpy().flatten()
+            )
+        )
+
+    def test_valid_candles_are_preserved(self):
+        bars = self.create_valid_bars()
+
+        result = intraday_signals._prepare_bars(bars)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result), 30)
+
+    def test_all_non_finite_candles_return_none(self):
+        bars = self.create_valid_bars()
+        bars["Close"] = float("inf")
+
+        result = intraday_signals._prepare_bars(bars)
+
+        self.assertIsNone(result)
 
 
 # ==========================================================
