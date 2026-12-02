@@ -1,5 +1,5 @@
 """
-INTRADAY TEST SUITE V1.4
+INTRADAY TEST SUITE V1.5
 
 Tests the actual public interfaces of:
 - intraday_signals.py
@@ -515,20 +515,42 @@ class TestTradeValidation(unittest.TestCase):
 
         self.assertFalse(result["approved"])
 
-    def test_missing_session_equity_falls_back_to_account_equity(self):
+    def test_missing_session_equity_blocks_trade(self):
         result = self.valid_buy(
             session_start_equity=None,
         )
 
-        self.assertTrue(result["approved"])
+        self.assertFalse(result["approved"])
 
-        self.assertFalse(
+        self.assertTrue(
             result["daily_loss_guard"]["blocked"]
         )
 
-        self.assertEqual(
-            result["daily_loss_guard"]["session_start_equity"],
-            10000,
+        self.assertIsNone(
+            result["daily_loss_guard"]["session_start_equity"]
+        )
+
+    def test_invalid_session_equity_blocks_trade(self):
+        result = self.valid_buy(
+            session_start_equity=0,
+        )
+
+        self.assertFalse(result["approved"])
+
+        self.assertTrue(
+            result["daily_loss_guard"]["blocked"]
+        )
+
+    def test_account_equity_does_not_replace_missing_baseline(self):
+        result = self.valid_buy(
+            account_equity=25000,
+            session_start_equity=None,
+        )
+
+        self.assertFalse(result["approved"])
+
+        self.assertIsNone(
+            result["daily_loss_guard"]["session_start_equity"]
         )
 
     def test_buy_wrong_stop_blocks_trade(self):
