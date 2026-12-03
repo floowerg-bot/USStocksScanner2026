@@ -1,21 +1,12 @@
+
 """
-INTRADAY PORTFOLIO HISTORY PROBE V1.2
+INTRADAY PORTFOLIO HISTORY PROBE V1.3
 
 READ-ONLY diagnostic.
 GET requests only.
 No database writes.
 No order submission.
 Never enables cash-flow verification or Risk Guard.
-
-Checks:
-1. Alpaca Portfolio History structure and cashflow arrays.
-2. Non-trade Account Activities over a 7-day lookback.
-3. Activity types, net amounts, and date coverage.
-4. Reports cash-related activity separately from other activity.
-
-Important:
-An empty activity response does NOT prove zero cash flows.
-This probe does NOT automatically reconcile the two API sources.
 """
 
 import os
@@ -45,24 +36,10 @@ ACTIVITY_PAGE_SIZE = 100
 ACTIVITY_MAX_PAGES = 100
 ACTIVITY_LOOKBACK_DAYS = 7
 
-# These are reported separately for inspection.
-# They are NOT used to certify cash-flow completeness.
 CASH_RELATED_ACTIVITY_TYPES = {
-    "CSD",       # Cash deposit
-    "CSW",       # Cash withdrawal
-    "JNLC",      # Cash journal
-    "JNLS",      # Securities journal
-    "DIV",       # Dividend
-    "DIVC",      # Dividend/cash distribution
-    "DIVNRA",    # Non-resident alien dividend
-    "DIVROC",    # Return of capital
-    "DIVFR",     # Foreign tax-related dividend
-    "INT",       # Interest
-    "FEE",       # Fee
-    "MA",        # Merger/acquisition-related activity
-    "NC",        # Name change/corporate action
-    "ACATC",     # ACATS transfer/credit
-    "ACATS",     # ACATS transfer
+    "CSD", "CSW", "JNLC", "JNLS", "DIV",
+    "DIVC", "DIVNRA", "DIVROC", "DIVFR",
+    "INT", "FEE", "MA", "NC", "ACATC", "ACATS",
 }
 
 
@@ -82,9 +59,7 @@ def decimal_amount(value):
 
     try:
         amount = Decimal(str(value))
-        if not amount.is_finite():
-            return None
-        return amount
+        return amount if amount.is_finite() else None
     except (InvalidOperation, ValueError, TypeError):
         return None
 
@@ -128,13 +103,9 @@ def get_json(session, url, params, label):
         fail(f"{label} returned invalid JSON")
 
 
-def fetch_non_trade_activities(session, start, end):
-    """
-    Fetch non-trade activities over the full lookback window.
+def fetch_activities(session, start, end):
+    """Fetch all non-trade activities with pagination."""
 
-    Pagination uses the last activity ID as page_token.
-    Any incomplete or malformed response fails the probe.
-    """
     url = f"{BASE_URL}/account/activities"
 
     params = {
@@ -146,15 +117,12 @@ def fetch_non_trade_activities(session, start, end):
     }
 
     activities = []
-    page_tokens_seen = set()
+    tokens_seen = set()
     pages_fetched = 0
 
     while True:
         payload, _ = get_json(
-            session,
-            url,
-            params,
-            "Account Activities",
+            session, url, params, "Account Activities"
         )
 
         if not isinstance(payload, list):
@@ -172,24 +140,15 @@ def fetch_non_trade_activities(session, start, end):
         last_id = payload[-1].get("id")
 
         if not isinstance(last_id, str) or not last_id.strip():
-            fail(
-                "Account Activities pagination is missing "
-                "the last activity ID"
-            )
+            fail("Account Activities pagination is missing the last ID")
 
-        if last_id in page_tokens_seen:
-            fail(
-                "Account Activities pagination returned "
-                "a repeated page token"
-            )
+        if last_id in tokens_seen:
+            fail("Account Activities pagination returned a repeated token")
 
-        page_tokens_seen.add(last_id)
+        tokens_seen.add(last_id)
 
         if pages_fetched >= ACTIVITY_MAX_PAGES:
-            fail(
-                "Account Activities pagination safety limit "
-                "reached; results may be incomplete"
-            )
+            fail("Account Activities pagination safety limit reached")
 
         params["page_token"] = last_id
 
@@ -202,6 +161,116 @@ def fetch_non_trade_activities(session, start, end):
         fail("Account Activities returned duplicate activity IDs")
 
     return activities, pages_fetched
+
+
+def fetch_jnlc_activities(session, start, end):
+    """
+    Fetch JNLC entries directly using Alpaca's typed endpoint.
+    GET only. Only an allowlist of non-secret fields is returned.
+    """
+
+    url = f"{BASE_URL}/account/activities/JNLC"
+
+    params = {
+        "after": iso_utc(start),
+        "until": iso_utc(end),
+        "direction": "asc",
+        "page_size": ACTIVITY_PAGE_SIZE,
+    }
+
+    records = []
+    tokens_seen = set()
+    pages_fetched = 0
+
+    while True:
+        payload, _ = get_json(
+            session, url, params, "JNLC Activities"
+        )
+
+        if not isinstance(payload, list):
+            fail("JNLC Activities response is not a JSON array")
+
+        if any(not isinstance(item, dict) for item in payload):
+            fail("JNLC Activities contains a non-object entry")
+
+        pages_fetched += 1
+        records.extend(payload)
+
+        if len(payload) < ACTIVITY_PAGE_SIZE:
+            break
+
+        last_id = payload[-1].get("id")
+
+        if not isinstance(last_id, str) or not last_id.strip():
+            fail("JNLC pagination is missing the last activity ID")
+
+        if last_id in tokens_seen:
+            fail("JNLC pagination returned a repeated token")
+
+        tokens_seen.add(last_id)
+
+        if pages_fetched >= ACTIVITY_MAX_PAGES:
+            fail("JNLC pagination safety limit reached")
+
+        params["page_token"] = last_id
+
+    ids = [item.get("id") for item in records]
+
+    if any(not isinstance(item_id, str) or not item_id for item_id in ids):
+        fail("JNLC response contains an entry without a valid ID")
+
+    if len(ids) != len(set(ids)):
+        fail("JNLC response contains duplicate activity IDs")
+
+    safe_fields = (
+        "id", "activity_type", "date", "created_at",
+        "updated_at", "net_amount", "description",
+        "status", "journal_type", "entry_type",
+        "transfer_type", "symbol", "qty", "price",
+        "side", "type", "transaction_time",
+    )
+
+    details = [
+        {
+            key: item[key]
+            for key in safe_fields
+            if key in item and item[key] is not None
+        }
+        for item in records
+    ]
+
+    total = Decimal("0")
+    valid_amounts = 0
+    invalid_amounts = 0
+
+    for item in records:
+        amount = decimal_amount(item.get("net_amount"))
+
+        if amount is None:
+            invalid_amounts += 1
+        else:
+            total += amount
+            valid_amounts += 1
+
+    return {
+        "endpoint": "/account/activities/JNLC",
+        "activity_type_requested": "JNLC",
+        "activity_count": len(records),
+        "pages_fetched": pages_fetched,
+        "query_complete": True,
+        "query_start_utc": iso_utc(start),
+        "query_end_utc": iso_utc(end),
+        "net_amount_total": round(float(total), 8),
+        "valid_net_amount_count": valid_amounts,
+        "missing_or_invalid_net_amount_count": invalid_amounts,
+        "records": details,
+        "note": (
+            "JNLC is a cash journal entry type. The record details "
+            "alone do not establish whether the journal is an external "
+            "deposit, withdrawal, internal transfer, or profit. "
+            "No reconciliation or cash-flow certification is performed."
+        ),
+    }
 
 
 def validate_portfolio_history(payload):
@@ -267,13 +336,11 @@ def validate_portfolio_history(payload):
                 )
 
             cashflow_totals[activity_type] = round(
-                sum(float(value) for value in values),
-                8,
+                sum(float(value) for value in values), 8
             )
 
             nonzero_cells += sum(
-                1 for value in values
-                if float(value) != 0.0
+                1 for value in values if float(value) != 0.0
             )
 
     first_time = datetime.fromtimestamp(int(timestamps[0]), NY)
@@ -317,6 +384,7 @@ def summarize_activities(activities):
         counts_by_type[activity_type] += 1
 
         activity_date = item.get("date")
+
         if isinstance(activity_date, str) and activity_date:
             dates_seen.add(activity_date[:10])
 
@@ -399,8 +467,6 @@ def main():
     session_start_utc = session_start_ny.astimezone(UTC)
     now_utc = now_ny.astimezone(UTC)
 
-    # Activity lookback begins seven calendar days before
-    # today's 09:25 New York baseline.
     activity_start_utc = (
         session_start_utc - timedelta(days=ACTIVITY_LOOKBACK_DAYS)
     )
@@ -436,8 +502,15 @@ def main():
     portfolio_summary = validate_portfolio_history(history_payload)
     portfolio_summary["http_status"] = history_status
 
-    # 2) Account Activities: GET only, seven-day lookback.
-    activities, activity_pages = fetch_non_trade_activities(
+    # 2) General non-trade activities.
+    activities, activity_pages = fetch_activities(
+        session,
+        activity_start_utc,
+        now_utc,
+    )
+
+    # 3) Dedicated JNLC lookup.
+    jnlc_summary = fetch_jnlc_activities(
         session,
         activity_start_utc,
         now_utc,
@@ -454,16 +527,15 @@ def main():
         "query_complete": True,
     })
 
-    # The two endpoints have different reporting structures.
-    # Do not claim reconciliation merely because both returned 200.
     result = {
         "status": "STRUCTURE_VALID",
-        "probe_version": "1.2",
+        "probe_version": "1.3",
         "read_only": True,
         "orders_submitted": 0,
         "database_writes": 0,
         "portfolio_history": portfolio_summary,
         "account_activities": activity_summary,
+        "jnlc_dedicated_lookup": jnlc_summary,
         "cross_source_reconciliation": {
             "status": "NOT_PERFORMED",
             "reason": (
