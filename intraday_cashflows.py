@@ -1,6 +1,5 @@
-
 """
-INTRADAY CASH FLOWS V1.2
+INTRADAY CASH FLOWS V1.3
 
 Read-only Alpaca Trading API account activity reader.
 
@@ -9,20 +8,10 @@ Safety:
 - Reads non-trade activities.
 - Uses server-side created_at filtering through after/until.
 - Uses documented page_token pagination.
-- Never treats unknown or ambiguous activities as zero.
+- Accepts only explicitly classified activity types.
+- Rejects unknown activity types and subtypes.
+- Validates net_amount for every activity.
 - Never returns a usable partial cash-flow total.
-
-External cash flows:
-- CSD
-- CSW
-- CSR
-- ACATC
-
-Important:
-The API activity object exposes `date`, which may represent
-the activity/settlement date. It is NOT treated as created_at.
-The API's after/until filters are documented to filter by
-activity creation time.
 """
 
 import os
@@ -55,7 +44,7 @@ SESSION = requests.Session()
 # ==========================================================
 
 # External cash movements.
-# Use Alpaca's signed net_amount without changing its sign.
+# Alpaca's signed net_amount is preserved.
 CASH_FLOW_TYPES = {
     "CSD",
     "CSW",
@@ -64,11 +53,8 @@ CASH_FLOW_TYPES = {
 }
 
 
-# Activities treated as investment P/L or internal account
-# activity, not external deposits/withdrawals.
-#
-# These do not get subtracted from equity change.
-# Any undocumented or ambiguous activity blocks verification.
+# Only activities with clear income, dividend or fee semantics.
+# Everything else is rejected unless explicitly reviewed.
 KNOWN_PNL_ACTIVITY_TYPES = {
     "CFEE",
     "CGD",
@@ -83,19 +69,45 @@ KNOWN_PNL_ACTIVITY_TYPES = {
     "DIVTW",
     "DIVTXEX",
     "DIVWH",
-    "DTCS",
-    "DVF",
-    "ECEXP",
-    "EXTRD",
     "FEE",
-    "FIMAT",
-    "FXCNV",
-    "FXTRD",
     "INT",
     "INTNRA",
     "INTTW",
+    "WH",
+}
+
+
+# Known FEE subtypes documented by Alpaca.
+# Any other non-empty subtype is rejected.
+ALLOWED_ACTIVITY_SUBTYPES = {
+    "FEE": {
+        "ICF",
+        "EPI",
+    },
+}
+
+
+# Explicitly ambiguous or unsupported activity types.
+# Unknown types are rejected automatically as well.
+BLOCKED_ACTIVITY_TYPES = {
+    "ACATS",
+    "ALLOC",
+    "CORR",
+    "DTCS",
+    "DVF",
+    "ECEXP",
+    "ECJL",
+    "EXTRD",
+    "FIMAT",
+    "FOPT",
+    "FXCNV",
+    "FXTRD",
     "INVPNL",
+    "JNL",
+    "JNLC",
+    "JNLS",
     "MA",
+    "MEM",
     "NC",
     "OPASN",
     "OPCA",
@@ -109,31 +121,14 @@ KNOWN_PNL_ACTIVITY_TYPES = {
     "REO",
     "REORG",
     "SC",
+    "SEG",
     "SPIN",
     "SPLIT",
     "SSO",
     "SSP",
     "SUB",
-    "VOF",
-    "WH",
-}
-
-
-# Deliberately blocked because they may represent transfers,
-# corrections, journals, allocations or other balance changes
-# that cannot safely be treated as zero external cash flow.
-BLOCKED_ACTIVITY_TYPES = {
-    "ACATS",
-    "ALLOC",
-    "CORR",
-    "FOPT",
-    "JNL",
-    "JNLC",
-    "JNLS",
-    "MEM",
-    "SEG",
     "SWP",
-    "ECJL",
+    "VOF",
 }
 
 
@@ -186,11 +181,11 @@ def _parse_amount(value):
 
 def _validate_activity_date(value, activity_id):
     """
-    Validate the documented activity date for record integrity.
+    Validate the documented activity date.
 
-    This value is NOT used to decide whether an activity falls
-    inside the requested time window. Alpaca's server-side
-    after/until filters perform that filtering by created_at.
+    This is not used as created_at.
+    Alpaca's after/until filters perform time filtering
+    using the activity creation timestamp.
     """
 
     if not isinstance(value, str) or not value.strip():
@@ -201,7 +196,6 @@ def _validate_activity_date(value, activity_id):
     raw = value.strip()
 
     try:
-        # Date-only form.
         if len(raw) == 10:
             date.fromisoformat(raw)
         else:
@@ -217,6 +211,21 @@ def _validate_activity_date(value, activity_id):
     except ValueError as exc:
         raise ValueError(
             f"Invalid activity date: {activity_id}: {exc}"
+        )
+
+
+def _validate_currency(activity):
+    currency = activity.get("currency")
+
+    if currency is None:
+        return
+
+    if (
+        not isinstance(currency, str)
+        or currency.strip().upper() != "USD"
+    ):
+        raise ValueError(
+            f"Unsupported activity currency: {activity.get('id')}"
         )
 
 
@@ -298,32 +307,46 @@ def _process_activity(activity):
 
     activity_type = activity_type.strip().upper()
 
-    # The response's documented date field is validated
-    # but is not confused with the creation timestamp.
     _validate_activity_date(
         activity.get("date"),
         activity_id,
     )
 
-    if activity_type in CASH_FLOW_TYPES:
-        amount = _parse_amount(
-            activity.get("net_amount")
-        )
+    # Validate every activity amount, not only deposits
+    # and withdrawals.
+    amount = _parse_amount(
+        activity.get("net_amount")
+    )
 
-        # If a currency field is present, reject non-USD.
-        # The field is not required because it is not part
-        # of the documented standard activity object.
-        currency = activity.get("currency")
+    # Reject unsupported currencies for every activity.
+    _validate_currency(activity)
 
-        if currency is not None:
-            if (
-                not isinstance(currency, str)
-                or currency.strip().upper() != "USD"
-            ):
+    # Activity subtypes are free-form and non-exhaustive.
+    # Only explicitly approved subtypes are accepted.
+    subtype = activity.get("activity_sub_type")
+
+    if subtype is not None:
+        if not isinstance(subtype, str):
+            raise ValueError(
+                f"Invalid activity subtype: {activity_id}"
+            )
+
+        subtype = subtype.strip().upper()
+
+        if subtype:
+            allowed = ALLOWED_ACTIVITY_SUBTYPES.get(
+                activity_type,
+                set(),
+            )
+
+            if subtype not in allowed:
                 raise ValueError(
-                    f"Unsupported cash-flow currency: {activity_id}"
+                    f"Unclassified activity subtype: "
+                    f"{activity_type}/{subtype}"
                 )
 
+    # External cash movements.
+    if activity_type in CASH_FLOW_TYPES:
         return {
             "id": activity_id,
             "activity_type": activity_type,
@@ -331,20 +354,23 @@ def _process_activity(activity):
             "cash_flow": True,
         }
 
+    # Explicitly blocked activity types.
     if activity_type in BLOCKED_ACTIVITY_TYPES:
         raise ValueError(
-            f"Ambiguous balance activity blocks verification: "
+            "Ambiguous balance activity blocks verification: "
             f"{activity_type}"
         )
 
+    # Clearly classified investment income/fees.
     if activity_type in KNOWN_PNL_ACTIVITY_TYPES:
         return {
             "id": activity_id,
             "activity_type": activity_type,
-            "net_amount": Decimal("0"),
+            "net_amount": amount,
             "cash_flow": False,
         }
 
+    # Fail closed for every unrecognized type.
     raise ValueError(
         f"Unclassified activity type: {activity_type}"
     )
@@ -362,18 +388,15 @@ def fetch_verified_cash_flows(
     """
     Retrieve non-trade activities for the requested interval.
 
-    The API's after/until filters operate on created_at.
-    The response's date field is not used as a creation time.
-
     verified=True only when:
-    - The requested time interval is valid.
-    - Every page is retrieved.
+    - The requested interval is valid.
+    - Every returned page is retrieved.
     - Pagination reaches a short or empty final page.
     - Every activity has a unique ID.
-    - Every activity date is valid.
-    - Every activity type is classified.
-    - Every external cash-flow amount is valid.
+    - Every activity date and amount is valid.
+    - Every activity type and subtype is classified.
     - No ambiguous balance activity is present.
+    - All cash-flow amounts are valid.
 
     Any failure returns no usable total.
     """
@@ -461,7 +484,7 @@ def fetch_verified_cash_flows(
                     )
                     cash_flow_count += 1
 
-            # A short or empty page means pagination is complete.
+            # A short or empty page indicates pagination completion.
             if len(page) < PAGE_SIZE:
                 break
 
@@ -472,7 +495,8 @@ def fetch_verified_cash_flows(
                 or not last_id.strip()
             ):
                 raise ValueError(
-                    "Cannot continue pagination: last activity ID missing"
+                    "Cannot continue pagination: "
+                    "last activity ID missing"
                 )
 
             if last_id in page_tokens:
