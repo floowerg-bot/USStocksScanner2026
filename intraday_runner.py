@@ -2,19 +2,14 @@
 """
 INTRADAY RUNNER V1.0
 
-Independent scheduler for Intraday Engine V1.7.
-
-- Captures session baseline at 09:25 New York time.
-- Retries baseline capture on failure.
-- Runs scans every 5 minutes during regular market hours.
-- Uses Alpaca market clock to confirm the market is open.
+Scheduled read-only Intraday execution.
+- Captures the daily session baseline at 09:25 New York time.
+- Runs scans every 5 minutes during the configured session.
 - No order execution.
-- Independent from Swing V10.
 """
 
 import logging
 import time
-
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -29,60 +24,50 @@ from intraday_engine import (
 )
 
 
-# ==========================================================
-# CONFIGURATION
-# ==========================================================
-
 NY = ZoneInfo("America/New_York")
 
 BASELINE_RETRIES = 3
 BASELINE_RETRY_DELAY = 10
 
-SCHEDULER_TIMEZONE = "America/New_York"
-
-
-# ==========================================================
-# LOGGING
-# ==========================================================
-
-logging.basicConfig(
-    level=logging.INFO,
-    format=(
-        "%(asctime)s | INTRADAY RUNNER | "
-        "%(levelname)s | %(message)s"
-    ),
-)
-
 logger = logging.getLogger("intraday_runner")
 
 
-# ==========================================================
-# BASELINE CAPTURE
-# ==========================================================
-
 def capture_daily_baseline():
-    """
-    Capture the account equity baseline.
-
-    The engine enforces the 09:25-09:30 window
-    and stores the baseline in Neon.
-    """
-
-    logger.info("Starting session baseline capture")
+    """Capture and verify the session baseline."""
 
     for attempt in range(1, BASELINE_RETRIES + 1):
-
         try:
-            result = capture_intraday_session_start()
+            now = datetime.now(NY)
 
-            if isinstance(result, dict) and result.get("success"):
-                logger.info(
-                    "Session baseline captured successfully"
+            result = capture_intraday_session_start(now=now)
+
+            # The engine returns baseline_valid on successful
+            # persistence. An existing valid baseline is also valid.
+            baseline_ok = (
+                isinstance(result, dict)
+                and (
+                    result.get("baseline_valid") is True
+                    or (
+                        result.get("success") is True
+                        and "baseline_valid" not in result
+                    )
                 )
-                return result
+            )
+
+            if baseline_ok:
+                logger.info(
+                    "Session baseline is valid | Created: %s | Date: %s",
+                    result.get("created", "unknown"),
+                    result.get("session_date", "unknown"),
+                )
+
+                return {
+                    "success": True,
+                    **result,
+                }
 
             reason = (
-                result.get("reason", "Unknown failure")
+                result.get("reason", "Baseline is not valid")
                 if isinstance(result, dict)
                 else str(result)
             )
@@ -96,54 +81,41 @@ def capture_daily_baseline():
 
         except Exception:
             logger.exception(
-                "Unexpected baseline capture error"
+                "Baseline attempt %s/%s raised an exception",
+                attempt,
+                BASELINE_RETRIES,
             )
 
         if attempt < BASELINE_RETRIES:
             time.sleep(BASELINE_RETRY_DELAY)
 
     logger.error(
-        "Baseline capture failed after all retries. "
-        "Risk approval will remain blocked by the engine."
+        "Daily baseline capture failed after %s attempts. "
+        "Risk approval remains unavailable.",
+        BASELINE_RETRIES,
     )
 
     return {
         "success": False,
-        "reason": "All baseline capture attempts failed",
+        "reason": "Baseline capture failed",
     }
 
 
-# ==========================================================
-# MARKET SCAN
-# ==========================================================
-
 def run_intraday_scan():
-    """
-    Run the Intraday Engine only when the regular
-    US market session is confirmed open.
-    """
+    """Run one read-only intraday scan."""
 
     try:
         now = datetime.now(NY)
-
         market_clock = get_market_clock()
 
-        if not is_regular_session(
-            now=now,
-            market_clock=market_clock,
-        ):
-            logger.info(
-                "Market is not in regular session. "
-                "Scan skipped."
-            )
+        if not is_regular_session(now, market_clock):
+            logger.info("Market is not in a valid regular session.")
             return
-
-        logger.info("Starting Intraday market scan")
 
         report = scan_watchlist(now=now)
 
         if not isinstance(report, dict):
-            logger.error("Invalid scan report returned")
+            logger.error("Invalid scan report returned by engine.")
             return
 
         results = report.get("results", [])
@@ -153,135 +125,98 @@ def run_intraday_scan():
         other_count = 0
 
         for item in results:
-            if not isinstance(item, dict):
-                continue
+            signal = item.get("signal")
 
-            signal = str(
-                item.get("signal", "")
-            ).upper()
-
-            if signal == "BUY":
-                buy_count += 1
-
-            elif signal == "STRONG BUY":
+            if signal == "STRONG BUY":
                 strong_buy_count += 1
-
+            elif signal == "BUY":
+                buy_count += 1
             else:
                 other_count += 1
 
         logger.info(
-            "Scan completed | Symbols: %s | "
-            "STRONG BUY: %s | BUY: %s | Other: %s | "
-            "Orders submitted: %s",
-            report.get("symbols_scanned", 0),
-            strong_buy_count,
+            "Intraday scan completed | Scanned: %s | "
+            "BUY: %s | STRONG BUY: %s | Other: %s | "
+            "Orders submitted: %s | Mode: %s",
+            report.get("symbols_scanned", len(results)),
             buy_count,
+            strong_buy_count,
             other_count,
             report.get("orders_submitted", 0),
+            report.get("execution_mode", "READ_ONLY"),
         )
 
-        if report.get("orders_submitted", 0) != 0:
-            logger.critical(
-                "Unexpected order submission count detected"
-            )
-
     except Exception:
-        logger.exception("Intraday scan failed")
+        logger.exception("Intraday scan failed.")
 
-
-# ==========================================================
-# SCHEDULER
-# ==========================================================
 
 def create_scheduler():
+    """Create the New York market scheduler."""
 
-    scheduler = BlockingScheduler(
-        timezone=SCHEDULER_TIMEZONE
-    )
+    scheduler = BlockingScheduler(timezone=NY)
 
-    # Baseline: weekdays at 09:25 New York time.
     scheduler.add_job(
         capture_daily_baseline,
         trigger=CronTrigger(
             day_of_week="mon-fri",
             hour=9,
             minute=25,
-            timezone=SCHEDULER_TIMEZONE,
+            timezone=NY,
         ),
-        id="intraday_session_baseline",
-        name="Intraday Session Baseline",
+        id="daily_baseline",
         max_instances=1,
         coalesce=True,
         misfire_grace_time=30,
-        replace_existing=True,
     )
 
-    # First scan window: 09:30 through 09:55.
+    # Initial scans from 09:30 to 09:55.
     scheduler.add_job(
         run_intraday_scan,
         trigger=CronTrigger(
             day_of_week="mon-fri",
             hour=9,
             minute="30,35,40,45,50,55",
-            timezone=SCHEDULER_TIMEZONE,
+            timezone=NY,
         ),
-        id="intraday_morning_scans",
-        name="Intraday Morning Scans",
+        id="opening_scans",
         max_instances=1,
         coalesce=True,
         misfire_grace_time=60,
-        replace_existing=True,
     )
 
-    # Remaining session: 10:00 through 15:55.
+    # Scans every 5 minutes from 10:00 through 15:55.
     scheduler.add_job(
         run_intraday_scan,
         trigger=CronTrigger(
             day_of_week="mon-fri",
             hour="10-15",
-            minute="*/5",
-            timezone=SCHEDULER_TIMEZONE,
+            minute="0,5,10,15,20,25,30,35,40,45,50,55",
+            timezone=NY,
         ),
-        id="intraday_regular_scans",
-        name="Intraday Regular Scans",
+        id="regular_scans",
         max_instances=1,
         coalesce=True,
         misfire_grace_time=60,
-        replace_existing=True,
     )
 
     return scheduler
 
 
-# ==========================================================
-# MAIN
-# ==========================================================
-
 def main():
-
-    logger.info(
-        "Intraday Runner V1.0 starting"
-    )
-
-    logger.info(
-        "Timezone: %s",
-        SCHEDULER_TIMEZONE,
-    )
-
-    logger.info(
-        "Execution mode: READ_ONLY - NO ORDERS"
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
 
     scheduler = create_scheduler()
 
+    logger.info("Intraday Runner V1.0 starting in READ_ONLY mode.")
+
     try:
         scheduler.start()
-
     except (KeyboardInterrupt, SystemExit):
-        logger.info("Intraday Runner stopping")
-
-        if scheduler.running:
-            scheduler.shutdown(wait=False)
+        logger.info("Intraday Runner shutting down.")
+        scheduler.shutdown(wait=False)
 
 
 if __name__ == "__main__":
