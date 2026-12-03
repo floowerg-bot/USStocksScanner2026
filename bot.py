@@ -329,23 +329,87 @@ def create_recommendation(data):
         return r, "CREATED"
 
 
+def _observed_date(day):
+    if day.weekday() == 5:
+        return day - timedelta(days=1)
+    if day.weekday() == 6:
+        return day + timedelta(days=1)
+    return day
+
+
+def _nth_weekday(year, month, weekday, n):
+    first = datetime(year, month, 1).date()
+    offset = (weekday - first.weekday()) % 7
+    return first + timedelta(days=offset + 7 * (n - 1))
+
+
+def _last_weekday(year, month, weekday):
+    if month == 12:
+        day = datetime(year + 1, 1, 1).date() - timedelta(days=1)
+    else:
+        day = datetime(year, month + 1, 1).date() - timedelta(days=1)
+    return day - timedelta(days=(day.weekday() - weekday) % 7)
+
+
+def _easter_sunday(year):
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = (h + l - 7 * m + 114) % 31 + 1
+    return datetime(year, month, day).date()
+
+
+def nyse_market_holidays(year):
+    holidays = set()
+    fixed = [(1, 1), (6, 19), (7, 4), (12, 25)]
+    for month, day in fixed:
+        actual = datetime(year, month, day).date()
+        holidays.add(_observed_date(actual))
+        if month == 1 and day == 1 and actual.weekday() == 5:
+            # Saturday New Year's Day is observed on the prior Dec 31.
+            holidays.add(datetime(year - 1, 12, 31).date())
+    holidays.update({
+        _nth_weekday(year, 1, 0, 3),   # Martin Luther King Jr. Day
+        _nth_weekday(year, 2, 0, 3),   # Presidents' Day
+        _last_weekday(year, 5, 0),     # Memorial Day
+        _nth_weekday(year, 9, 0, 1),   # Labor Day
+        _nth_weekday(year, 11, 3, 4),  # Thanksgiving
+        _easter_sunday(year) - timedelta(days=2),  # Good Friday
+    })
+    return holidays
+
+
+def is_nyse_trading_day(day):
+    if isinstance(day, str):
+        day = pd.Timestamp(day).date()
+    if day.weekday() >= 5:
+        return False
+    holidays = set()
+    for year in (day.year - 1, day.year, day.year + 1):
+        holidays.update(nyse_market_holidays(year))
+    return day not in holidays
+
+
 def trading_days_between(start_value, end_value):
+    """Count completed NYSE sessions strictly after start through end."""
     try:
         start = pd.Timestamp(start_value).date()
         end = pd.Timestamp(end_value).date()
-
         if end <= start:
             return 0
-
-        return max(
-            0,
-            len(pd.bdate_range(
-                start=start + timedelta(days=1),
-                end=end
-            ))
+        return sum(
+            1 for day in pd.date_range(start + timedelta(days=1), end, freq="D")
+            if is_nyse_trading_day(day.date())
         )
-
     except Exception:
+        logger.exception("Trading-day calculation failed")
         return 0
 
 
@@ -1252,6 +1316,11 @@ def update_recommendation_prices():
 
                         record["status"] = "TARGET_HIT"
                         record["result"] = "WIN"
+                        record["current_price"] = target
+                        record["price"] = target
+                        record["profit_loss_pct"] = round(
+                            (target - entry) / entry * 100, 2
+                        ) if entry else 0.0
 
                         send_once(
                             record,
@@ -1270,6 +1339,11 @@ def update_recommendation_prices():
 
                         record["status"] = "STOP_HIT"
                         record["result"] = "LOSS"
+                        record["current_price"] = stop
+                        record["price"] = stop
+                        record["profit_loss_pct"] = round(
+                            (stop - entry) / entry * 100, 2
+                        ) if entry else 0.0
 
                         send_once(
                             record,
@@ -1293,7 +1367,7 @@ def update_recommendation_prices():
                 latest = df.iloc[-1]
                 latest_close = float(latest["Close"])
 
-                if latest_close > 0:
+                if latest_close > 0 and record["status"] == "ACTIVE":
 
                     record["current_price"] = latest_close
                     record["price"] = latest_close
@@ -2424,6 +2498,54 @@ def handle_update(update):
 
 
 # ==========================================================
+# DAILY PERFORMANCE REPORT
+# ==========================================================
+
+def send_daily_performance_report():
+    records = load_recommendations()
+    today = datetime.now(NY).date()
+    today_text = today.isoformat()
+
+    todays = []
+    for record in records:
+        try:
+            created = pd.Timestamp(record.get("created_at"))
+            if created.tzinfo is None:
+                created = created.tz_localize("UTC")
+            if created.tz_convert(NY).date() == today:
+                todays.append(record)
+        except Exception:
+            continue
+
+    summary = get_recommendation_summary()
+    message = (
+        "📊 التقرير اليومي لأداء التوصيات\n"
+        "━━━━━━━━━━━━━━\n"
+        f"📅 التاريخ: {today_text}\n"
+        f"🆕 توصيات اليوم: {len(todays)}\n"
+        f"📂 إجمالي التوصيات: {summary['total']}\n"
+        f"🟢 النشطة: {summary['active']}\n"
+        f"🎯 حققت الهدف: {summary['target_hit']}\n"
+        f"🛑 حققت الوقف: {summary['stop_hit']}\n"
+        f"⏳ المنتهية: {summary['expired']}\n"
+        f"⚠️ الملتبسة: {summary['ambiguous']}\n"
+        f"🏆 نسبة النجاح المحسوبة: {summary['success_rate']:.2f}%\n"
+        "━━━━━━━━━━━━━━\n"
+        "نسبة النجاح تحتسب نتائج الهدف والوقف المغلقة فقط.\n"
+        "هذا تقرير متابعة افتراضية وليس سجلاً لصفقات منفذة."
+    )
+
+    sent = 0
+    for chat_id in list(chat_ids):
+        result = send_message(chat_id, message)
+        if result and result.get("ok"):
+            sent += 1
+
+    logger.info("Daily performance report sent to %s chats", sent)
+    return sent
+
+
+# ==========================================================
 # SCHEDULER
 # ==========================================================
 
@@ -2445,7 +2567,7 @@ def scheduler_loop():
             )
 
             if (
-                now.weekday() < 5
+                is_nyse_trading_day(now.date())
                 and due
                 and watch_schedule.get("last_run_date") != today
             ):
@@ -2467,6 +2589,14 @@ def scheduler_loop():
                 except Exception:
                     logger.exception(
                         "Watchlist scheduler failed"
+                    )
+
+                try:
+                    send_daily_performance_report()
+
+                except Exception:
+                    logger.exception(
+                        "Daily performance report failed"
                     )
 
                 watch_schedule["last_run_date"] = today
