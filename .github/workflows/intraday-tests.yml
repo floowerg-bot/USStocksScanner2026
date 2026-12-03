@@ -1,0 +1,45 @@
+
+name: Intraday V1.5 Tests
+
+on:
+  push:
+    paths:
+      - "intraday_signals.py"
+      - "intraday_risk.py"
+      - "intraday_engine.py"
+      - "intraday_state.py"
+      - "intraday_runner.py"
+      - "test_intraday.py"
+      - "test_intraday_state.py"
+      - "test_intraday_runner.py"
+      - "requirements-test.txt"
+      - ".github/workflows/intraday-tests.yml"
+
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-test.txt
+          pip install APScheduler==3.11.0
+
+      - name: Run Intraday tests
+        run: |
+          python -m unittest \
+            test_intraday.py \
+            test_intraday_state.py \
+            test_intraday_runner.py \
+            -v
