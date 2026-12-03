@@ -1,0 +1,476 @@
+
+"""
+INTRADAY RECOMMENDATIONS TESTS V1.0
+
+Unit tests for the independent Intraday recommendation store.
+
+No real Neon connection is used.
+No trading orders are submitted.
+"""
+
+import unittest
+
+from datetime import date, datetime
+from unittest.mock import MagicMock, patch
+
+import intraday_recommendations as recommendations
+
+
+class FakeDatabase:
+    def __init__(self):
+        self.inserted = set()
+        self.rows = []
+        self.current_row = None
+        self.summary_rows = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def cursor(self):
+        return FakeCursor(self)
+
+
+class FakeCursor:
+    def __init__(self, database):
+        self.database = database
+        self.last_query = ""
+        self.last_params = ()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def execute(self, query, params=None):
+        self.last_query = query
+        self.last_params = params or ()
+
+        normalized = " ".join(query.split())
+
+        if normalized.startswith("INSERT INTO intraday_recommendations"):
+            (
+                account_scope,
+                session_date,
+                symbol,
+                signal,
+            ) = self.last_params[:4]
+
+            key = (
+                account_scope,
+                session_date,
+                symbol,
+                signal,
+            )
+
+            if key in self.database.inserted:
+                self.database.current_row = None
+            else:
+                self.database.inserted.add(key)
+
+                row = {
+                    "id": len(self.database.rows) + 1,
+                    "account_scope": account_scope,
+                    "session_date": session_date,
+                    "symbol": symbol,
+                    "signal": signal,
+                    "status": "ACTIVE",
+                }
+
+                self.database.rows.append(row)
+                self.database.current_row = row
+
+        elif normalized.startswith("SELECT * FROM intraday_recommendations"):
+            account_scope = self.last_params[0]
+            self.database.current_row = [
+                row for row in self.database.rows
+                if row["account_scope"] == account_scope
+            ]
+
+        elif normalized.startswith("SELECT signal, status, COUNT(*)"):
+            self.database.current_row = (
+                self.database.summary_rows
+            )
+
+    def fetchone(self):
+        return self.database.current_row
+
+    def fetchall(self):
+        if isinstance(self.database.current_row, list):
+            return self.database.current_row
+
+        return []
+
+
+class TestIntradayRecommendations(unittest.TestCase):
+
+    def setUp(self):
+        self.database = FakeDatabase()
+
+        self.db_patch = patch.object(
+            recommendations.state,
+            "_connect",
+            return_value=self.database,
+        )
+
+        self.scope_patch = patch.object(
+            recommendations.state,
+            "_account_scope",
+            return_value="TEST_INTRADAY_ACCOUNT",
+        )
+
+        self.db_patch.start()
+        self.scope_patch.start()
+
+        self.timestamp = datetime.fromisoformat(
+            "2026-12-03T11:00:00-05:00"
+        )
+
+    def tearDown(self):
+        self.db_patch.stop()
+        self.scope_patch.stop()
+
+    # ------------------------------------------------------
+    # TEST DATA
+    # ------------------------------------------------------
+
+    def valid_recommendation(
+        self,
+        symbol="AAPL",
+        signal="BUY",
+    ):
+        return {
+            "symbol": symbol,
+            "signal": signal,
+            "direction": "BUY",
+            "entry_ready": True,
+            "score": 88,
+            "price": 250.0,
+            "atr": 2.5,
+            "vwap": 249.0,
+
+            "trade_levels": {
+                "valid": True,
+                "direction": "BUY",
+                "entry": 250.0,
+                "target": 255.0,
+                "stop_loss": 247.5,
+            },
+
+            "risk_check": {
+                "approved": False,
+                "reasons": [
+                    "Daily P/L is not verified"
+                ],
+            },
+        }
+
+    # ------------------------------------------------------
+    # SIGNAL VALIDATION
+    # ------------------------------------------------------
+
+    def test_accepts_buy(self):
+        item = self.valid_recommendation(
+            signal="BUY"
+        )
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNotNone(prepared)
+        self.assertEqual(prepared["signal"], "BUY")
+
+    def test_accepts_strong_buy(self):
+        item = self.valid_recommendation(
+            signal="STRONG BUY"
+        )
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNotNone(prepared)
+        self.assertEqual(
+            prepared["signal"],
+            "STRONG BUY",
+        )
+
+    def test_normalizes_strong_buy_underscore(self):
+        self.assertEqual(
+            recommendations._normalize_signal("STRONG_BUY"),
+            "STRONG BUY",
+        )
+
+    def test_rejects_wait(self):
+        item = self.valid_recommendation(
+            signal="WAIT"
+        )
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNone(prepared)
+
+    def test_rejects_avoid(self):
+        item = self.valid_recommendation(
+            signal="AVOID"
+        )
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNone(prepared)
+
+    def test_rejects_sell_direction(self):
+        item = self.valid_recommendation()
+        item["direction"] = "SELL"
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNone(prepared)
+
+    # ------------------------------------------------------
+    # ENTRY VALIDATION
+    # ------------------------------------------------------
+
+    def test_rejects_entry_not_ready(self):
+        item = self.valid_recommendation()
+        item["entry_ready"] = False
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNone(prepared)
+
+    def test_rejects_missing_trade_levels(self):
+        item = self.valid_recommendation()
+        item["trade_levels"] = None
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNone(prepared)
+
+    def test_rejects_invalid_trade_levels(self):
+        item = self.valid_recommendation()
+        item["trade_levels"]["valid"] = False
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNone(prepared)
+
+    def test_rejects_wrong_trade_direction(self):
+        item = self.valid_recommendation()
+        item["trade_levels"]["direction"] = "SELL"
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNone(prepared)
+
+    def test_rejects_invalid_price_order(self):
+        item = self.valid_recommendation()
+
+        item["trade_levels"]["stop_loss"] = 251.0
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNone(prepared)
+
+    def test_rejects_zero_entry(self):
+        item = self.valid_recommendation()
+        item["trade_levels"]["entry"] = 0
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNone(prepared)
+
+    # ------------------------------------------------------
+    # RISK APPROVAL SEPARATION
+    # ------------------------------------------------------
+
+    def test_saves_recommendation_without_risk_approval(self):
+        item = self.valid_recommendation()
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNotNone(prepared)
+        self.assertFalse(prepared["risk_approved"])
+
+    def test_preserves_risk_approval(self):
+        item = self.valid_recommendation()
+
+        item["risk_check"]["approved"] = True
+        item["risk_check"]["reasons"] = []
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertTrue(prepared["risk_approved"])
+
+    # ------------------------------------------------------
+    # DATABASE SAVE
+    # ------------------------------------------------------
+
+    def test_save_buy_recommendation(self):
+        item = self.valid_recommendation()
+
+        result = recommendations.save_intraday_recommendations(
+            [item],
+            scan_timestamp=self.timestamp,
+        )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["inserted"], 1)
+        self.assertEqual(result["duplicates"], 0)
+        self.assertEqual(len(self.database.rows), 1)
+
+    def test_save_strong_buy_recommendation(self):
+        item = self.valid_recommendation(
+            signal="STRONG BUY"
+        )
+
+        result = recommendations.save_intraday_recommendations(
+            [item],
+            scan_timestamp=self.timestamp,
+        )
+
+        self.assertEqual(result["inserted"], 1)
+        self.assertEqual(
+            self.database.rows[0]["signal"],
+            "STRONG BUY",
+        )
+
+    def test_prevents_duplicate_recommendation(self):
+        item = self.valid_recommendation()
+
+        first = recommendations.save_intraday_recommendations(
+            [item],
+            scan_timestamp=self.timestamp,
+        )
+
+        second = recommendations.save_intraday_recommendations(
+            [item],
+            scan_timestamp=self.timestamp,
+        )
+
+        self.assertEqual(first["inserted"], 1)
+        self.assertEqual(second["inserted"], 0)
+        self.assertEqual(second["duplicates"], 1)
+        self.assertEqual(len(self.database.rows), 1)
+
+    def test_buy_and_strong_buy_are_separate(self):
+        buy = self.valid_recommendation(
+            signal="BUY"
+        )
+
+        strong = self.valid_recommendation(
+            signal="STRONG BUY"
+        )
+
+        result = recommendations.save_intraday_recommendations(
+            [buy, strong],
+            scan_timestamp=self.timestamp,
+        )
+
+        self.assertEqual(result["inserted"], 2)
+
+        signals = {
+            row["signal"]
+            for row in self.database.rows
+        }
+
+        self.assertEqual(
+            signals,
+            {"BUY", "STRONG BUY"},
+        )
+
+    def test_rejects_invalid_results_container(self):
+        with self.assertRaises(ValueError):
+            recommendations.save_intraday_recommendations(
+                None,
+                scan_timestamp=self.timestamp,
+            )
+
+    def test_reports_rejected_results(self):
+        valid = self.valid_recommendation()
+        invalid = self.valid_recommendation(
+            symbol="MSFT",
+            signal="WAIT",
+        )
+
+        result = recommendations.save_intraday_recommendations(
+            [valid, invalid],
+            scan_timestamp=self.timestamp,
+        )
+
+        self.assertEqual(result["inserted"], 1)
+        self.assertEqual(result["rejected"], 1)
+
+    # ------------------------------------------------------
+    # RETRIEVAL VALIDATION
+    # ------------------------------------------------------
+
+    def test_rejects_invalid_signal_filter(self):
+        with self.assertRaises(ValueError):
+            recommendations.get_intraday_recommendations(
+                signal="WAIT"
+            )
+
+    def test_rejects_invalid_status_filter(self):
+        with self.assertRaises(ValueError):
+            recommendations.get_intraday_recommendations(
+                status="UNKNOWN"
+            )
+
+    def test_rejects_invalid_limit(self):
+        with self.assertRaises(ValueError):
+            recommendations.get_intraday_recommendations(
+                limit=0
+            )
+
+    def test_rejects_naive_timestamp(self):
+        naive = datetime(2026, 12, 3, 11, 0)
+
+        with self.assertRaises(ValueError):
+            recommendations.save_intraday_recommendations(
+                [],
+                scan_timestamp=naive,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
