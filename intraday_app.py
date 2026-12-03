@@ -1,6 +1,6 @@
 
 """
-INTRADAY APP V1.2
+INTRADAY APP V1.3
 
 Professional Telegram presentation:
 Dashboard + Stock Cards.
@@ -12,6 +12,11 @@ Preserves:
 - Protected manual endpoint
 - READ_ONLY execution mode
 - No trading orders are submitted
+
+Adds:
+- Independent Intraday recommendation persistence
+- BUY and STRONG BUY only
+- Recommendation storage failures do not block Telegram reports
 
 SCHEDULER:
 - Session baseline: 09:25 New York time
@@ -38,6 +43,10 @@ from intraday_engine import (
     capture_intraday_session_start,
 )
 from intraday_state import initialize_intraday_state
+from intraday_recommendations import (
+    initialize_intraday_recommendations,
+    save_intraday_recommendations,
+)
 
 
 # ==========================================================
@@ -349,6 +358,62 @@ def send_telegram_message(message):
 
 
 # ==========================================================
+# INTRADAY RECOMMENDATION STORAGE
+# ==========================================================
+
+def persist_intraday_recommendations(scan_result):
+    """
+    Persist eligible BUY and STRONG BUY recommendations.
+
+    Storage errors are isolated and must never prevent
+    the scan report from being sent to Telegram.
+    """
+
+    if not isinstance(scan_result, dict):
+        return {
+            "success": False,
+            "reason": "Invalid scan result container",
+        }
+
+    results = scan_result.get("results")
+
+    if not isinstance(results, list):
+        return {
+            "success": False,
+            "reason": "Scan results are not a list",
+        }
+
+    try:
+        storage_result = save_intraday_recommendations(
+            results,
+            scan_timestamp=scan_result.get("timestamp"),
+        )
+
+        if not isinstance(storage_result, dict):
+            raise ValueError(
+                "Invalid recommendation storage response"
+            )
+
+        logger.info(
+            "Intraday recommendation storage: %s",
+            storage_result,
+        )
+
+        return storage_result
+
+    except Exception as exc:
+        logger.exception(
+            "Intraday recommendation persistence failed. "
+            "Continuing without blocking Telegram."
+        )
+
+        return {
+            "success": False,
+            "reason": str(exc),
+        }
+
+
+# ==========================================================
 # SCAN
 # ==========================================================
 
@@ -369,6 +434,10 @@ def run_intraday_scan(source="automatic"):
 
         result = scan_watchlist()
 
+        recommendation_storage = (
+            persist_intraday_recommendations(result)
+        )
+
         message = format_intraday_report(
             result,
             source=source,
@@ -379,6 +448,7 @@ def run_intraday_scan(source="automatic"):
         return {
             "success": True,
             "telegram_sent": telegram_sent,
+            "recommendation_storage": recommendation_storage,
             "result": result,
         }
 
@@ -453,7 +523,7 @@ def health():
 
     return jsonify({
         "service": "Intraday",
-        "version": "1.2",
+        "version": "1.3",
         "status": "running",
         "execution_mode": "READ_ONLY",
         "orders_submitted": 0,
@@ -592,6 +662,21 @@ try:
 
 except Exception:
     logger.exception("Intraday state initialization failed.")
+
+
+try:
+    recommendations_result = initialize_intraday_recommendations()
+    logger.info(
+        "Intraday recommendations initialization: %s",
+        recommendations_result,
+    )
+
+except Exception:
+    logger.exception(
+        "Intraday recommendations initialization failed. "
+        "Scanning can continue, but recommendation storage is unavailable."
+    )
+
 
 if ENABLE_SCHEDULER:
     start_scheduler()
