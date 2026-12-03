@@ -9,9 +9,11 @@ on:
       - "intraday_engine.py"
       - "intraday_state.py"
       - "intraday_runner.py"
+      - "intraday_recommendations.py"
       - "test_intraday.py"
       - "test_intraday_state.py"
       - "test_intraday_runner.py"
+      - "test_intraday_recommendations.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-tests.yml"
 
@@ -42,4 +44,5 @@ jobs:
             test_intraday.py \
             test_intraday_state.py \
             test_intraday_runner.py \
+            test_intraday_recommendations.py \
             -v
