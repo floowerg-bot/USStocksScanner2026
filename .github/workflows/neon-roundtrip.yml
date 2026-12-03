@@ -2,6 +2,16 @@
 name: Neon Round-Trip Test
 
 on:
+  push:
+    paths:
+      - "intraday_recommendations.py"
+      - "intraday_state.py"
+      - "test_intraday_recommendations_neon.py"
+      - "test_neon_roundtrip.py"
+      - "test_intraday_neon_integration.py"
+      - "requirements-test.txt"
+      - ".github/workflows/neon-roundtrip.yml"
+
   workflow_dispatch:
 
 permissions:
@@ -9,7 +19,7 @@ permissions:
 
 jobs:
   neon-roundtrip:
-    name: Verify Neon Storage and Intraday Engine
+    name: Verify Neon Storage and Intraday Recommendations
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -38,3 +48,9 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
           python test_intraday_neon_integration.py
+
+      - name: Run Intraday recommendations Neon test
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          python test_intraday_recommendations_neon.py
