@@ -1,4 +1,5 @@
-name: Intraday V1.4 Tests
+
+name: Intraday V1.5 Tests
 
 on:
   push:
@@ -7,8 +8,10 @@ on:
       - "intraday_risk.py"
       - "intraday_engine.py"
       - "intraday_state.py"
+      - "intraday_runner.py"
       - "test_intraday.py"
       - "test_intraday_state.py"
+      - "test_intraday_runner.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-tests.yml"
 
@@ -31,7 +34,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-test.txt
+          pip install APScheduler==3.11.0
 
       - name: Run Intraday tests
         run: |
-          python -m unittest test_intraday.py test_intraday_state.py -v
+          python -m unittest \
+            test_intraday.py \
+            test_intraday_state.py \
+            test_intraday_runner.py \
+            -v
