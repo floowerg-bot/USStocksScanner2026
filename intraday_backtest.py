@@ -431,6 +431,13 @@ def _build_signal_frame(raw: pd.DataFrame, config: BacktestConfig) -> pd.DataFra
 
     merged = merged.set_index("bar_start").sort_index()
 
+    # Session key is used for every previous-bar comparison to prevent
+    # yesterday's final candle from affecting today's first signals.
+    session_key = pd.Series(
+        merged.index.tz_convert(NY).date,
+        index=merged.index,
+    )
+
     merged["TREND_OK"] = (
         (merged["15M_CLOSE"] > merged["15M_EMA9"])
         & (merged["15M_EMA9"] > merged["15M_EMA20"])
@@ -442,17 +449,16 @@ def _build_signal_frame(raw: pd.DataFrame, config: BacktestConfig) -> pd.DataFra
     merged["VOLUME_OK"] = merged["5M_VOLUME_RATIO"] >= config.min_volume_ratio
     merged["ABOVE_VWAP"] = merged["Close"] > merged["VWAP"]
 
+    previous_close = merged["Close"].groupby(
+        session_key, sort=False,
+    ).shift(1)
     merged["ORB_BREAKOUT"] = (
         (minute.reindex(merged.index) >= 585)
         & (merged["Close"] > merged["ORB_HIGH"])
-        & (merged["Close"].shift(1) <= merged["ORB_HIGH"])
+        & (previous_close <= merged["ORB_HIGH"])
     )
 
     # VWAP pullback rolling window is reset at every NY session.
-    session_key = pd.Series(
-        merged.index.tz_convert(NY).date,
-        index=merged.index,
-    )
     above_vwap = merged["Close"] > merged["VWAP"]
     recent_above = above_vwap.groupby(
         session_key, sort=False,
@@ -468,7 +474,9 @@ def _build_signal_frame(raw: pd.DataFrame, config: BacktestConfig) -> pd.DataFra
         (merged["Close"] > merged["Open"])
         & (merged["Close"] > merged["VWAP"])
     )
-    previous_high = merged["High"].shift(1)
+    previous_high = merged["High"].groupby(
+        session_key, sort=False,
+    ).shift(1)
     merged["VWAP_PULLBACK"] = (
         recent_above
         & near_vwap
@@ -805,23 +813,25 @@ def run_backtest(
                 )
                 del positions[sym]
 
-        # Recalculate equity after exits, including unrealized P&L on open positions.
-        equity_for_entries = cash
-        for open_symbol, open_position in positions.items():
-            open_frame = signals[open_symbol]
-            if timestamp in open_frame.index:
-                mark_price = float(open_frame.at[timestamp, "Close"])
-            else:
-                prior_rows = open_frame.loc[open_frame.index < timestamp]
-                mark_price = (
-                    float(prior_rows.iloc[-1]["Close"])
-                    if not prior_rows.empty
-                    else open_position.entry_price
-                )
-            equity_for_entries += mark_price * open_position.shares
-
         # Enter only BUY/STRONG BUY candidates, at next available bar open.
+        # Recalculate equity for each candidate so earlier entries in this same
+        # minute (including their fees and any immediate exits) affect sizing
+        # and the daily-loss guard for subsequent candidates.
         for symbol, signal_row in entries_by_time.get(timestamp, []):
+            equity_for_entries = cash
+            for open_symbol, open_position in positions.items():
+                open_frame = signals[open_symbol]
+                if timestamp in open_frame.index:
+                    mark_price = float(open_frame.at[timestamp, "Close"])
+                else:
+                    prior_rows = open_frame.loc[open_frame.index < timestamp]
+                    mark_price = (
+                        float(prior_rows.iloc[-1]["Close"])
+                        if not prior_rows.empty
+                        else open_position.entry_price
+                    )
+                equity_for_entries += mark_price * open_position.shares
+
             if symbol in positions or symbol not in signals:
                 continue
             frame = signals[symbol]
