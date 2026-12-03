@@ -1,3 +1,4 @@
+
 """INTRADAY PRECISION V1 - HISTORICAL BACKTEST (READ ONLY)
 
 Standalone research tool. It does not import or modify the live engine and
@@ -22,7 +23,7 @@ import time
 from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -44,7 +45,7 @@ DEFAULT_SYMBOLS = [
     "AMAT", "BKNG", "SBUX", "GILD", "ISRG", "MU", "LRCX", "ADI", "PANW", "VRTX",
 ]
 
-# Strategy defaults. All can be overridden through BacktestConfig.
+
 @dataclass
 class BacktestConfig:
     months: int = 6
@@ -52,7 +53,7 @@ class BacktestConfig:
     risk_per_trade: float = 0.005
     max_open_positions: int = 3
     max_daily_loss: float = 0.015
-    max_position_notional_fraction: float = 1.0  # cash-only; no leverage
+    max_position_notional_fraction: float = 1.0
     atr_stop_multiple: float = 1.5
     reward_risk: float = 2.0
     min_volume_ratio: float = 0.80
@@ -64,6 +65,7 @@ class BacktestConfig:
     commission_per_share: float = 0.0
     page_limit: int = 10_000
     request_timeout: int = 30
+    max_rate_limit_retries: int = 8
     cache_dir: str = ".intraday_backtest_cache"
     output_dir: str = "intraday_backtest_output"
 
@@ -132,21 +134,45 @@ def fetch_alpaca_1m_bars(
     }
     all_bars: List[dict] = []
     page_token = None
+    rate_limit_retries = 0
+
     while True:
         request_params = dict(params)
         if page_token:
             request_params["page_token"] = page_token
-        response = client.get(url, headers=_headers(), params=request_params, timeout=config.request_timeout)
+        response = client.get(
+            url, headers=_headers(), params=request_params,
+            timeout=config.request_timeout,
+        )
+
         if response.status_code == 429:
             retry_after = response.headers.get("Retry-After", "2")
             try:
                 delay = min(max(float(retry_after), 1.0), 30.0)
             except ValueError:
                 delay = 2.0
-            LOG.warning("Rate limited for %s; retrying after %.1fs", symbol, delay)
+
+            rate_limit_retries += 1
+            if rate_limit_retries > max(0, int(config.max_rate_limit_retries)):
+                raise RuntimeError(
+                    f"Alpaca rate limit persisted for {symbol} after "
+                    f"{config.max_rate_limit_retries} retries."
+                )
+
+            delay = min(
+                max(delay, float(2 ** min(rate_limit_retries - 1, 5))),
+                30.0,
+            )
+            LOG.warning(
+                "Rate limited for %s; retry %d/%d after %.1fs",
+                symbol, rate_limit_retries,
+                config.max_rate_limit_retries, delay,
+            )
             time.sleep(delay)
             continue
+
         response.raise_for_status()
+        rate_limit_retries = 0
         body = response.json()
         bars = body.get("bars") or []
         if not isinstance(bars, list):
@@ -155,13 +181,17 @@ def fetch_alpaca_1m_bars(
         page_token = body.get("next_page_token")
         if not page_token:
             break
+
     result = _normalize_bars(all_bars)
     return _regular_session_only(result)
 
 
 def _regular_session_only(frame: pd.DataFrame) -> pd.DataFrame:
     if frame is None or frame.empty:
-        return pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"], index=pd.DatetimeIndex([], tz="UTC"))
+        return pd.DataFrame(
+            columns=["Open", "High", "Low", "Close", "Volume"],
+            index=pd.DatetimeIndex([], tz="UTC"),
+        )
     if not isinstance(frame.index, pd.DatetimeIndex) or frame.index.tz is None:
         raise ValueError("Bar index must be timezone-aware")
     local = frame.copy()
@@ -171,15 +201,28 @@ def _regular_session_only(frame: pd.DataFrame) -> pd.DataFrame:
     return local.sort_index().loc[~local.index.duplicated(keep="last")]
 
 
-def load_symbol_data(symbol: str, start: datetime, end: datetime, config: BacktestConfig) -> pd.DataFrame:
+def load_symbol_data(
+    symbol: str,
+    start: datetime,
+    end: datetime,
+    config: BacktestConfig,
+) -> pd.DataFrame:
     cache = Path(config.cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
     path = cache / f"{_valid_symbol(symbol)}_{DATA_FEED}_1m.csv"
     meta_path = cache / f"{_valid_symbol(symbol)}_{DATA_FEED}_1m.json"
+
     if path.exists() and meta_path.exists():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if meta.get("feed") == DATA_FEED and meta.get("start") == start.date().isoformat() and meta.get("end") == end.date().isoformat():
+            requested_start = start.astimezone(UTC).isoformat()
+            requested_end = end.astimezone(UTC).isoformat()
+
+            if (
+                meta.get("feed") == DATA_FEED
+                and meta.get("start_utc") == requested_start
+                and meta.get("end_utc") == requested_end
+            ):
                 cached = pd.read_csv(path, index_col=0, parse_dates=True)
                 cached.index = pd.to_datetime(cached.index, utc=True)
                 cached = _regular_session_only(cached)
@@ -188,13 +231,17 @@ def load_symbol_data(symbol: str, start: datetime, end: datetime, config: Backte
                     return cached
         except Exception as exc:
             LOG.warning("Ignoring invalid cache for %s: %s", symbol, exc)
+
     LOG.info("Downloading %s 1-minute bars (%s feed)", symbol, DATA_FEED.upper())
     frame = fetch_alpaca_1m_bars(symbol, start, end, config)
     frame.to_csv(path)
     meta_path.write_text(json.dumps({
-        "symbol": symbol, "feed": DATA_FEED,
-        "start": start.date().isoformat(), "end": end.date().isoformat(),
-        "rows": len(frame), "downloaded_at_utc": datetime.now(UTC).isoformat(),
+        "symbol": symbol,
+        "feed": DATA_FEED,
+        "start_utc": start.astimezone(UTC).isoformat(),
+        "end_utc": end.astimezone(UTC).isoformat(),
+        "rows": len(frame),
+        "downloaded_at_utc": datetime.now(UTC).isoformat(),
     }, indent=2), encoding="utf-8")
     return frame
 
@@ -205,8 +252,12 @@ def _ema(series: pd.Series, period: int) -> pd.Series:
 
 def _rsi(series: pd.Series, period: int = 14) -> pd.Series:
     delta = series.diff()
-    gain = delta.clip(lower=0).ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
-    loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+    gain = delta.clip(lower=0).ewm(
+        alpha=1 / period, min_periods=period, adjust=False,
+    ).mean()
+    loss = (-delta.clip(upper=0)).ewm(
+        alpha=1 / period, min_periods=period, adjust=False,
+    ).mean()
     rs = gain / loss.replace(0, np.nan)
     result = 100 - (100 / (1 + rs))
     result = result.mask((loss == 0) & (gain > 0), 100)
@@ -222,40 +273,59 @@ def _atr(frame: pd.DataFrame, period: int = 14) -> pd.Series:
         (frame["High"] - previous).abs(),
         (frame["Low"] - previous).abs(),
     ], axis=1).max(axis=1)
-    return tr.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+    return tr.ewm(
+        alpha=1 / period, min_periods=period, adjust=False,
+    ).mean()
 
 
 def _resample_session(frame: pd.DataFrame, minutes: int) -> pd.DataFrame:
     """Resample each NY session separately, anchored at 09:30; timestamps remain bar starts."""
     if frame.empty:
         return frame.copy()
+
     pieces = []
     local = frame.copy()
     local.index = local.index.tz_convert(NY)
     session_dates = pd.Index(local.index.date).unique()
+
     for day in session_dates:
         day_frame = local.loc[local.index.date == day].copy()
         if day_frame.empty:
             continue
-        # Alpaca timestamps mark minute-bar starts. 09:30 is the anchor.
-        offset = "0min"
+
         grouped = day_frame.resample(
-            f"{minutes}min", origin="start_day", offset="9h30min",
-            label="left", closed="left",
+            f"{minutes}min",
+            origin="start_day",
+            offset="9h30min",
+            label="left",
+            closed="left",
         ).agg({
-            "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum",
+            "Open": "first",
+            "High": "max",
+            "Low": "min",
+            "Close": "last",
+            "Volume": "sum",
         })
+
         counts = day_frame["Close"].resample(
-            f"{minutes}min", origin="start_day", offset="9h30min",
-            label="left", closed="left",
+            f"{minutes}min",
+            origin="start_day",
+            offset="9h30min",
+            label="left",
+            closed="left",
         ).count()
-        # IEX may omit quiet minutes; an aggregate is usable once its
-        # bucket has elapsed, even if fewer than N one-minute trades exist.
+
+        # IEX may omit quiet minutes; a bucket is usable once it has elapsed.
         grouped = grouped.loc[counts >= 1].dropna()
         if not grouped.empty:
             pieces.append(grouped)
+
     if not pieces:
-        return pd.DataFrame(columns=frame.columns, index=pd.DatetimeIndex([], tz=NY))
+        return pd.DataFrame(
+            columns=frame.columns,
+            index=pd.DatetimeIndex([], tz=NY),
+        )
+
     combined = pd.concat(pieces).sort_index()
     return combined.tz_convert(UTC)
 
@@ -265,21 +335,25 @@ def _build_signal_frame(raw: pd.DataFrame, config: BacktestConfig) -> pd.DataFra
     bars = _regular_session_only(raw)
     if len(bars) < 100:
         return pd.DataFrame()
+
     one = bars.copy()
     one_ny = one.index.tz_convert(NY)
     day_key = pd.Series(one_ny.date, index=one.index)
     minute = pd.Series(one_ny.hour * 60 + one_ny.minute, index=one.index)
 
-    # 1m session VWAP; current candle is included only after it has closed.
+    # 1m session VWAP.
     typical = (one["High"] + one["Low"] + one["Close"]) / 3.0
     cum_pv = (typical * one["Volume"]).groupby(day_key).cumsum()
     cum_vol = one["Volume"].groupby(day_key).cumsum().replace(0, np.nan)
     one["VWAP"] = cum_pv / cum_vol
 
-    # Opening range is the first 15 minutes, made usable only after 09:45.
+    # Opening range: first 15 minutes, usable only after 09:45.
     first15 = one.loc[minute < 585].copy()
     if not first15.empty:
-        orb = first15.groupby(day_key.loc[first15.index]).agg(ORB_HIGH=("High", "max"), ORB_LOW=("Low", "min"))
+        orb = first15.groupby(day_key.loc[first15.index]).agg(
+            ORB_HIGH=("High", "max"),
+            ORB_LOW=("Low", "min"),
+        )
         one["ORB_HIGH"] = day_key.map(orb["ORB_HIGH"])
         one["ORB_LOW"] = day_key.map(orb["ORB_LOW"])
     else:
@@ -297,20 +371,28 @@ def _build_signal_frame(raw: pd.DataFrame, config: BacktestConfig) -> pd.DataFra
     five["ATR"] = _atr(five, 14)
     five["AVG_VOLUME"] = five["Volume"].rolling(20, min_periods=20).mean().shift(1)
     five["VOLUME_RATIO"] = five["Volume"] / five["AVG_VOLUME"].replace(0, np.nan)
+
     fifteen["EMA9"] = _ema(fifteen["Close"], 9)
     fifteen["EMA20"] = _ema(fifteen["Close"], 20)
 
-    # Merge by candle CLOSE time. This prevents use of a 5m/15m candle
-    # before all of its constituent 1m bars have closed.
-    left = one.reset_index().rename(columns={one.index.name or "index": "bar_start"})
+    # Merge by candle close time to avoid lookahead.
+    left = one.reset_index().rename(columns={
+        one.index.name or "index": "bar_start",
+    })
     if "bar_start" not in left.columns:
         left = left.rename(columns={left.columns[0]: "bar_start"})
     left["available_at"] = left["bar_start"] + pd.Timedelta(minutes=1)
-    f5 = five.reset_index().rename(columns={five.index.name or "index": "five_start"})
+
+    f5 = five.reset_index().rename(columns={
+        five.index.name or "index": "five_start",
+    })
     if "five_start" not in f5.columns:
         f5 = f5.rename(columns={f5.columns[0]: "five_start"})
     f5["available_at"] = f5["five_start"] + pd.Timedelta(minutes=5)
-    f15 = fifteen.reset_index().rename(columns={fifteen.index.name or "index": "fifteen_start"})
+
+    f15 = fifteen.reset_index().rename(columns={
+        fifteen.index.name or "index": "fifteen_start",
+    })
     if "fifteen_start" not in f15.columns:
         f15 = f15.rename(columns={f15.columns[0]: "fifteen_start"})
     f15["available_at"] = f15["fifteen_start"] + pd.Timedelta(minutes=15)
@@ -318,46 +400,104 @@ def _build_signal_frame(raw: pd.DataFrame, config: BacktestConfig) -> pd.DataFra
     left = left.sort_values("available_at")
     f5 = f5.sort_values("available_at")
     f15 = f15.sort_values("available_at")
-    merged = pd.merge_asof(left, f5[["available_at", "Close", "EMA9", "EMA20", "RSI", "ATR", "VOLUME_RATIO"]].rename(columns={
-        "Close": "5M_CLOSE", "EMA9": "5M_EMA9", "EMA20": "5M_EMA20", "RSI": "5M_RSI", "ATR": "5M_ATR", "VOLUME_RATIO": "5M_VOLUME_RATIO",
-    }), on="available_at", direction="backward")
-    merged = pd.merge_asof(merged.sort_values("available_at"), f15[["available_at", "Close", "EMA9", "EMA20"]].rename(columns={
-        "Close": "15M_CLOSE", "EMA9": "15M_EMA9", "EMA20": "15M_EMA20",
-    }), on="available_at", direction="backward")
+
+    merged = pd.merge_asof(
+        left,
+        f5[[
+            "available_at", "Close", "EMA9", "EMA20",
+            "RSI", "ATR", "VOLUME_RATIO",
+        ]].rename(columns={
+            "Close": "5M_CLOSE",
+            "EMA9": "5M_EMA9",
+            "EMA20": "5M_EMA20",
+            "RSI": "5M_RSI",
+            "ATR": "5M_ATR",
+            "VOLUME_RATIO": "5M_VOLUME_RATIO",
+        }),
+        on="available_at",
+        direction="backward",
+    )
+
+    merged = pd.merge_asof(
+        merged.sort_values("available_at"),
+        f15[["available_at", "Close", "EMA9", "EMA20"]].rename(columns={
+            "Close": "15M_CLOSE",
+            "EMA9": "15M_EMA9",
+            "EMA20": "15M_EMA20",
+        }),
+        on="available_at",
+        direction="backward",
+    )
+
     merged = merged.set_index("bar_start").sort_index()
+
     merged["TREND_OK"] = (
         (merged["15M_CLOSE"] > merged["15M_EMA9"])
         & (merged["15M_EMA9"] > merged["15M_EMA20"])
         & (merged["5M_EMA9"] > merged["5M_EMA20"])
     )
-    merged["MOMENTUM_OK"] = merged["5M_RSI"].between(config.min_rsi, config.max_rsi, inclusive="both")
+    merged["MOMENTUM_OK"] = merged["5M_RSI"].between(
+        config.min_rsi, config.max_rsi, inclusive="both",
+    )
     merged["VOLUME_OK"] = merged["5M_VOLUME_RATIO"] >= config.min_volume_ratio
     merged["ABOVE_VWAP"] = merged["Close"] > merged["VWAP"]
+
     merged["ORB_BREAKOUT"] = (
         (minute.reindex(merged.index) >= 585)
         & (merged["Close"] > merged["ORB_HIGH"])
         & (merged["Close"].shift(1) <= merged["ORB_HIGH"])
     )
 
-    # VWAP pullback: in the previous five minutes price traded above VWAP,
-    # current candle tags the VWAP zone and closes back above it with strength.
-    recent_above = (merged["Close"] > merged["VWAP"]).rolling(6, min_periods=2).max().shift(1).fillna(0).astype(bool)
-    near_vwap = (merged["Low"] <= merged["VWAP"] + merged["5M_ATR"] * config.vwap_pullback_atr)
-    bullish_reclaim = (merged["Close"] > merged["Open"]) & (merged["Close"] > merged["VWAP"])
-    previous_high = merged["High"].shift(1)
-    merged["VWAP_PULLBACK"] = recent_above & near_vwap & bullish_reclaim & (merged["Close"] > previous_high)
+    # VWAP pullback rolling window is reset at every NY session.
+    session_key = pd.Series(
+        merged.index.tz_convert(NY).date,
+        index=merged.index,
+    )
+    above_vwap = merged["Close"] > merged["VWAP"]
+    recent_above = above_vwap.groupby(
+        session_key, sort=False,
+    ).transform(
+        lambda values: values.rolling(6, min_periods=2).max().shift(1)
+    ).fillna(False).astype(bool)
 
-    common = merged["TREND_OK"] & merged["MOMENTUM_OK"] & merged["VOLUME_OK"] & merged["ABOVE_VWAP"]
-    # Do not create an entry signal during the opening-range formation period
-    # or in the final 10 minutes. The actual entry is next minute's open.
+    near_vwap = (
+        merged["Low"]
+        <= merged["VWAP"] + merged["5M_ATR"] * config.vwap_pullback_atr
+    )
+    bullish_reclaim = (
+        (merged["Close"] > merged["Open"])
+        & (merged["Close"] > merged["VWAP"])
+    )
+    previous_high = merged["High"].shift(1)
+    merged["VWAP_PULLBACK"] = (
+        recent_above
+        & near_vwap
+        & bullish_reclaim
+        & (merged["Close"] > previous_high)
+    )
+
+    common = (
+        merged["TREND_OK"]
+        & merged["MOMENTUM_OK"]
+        & merged["VOLUME_OK"]
+        & merged["ABOVE_VWAP"]
+    )
+
     mins = minute.reindex(merged.index)
     eligible_time = (mins >= 585) & (mins < 950)
+
     merged["SETUP"] = np.select(
-        [common & eligible_time & merged["ORB_BREAKOUT"], common & eligible_time & merged["VWAP_PULLBACK"]],
-        ["ORB", "VWAP_PULLBACK"], default="",
+        [
+            common & eligible_time & merged["ORB_BREAKOUT"],
+            common & eligible_time & merged["VWAP_PULLBACK"],
+        ],
+        ["ORB", "VWAP_PULLBACK"],
+        default="",
     )
+
     merged["SIGNAL"] = np.where(
-        merged["SETUP"].ne("") & (merged["5M_VOLUME_RATIO"] >= config.strong_volume_ratio),
+        merged["SETUP"].ne("")
+        & (merged["5M_VOLUME_RATIO"] >= config.strong_volume_ratio),
         "STRONG BUY",
         np.where(merged["SETUP"].ne(""), "BUY", ""),
     )
@@ -410,26 +550,51 @@ def _slipped_sell(price: float, bps: float) -> float:
     return price * (1.0 - bps / 10_000.0)
 
 
-def _close_position(position: Position, timestamp: pd.Timestamp, raw_exit: float, reason: str, config: BacktestConfig) -> ClosedTrade:
+def _close_position(
+    position: Position,
+    timestamp: pd.Timestamp,
+    raw_exit: float,
+    reason: str,
+    config: BacktestConfig,
+) -> ClosedTrade:
     exit_price = _slipped_sell(float(raw_exit), config.slippage_bps)
     gross = (exit_price - position.entry_price) * position.shares
     exit_fee = position.shares * config.commission_per_share
     fees = position.entry_fee + exit_fee
-    # Slippage cost is measured versus unslipped entry and exit reference prices.
-    entry_reference = position.entry_price / (1.0 + config.slippage_bps / 10_000.0)
-    slippage = ((position.entry_price - entry_reference) + (float(raw_exit) - exit_price)) * position.shares
+
+    entry_reference = position.entry_price / (
+        1.0 + config.slippage_bps / 10_000.0
+    )
+    slippage = (
+        (position.entry_price - entry_reference)
+        + (float(raw_exit) - exit_price)
+    ) * position.shares
+
     net = gross - fees
     risk = max(position.entry_price - position.stop_price, 1e-12) * position.shares
-    held = max(0, int((timestamp - position.entry_time).total_seconds() // 60))
+    held = max(
+        0,
+        int((timestamp - position.entry_time).total_seconds() // 60),
+    )
+
     return ClosedTrade(
-        symbol=position.symbol, setup=position.setup, signal=position.signal,
-        entry_time=position.entry_time.isoformat(), exit_time=timestamp.isoformat(),
-        entry_price=round(position.entry_price, 4), exit_price=round(exit_price, 4),
-        stop_price=round(position.stop_price, 4), target_price=round(position.target_price, 4),
-        shares=position.shares, exit_reason=reason,
-        gross_pnl=round(gross, 2), fees=round(fees, 2),
-        slippage_cost=round(slippage, 2), net_pnl=round(net, 2),
-        r_multiple=round(net / risk, 4) if risk else 0.0, holding_minutes=held,
+        symbol=position.symbol,
+        setup=position.setup,
+        signal=position.signal,
+        entry_time=position.entry_time.isoformat(),
+        exit_time=timestamp.isoformat(),
+        entry_price=round(position.entry_price, 4),
+        exit_price=round(exit_price, 4),
+        stop_price=round(position.stop_price, 4),
+        target_price=round(position.target_price, 4),
+        shares=position.shares,
+        exit_reason=reason,
+        gross_pnl=round(gross, 2),
+        fees=round(fees, 2),
+        slippage_cost=round(slippage, 2),
+        net_pnl=round(net, 2),
+        r_multiple=round(net / risk, 4) if risk else 0.0,
+        holding_minutes=held,
     )
 
 
@@ -441,32 +606,59 @@ def _max_drawdown(equity_curve: pd.Series) -> float:
     return float(drawdown.min() * 100.0)
 
 
-def _trade_metrics(trades: List[ClosedTrade], starting_equity: float, ending_equity: float, equity_curve: pd.Series) -> dict:
+def _trade_metrics(
+    trades: List[ClosedTrade],
+    starting_equity: float,
+    ending_equity: float,
+    equity_curve: pd.Series,
+) -> dict:
     if not trades:
         return {
-            "trades": 0, "wins": 0, "losses": 0, "win_rate_pct": 0.0,
-            "profit_factor": None, "expectancy_per_trade": 0.0,
+            "trades": 0,
+            "wins": 0,
+            "losses": 0,
+            "win_rate_pct": 0.0,
+            "profit_factor": None,
+            "expectancy_per_trade": 0.0,
             "net_pnl": round(ending_equity - starting_equity, 2),
-            "net_return_pct": round((ending_equity / starting_equity - 1) * 100, 3),
+            "realized_net_pnl": 0.0,
+            "net_return_pct": round(
+                (ending_equity / starting_equity - 1) * 100, 3,
+            ),
             "max_drawdown_pct": round(_max_drawdown(equity_curve), 3),
-            "average_win": 0.0, "average_loss": 0.0, "average_r": 0.0,
+            "average_win": 0.0,
+            "average_loss": 0.0,
+            "average_r": 0.0,
         }
+
     pnls = np.array([trade.net_pnl for trade in trades], dtype=float)
     wins = pnls[pnls > 0]
     losses = pnls[pnls < 0]
     gross_profit = float(wins.sum()) if len(wins) else 0.0
     gross_loss = abs(float(losses.sum())) if len(losses) else 0.0
+
     return {
-        "trades": len(trades), "wins": int(len(wins)), "losses": int(len(losses)),
+        "trades": len(trades),
+        "wins": int(len(wins)),
+        "losses": int(len(losses)),
         "win_rate_pct": round(float(len(wins) / len(trades) * 100), 2),
-        "profit_factor": round(gross_profit / gross_loss, 3) if gross_loss else (None if not gross_profit else "inf"),
+        "profit_factor": (
+            round(gross_profit / gross_loss, 3)
+            if gross_loss
+            else (None if not gross_profit else "inf")
+        ),
         "expectancy_per_trade": round(float(pnls.mean()), 2),
-        "net_pnl": round(float(pnls.sum()), 2),
-        "net_return_pct": round((ending_equity / starting_equity - 1) * 100, 3),
+        "net_pnl": round(ending_equity - starting_equity, 2),
+        "realized_net_pnl": round(float(pnls.sum()), 2),
+        "net_return_pct": round(
+            (ending_equity / starting_equity - 1) * 100, 3,
+        ),
         "max_drawdown_pct": round(_max_drawdown(equity_curve), 3),
         "average_win": round(float(wins.mean()), 2) if len(wins) else 0.0,
         "average_loss": round(float(losses.mean()), 2) if len(losses) else 0.0,
-        "average_r": round(float(np.mean([trade.r_multiple for trade in trades])), 3),
+        "average_r": round(
+            float(np.mean([trade.r_multiple for trade in trades])), 3,
+        ),
     }
 
 
@@ -485,15 +677,21 @@ def run_backtest(
 
     signals: Dict[str, pd.DataFrame] = {}
     event_rows = []
+
     for raw_symbol, frame in symbol_frames.items():
         symbol = _valid_symbol(raw_symbol)
         if frame is None or frame.empty:
             LOG.warning("No historical data for %s; skipping", symbol)
             continue
+
         prepared = _build_signal_frame(frame, config)
         if prepared.empty:
-            LOG.warning("Not enough synchronized history to calculate signals for %s", symbol)
+            LOG.warning(
+                "Not enough synchronized history to calculate signals for %s",
+                symbol,
+            )
             continue
+
         signals[symbol] = prepared
         candidates = prepared.loc[prepared["SIGNAL"].ne("")]
         for timestamp, row in candidates.iterrows():
@@ -503,12 +701,9 @@ def run_backtest(
         raise ValueError("No symbols had enough valid historical data for the backtest")
 
     events = sorted(event_rows, key=lambda item: (item[0], item[1]))
-    # Index each symbol's minute bars for next-bar entries and exit monitoring.
-    all_times = sorted(set().union(*(set(frame.index) for frame in signals.values())))
-    by_time: Dict[pd.Timestamp, List[str]] = {}
-    for symbol, frame in signals.items():
-        for timestamp in frame.index:
-            by_time.setdefault(timestamp, []).append(symbol)
+    all_times = sorted(
+        set().union(*(set(frame.index) for frame in signals.values()))
+    )
 
     cash = float(config.starting_equity)
     positions: Dict[str, Position] = {}
@@ -516,25 +711,27 @@ def run_backtest(
     equity_points: List[Tuple[pd.Timestamp, float]] = []
     daily_realized: Dict[object, float] = {}
     entries_by_time: Dict[pd.Timestamp, List[Tuple[str, pd.Series]]] = {}
-    # Schedule each candidate on the next actual available bar for that
-    # ticker, not necessarily exactly +1 minute (IEX can omit quiet minutes).
+
+    # Schedule entries at the next actual available bar for that ticker.
     for signal_time, symbol, row in events:
         ticker_index = signals[symbol].index
         next_pos = ticker_index.searchsorted(signal_time, side="right")
         if next_pos < len(ticker_index):
             entry_time = ticker_index[next_pos]
             entries_by_time.setdefault(entry_time, []).append((symbol, row))
+
     last_bar_by_symbol_day = {}
     for symbol, frame in signals.items():
         for ts in frame.index:
             local_day = ts.tz_convert(NY).date()
             last_bar_by_symbol_day[(symbol, local_day)] = ts
+
     day_start_equity_by_date = {}
 
-    # Iterate each available minute timestamp in chronological order.
     for timestamp in all_times:
         local_time = timestamp.tz_convert(NY)
         session_date = local_time.date()
+
         # Mark-to-market portfolio equity at the beginning of this minute.
         market_value = 0.0
         for sym, pos in positions.items():
@@ -543,45 +740,87 @@ def run_backtest(
                 mark = float(sym_frame.at[timestamp, "Open"])
             else:
                 prior = sym_frame.loc[sym_frame.index < timestamp]
-                mark = float(prior.iloc[-1]["Close"]) if not prior.empty else pos.entry_price
+                mark = (
+                    float(prior.iloc[-1]["Close"])
+                    if not prior.empty
+                    else pos.entry_price
+                )
             market_value += mark * pos.shares
+
         equity_now = cash + market_value
         if session_date not in day_start_equity_by_date:
             day_start_equity_by_date[session_date] = equity_now
         day_start_equity = day_start_equity_by_date[session_date]
 
-        # Manage open positions first. Gaps through stop/target are filled at
-        # the bar open; if both levels are touched intrabar, assume stop first.
+        # Manage open positions first. Stop wins if both levels are touched.
         for sym in list(positions.keys()):
             frame = signals[sym]
             if timestamp not in frame.index:
                 continue
+
             bar = frame.loc[timestamp]
             pos = positions[sym]
-            open_px, high_px, low_px, close_px = map(float, (bar["Open"], bar["High"], bar["Low"], bar["Close"]))
+            open_px, high_px, low_px, close_px = map(
+                float,
+                (bar["Open"], bar["High"], bar["Low"], bar["Close"]),
+            )
+
             exit_reason = None
             raw_exit = None
+
             if open_px <= pos.stop_price:
                 exit_reason, raw_exit = "STOP_GAP", open_px
             elif open_px >= pos.target_price:
                 exit_reason, raw_exit = "TARGET_GAP", open_px
             elif low_px <= pos.stop_price and high_px >= pos.target_price:
-                exit_reason, raw_exit = "STOP_AND_TARGET_SAME_BAR_STOP_FIRST", pos.stop_price
+                exit_reason, raw_exit = (
+                    "STOP_AND_TARGET_SAME_BAR_STOP_FIRST",
+                    pos.stop_price,
+                )
             elif low_px <= pos.stop_price:
                 exit_reason, raw_exit = "STOP_LOSS", pos.stop_price
             elif high_px >= pos.target_price:
                 exit_reason, raw_exit = "TAKE_PROFIT", pos.target_price
-            elif policy == "close" and last_bar_by_symbol_day.get((sym, session_date)) == timestamp:
+            elif (
+                policy == "close"
+                and last_bar_by_symbol_day.get((sym, session_date)) == timestamp
+            ):
                 exit_reason, raw_exit = "SESSION_CLOSE_USER_POLICY", close_px
+
             if exit_reason:
-                trade = _close_position(pos, timestamp + pd.Timedelta(minutes=1), raw_exit, exit_reason, config)
+                trade = _close_position(
+                    pos,
+                    timestamp + pd.Timedelta(minutes=1),
+                    raw_exit,
+                    exit_reason,
+                    config,
+                )
                 closed.append(trade)
-                cash += trade.exit_price * pos.shares - (pos.shares * config.commission_per_share)
-                daily_realized[session_date] = daily_realized.get(session_date, 0.0) + trade.net_pnl
+                cash += (
+                    trade.exit_price * pos.shares
+                    - (pos.shares * config.commission_per_share)
+                )
+                daily_realized[session_date] = (
+                    daily_realized.get(session_date, 0.0) + trade.net_pnl
+                )
                 del positions[sym]
 
-        # Candidate signal at this candle close; enter at the NEXT 1m bar open.
-        # Therefore process signals one minute after their signal timestamp.
+        # Recalculate equity after exits, including unrealized P&L on open positions.
+        equity_for_entries = cash
+        for open_symbol, open_position in positions.items():
+            open_frame = signals[open_symbol]
+            if timestamp in open_frame.index:
+                mark_price = float(open_frame.at[timestamp, "Close"])
+            else:
+                prior_rows = open_frame.loc[open_frame.index < timestamp]
+                mark_price = (
+                    float(prior_rows.iloc[-1]["Close"])
+                    if not prior_rows.empty
+                    else open_position.entry_price
+                )
+            equity_for_entries += mark_price * open_position.shares
+
+        # Enter only BUY/STRONG BUY candidates, at next available bar open.
         for symbol, signal_row in entries_by_time.get(timestamp, []):
             if symbol in positions or symbol not in signals:
                 continue
@@ -590,62 +829,95 @@ def run_backtest(
                 continue
             if len(positions) >= config.max_open_positions:
                 continue
-            if daily_realized.get(session_date, 0.0) <= -(day_start_equity * config.max_daily_loss):
+
+            # Daily loss limit includes realized and unrealized portfolio losses.
+            if equity_for_entries <= day_start_equity * (1.0 - config.max_daily_loss):
                 continue
+
             entry_bar = frame.loc[timestamp]
             raw_entry = float(entry_bar["Open"])
             atr = float(signal_row.get("SIGNAL_ATR", np.nan))
             if not math.isfinite(atr) or atr <= 0:
                 continue
+
             entry = _slipped_buy(raw_entry, config.slippage_bps)
             stop = entry - atr * config.atr_stop_multiple
             if stop <= 0 or stop >= entry:
                 continue
             target = entry + (entry - stop) * config.reward_risk
-            risk_budget = equity_now * config.risk_per_trade
+
+            risk_budget = equity_for_entries * config.risk_per_trade
             risk_per_share = entry - stop
             shares_by_risk = math.floor(risk_budget / risk_per_share)
-            max_notional = min(cash, equity_now * config.max_position_notional_fraction)
+            max_notional = min(
+                cash,
+                equity_for_entries * config.max_position_notional_fraction,
+            )
             shares_by_cash = math.floor(max_notional / entry)
             shares = int(min(shares_by_risk, shares_by_cash))
             if shares <= 0:
                 continue
+
             entry_fee = shares * config.commission_per_share
             notional = shares * entry
             if notional + entry_fee > cash:
                 continue
+
             cash -= notional + entry_fee
             new_position = Position(
-                symbol=symbol, setup=str(signal_row["SETUP"]), signal=str(signal_row["SIGNAL"]),
-                entry_time=timestamp, entry_price=entry, stop_price=stop, target_price=target,
-                shares=shares, entry_fee=entry_fee, entry_slippage=(entry - raw_entry) * shares,
-                entry_equity=equity_now,
+                symbol=symbol,
+                setup=str(signal_row["SETUP"]),
+                signal=str(signal_row["SIGNAL"]),
+                entry_time=timestamp,
+                entry_price=entry,
+                stop_price=stop,
+                target_price=target,
+                shares=shares,
+                entry_fee=entry_fee,
+                entry_slippage=(entry - raw_entry) * shares,
+                entry_equity=equity_for_entries,
             )
             positions[symbol] = new_position
-            # The entry bar itself is tradable after the opening fill. Apply
-            # the same conservative stop-first rule if both levels are hit.
+
+            # Check stop/target on the entry bar using conservative stop-first logic.
             entry_high = float(entry_bar["High"])
             entry_low = float(entry_bar["Low"])
             immediate_reason = None
             immediate_price = None
+
             if raw_entry <= stop:
                 immediate_reason, immediate_price = "STOP_GAP_ON_ENTRY", raw_entry
             elif raw_entry >= target:
                 immediate_reason, immediate_price = "TARGET_GAP_ON_ENTRY", raw_entry
             elif entry_low <= stop and entry_high >= target:
-                immediate_reason, immediate_price = "STOP_AND_TARGET_ENTRY_BAR_STOP_FIRST", stop
+                immediate_reason, immediate_price = (
+                    "STOP_AND_TARGET_ENTRY_BAR_STOP_FIRST",
+                    stop,
+                )
             elif entry_low <= stop:
                 immediate_reason, immediate_price = "STOP_LOSS_ENTRY_BAR", stop
             elif entry_high >= target:
                 immediate_reason, immediate_price = "TAKE_PROFIT_ENTRY_BAR", target
+
             if immediate_reason:
-                trade = _close_position(new_position, timestamp + pd.Timedelta(minutes=1), immediate_price, immediate_reason, config)
+                trade = _close_position(
+                    new_position,
+                    timestamp + pd.Timedelta(minutes=1),
+                    immediate_price,
+                    immediate_reason,
+                    config,
+                )
                 closed.append(trade)
-                cash += trade.exit_price * shares - (shares * config.commission_per_share)
-                daily_realized[session_date] = daily_realized.get(session_date, 0.0) + trade.net_pnl
+                cash += (
+                    trade.exit_price * shares
+                    - (shares * config.commission_per_share)
+                )
+                daily_realized[session_date] = (
+                    daily_realized.get(session_date, 0.0) + trade.net_pnl
+                )
                 del positions[symbol]
 
-        # Record end-of-minute equity, marking open positions at close.
+        # End-of-minute equity, marking open positions at close.
         market_value = 0.0
         for sym, pos in positions.items():
             frame = signals[sym]
@@ -653,52 +925,94 @@ def run_backtest(
                 mark = float(frame.at[timestamp, "Close"])
             else:
                 prior = frame.loc[frame.index < timestamp]
-                mark = float(prior.iloc[-1]["Close"]) if not prior.empty else pos.entry_price
+                mark = (
+                    float(prior.iloc[-1]["Close"])
+                    if not prior.empty
+                    else pos.entry_price
+                )
             market_value += mark * pos.shares
-        equity_points.append((timestamp + pd.Timedelta(minutes=1), cash + market_value))
 
-    # At test end, mark any remaining open positions to market; do not invent
-    # a forced exit. The open positions are reported separately as unrealized.
+        equity_points.append(
+            (timestamp + pd.Timedelta(minutes=1), cash + market_value)
+        )
+
+    # Do not force-close positions at the end of the test.
     last_time = all_times[-1]
     unrealized = 0.0
     open_positions = []
+
     for symbol, pos in positions.items():
         frame = signals[symbol]
         last_row = frame.iloc[-1]
         mark = float(last_row["Close"])
         unrealized += (mark - pos.entry_price) * pos.shares
+
         open_positions.append({
-            "symbol": symbol, "setup": pos.setup, "signal": pos.signal,
-            "entry_time": pos.entry_time.isoformat(), "entry_price": round(pos.entry_price, 4),
-            "mark_price": round(mark, 4), "shares": pos.shares,
-            "unrealized_pnl_before_exit_costs": round((mark - pos.entry_price) * pos.shares, 2),
-            "stop_price": round(pos.stop_price, 4), "target_price": round(pos.target_price, 4),
+            "symbol": symbol,
+            "setup": pos.setup,
+            "signal": pos.signal,
+            "entry_time": pos.entry_time.isoformat(),
+            "entry_price": round(pos.entry_price, 4),
+            "mark_price": round(mark, 4),
+            "shares": pos.shares,
+            "unrealized_pnl_before_exit_costs": round(
+                (mark - pos.entry_price) * pos.shares, 2,
+            ),
+            "stop_price": round(pos.stop_price, 4),
+            "target_price": round(pos.target_price, 4),
         })
 
     curve = pd.Series(
         [config.starting_equity] + [value for _, value in equity_points],
-        index=pd.DatetimeIndex([all_times[0]] + [ts for ts, _ in equity_points]),
+        index=pd.DatetimeIndex(
+            [all_times[0]] + [ts for ts, _ in equity_points],
+        ),
         dtype=float,
     )
-    ending_equity = cash + sum(float(signals[sym].iloc[-1]["Close"]) * pos.shares for sym, pos in positions.items())
-    metrics = _trade_metrics(closed, config.starting_equity, ending_equity, curve)
+
+    ending_equity = cash + sum(
+        float(signals[sym].iloc[-1]["Close"]) * pos.shares
+        for sym, pos in positions.items()
+    )
+
+    metrics = _trade_metrics(
+        closed,
+        config.starting_equity,
+        ending_equity,
+        curve,
+    )
     metrics["open_positions_at_test_end"] = len(open_positions)
     metrics["unrealized_pnl_before_exit_costs"] = round(unrealized, 2)
-    metrics["net_pnl_including_unrealized"] = round(ending_equity - config.starting_equity, 2)
+    metrics["net_pnl_including_unrealized"] = round(
+        ending_equity - config.starting_equity, 2,
+    )
     metrics["ending_equity_including_unrealized"] = round(ending_equity, 2)
 
     def subset_metrics(subset):
         subset_curve = pd.Series(
-            [config.starting_equity] + [config.starting_equity + sum(t.net_pnl for t in subset[:i + 1]) for i in range(len(subset))],
+            [config.starting_equity]
+            + [
+                config.starting_equity
+                + sum(t.net_pnl for t in subset[:i + 1])
+                for i in range(len(subset))
+            ],
             dtype=float,
         )
-        subset_end = config.starting_equity + sum(t.net_pnl for t in subset)
-        return _trade_metrics(subset, config.starting_equity, subset_end, subset_curve)
+        subset_end = config.starting_equity + sum(
+            t.net_pnl for t in subset
+        )
+        return _trade_metrics(
+            subset,
+            config.starting_equity,
+            subset_end,
+            subset_curve,
+        )
 
     by_signal = {}
     for label in ("STRONG BUY", "BUY"):
         subset = [trade for trade in closed if trade.signal == label]
         by_signal[label] = subset_metrics(subset)
+
     by_setup = {}
     for label in ("ORB", "VWAP_PULLBACK"):
         subset = [trade for trade in closed if trade.setup == label]
@@ -732,11 +1046,18 @@ def run_backtest(
     }
 
 
-def run_comparison(symbol_frames: Dict[str, pd.DataFrame], config: Optional[BacktestConfig] = None) -> dict:
+def run_comparison(
+    symbol_frames: Dict[str, pd.DataFrame],
+    config: Optional[BacktestConfig] = None,
+) -> dict:
     config = config or BacktestConfig()
     return {
-        "close_at_session_end": run_backtest(symbol_frames, config, "close"),
-        "hold_overnight_until_target_or_stop": run_backtest(symbol_frames, config, "hold"),
+        "close_at_session_end": run_backtest(
+            symbol_frames, config, "close",
+        ),
+        "hold_overnight_until_target_or_stop": run_backtest(
+            symbol_frames, config, "hold",
+        ),
     }
 
 
@@ -746,11 +1067,17 @@ def save_results(results: dict, config: BacktestConfig) -> Tuple[Path, Path]:
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     json_path = output / f"intraday_backtest_{stamp}.json"
     trades_path = output / f"intraday_backtest_trades_{stamp}.csv"
-    json_path.write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
+
+    json_path.write_text(
+        json.dumps(results, indent=2, default=str),
+        encoding="utf-8",
+    )
+
     rows = []
     for policy_key, report in results.items():
         for trade in report.get("trades", []):
             rows.append({"scenario": policy_key, **trade})
+
     pd.DataFrame(rows).to_csv(trades_path, index=False)
     return json_path, trades_path
 
@@ -769,44 +1096,71 @@ def _print_report(results: dict) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Long-only Intraday Precision 6-month backtest (Alpaca IEX by default).")
-    parser.add_argument("--symbols", default=",".join(DEFAULT_SYMBOLS), help="Comma-separated US tickers")
+    parser = argparse.ArgumentParser(
+        description="Long-only Intraday Precision 6-month backtest (Alpaca IEX by default).",
+    )
+    parser.add_argument(
+        "--symbols",
+        default=",".join(DEFAULT_SYMBOLS),
+        help="Comma-separated US tickers",
+    )
     parser.add_argument("--months", type=int, default=6)
     parser.add_argument("--equity", type=float, default=100000.0)
     parser.add_argument("--feed", default=None, help="Optional Alpaca feed override, e.g. iex")
     parser.add_argument("--slippage-bps", type=float, default=5.0)
     parser.add_argument("--commission-per-share", type=float, default=0.0)
     args = parser.parse_args()
+
     global DATA_FEED
     if args.feed:
         DATA_FEED = args.feed.strip().lower()
+
     config = BacktestConfig(
-        months=max(1, int(args.months)), starting_equity=float(args.equity),
+        months=max(1, int(args.months)),
+        starting_equity=float(args.equity),
         slippage_bps=max(0.0, float(args.slippage_bps)),
         commission_per_share=max(0.0, float(args.commission_per_share)),
     )
+
     end = datetime.now(UTC)
     start = end - timedelta(days=round(30.4375 * config.months))
-    symbols = list(dict.fromkeys(_valid_symbol(item) for item in args.symbols.split(",") if item.strip()))
+    symbols = list(dict.fromkeys(
+        _valid_symbol(item)
+        for item in args.symbols.split(",")
+        if item.strip()
+    ))
+
     if not symbols:
         parser.error("At least one ticker is required")
+
     frames = {}
     for symbol in symbols:
         try:
-            frames[symbol] = load_symbol_data(symbol, start, end, config)
+            frames[symbol] = load_symbol_data(
+                symbol, start, end, config,
+            )
         except Exception as exc:
             LOG.exception("Failed to load %s: %s", symbol, exc)
+
     if not frames:
         raise RuntimeError("No symbol data could be loaded")
+
     results = run_comparison(frames, config)
     _print_report(results)
     json_path, trades_path = save_results(results, config)
+
     print(f"\nSaved report: {json_path}")
     print(f"Saved trades: {trades_path}")
-    print("NOTE: Alpaca IEX is a partial-market feed; results are not consolidated US-market volume/trade history.")
+    print(
+        "NOTE: Alpaca IEX is a partial-market feed; results are not "
+        "consolidated US-market volume/trade history."
+    )
     return 0
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
     raise SystemExit(main())
