@@ -1,16 +1,17 @@
 
 """
-INTRADAY CASH FLOWS V1.0
+INTRADAY CASH FLOWS V1.1
 
 Read-only Alpaca account activity reader.
 
 Features:
-- Reads non-trade account activities.
-- Uses the existing Alpaca API credentials.
-- Handles pagination and duplicate detection.
-- Verifies activity timestamps and amounts.
-- Recognizes documented external cash-flow types.
-- Blocks verification for ambiguous or unknown activities.
+- Reads all non-trade account activities.
+- Uses existing Alpaca API credentials.
+- Handles documented pagination.
+- Detects duplicate and malformed activities.
+- Classifies known external cash movements.
+- Blocks verification for ambiguous or unknown activity types.
+- Reports partial retrieval diagnostics without trusting partial totals.
 
 SECURITY:
 - GET requests only.
@@ -19,7 +20,6 @@ SECURITY:
 """
 
 import os
-import math
 import logging
 import requests
 
@@ -49,23 +49,27 @@ SESSION = requests.Session()
 # ==========================================================
 
 # External cash movements.
-# The signed net_amount is used as returned by Alpaca.
+# Signed net_amount is used exactly as returned by Alpaca.
 CASH_FLOW_TYPES = {
     "CSD",
     "CSW",
+    "CSR",
     "ACATC",
 }
 
 
-# Known activities that are not external deposits,
-# withdrawals, or cash transfers.
+# Known non-external-cash-flow activities.
 #
-# These are deliberately separate from CASH_FLOW_TYPES.
-# Any activity not listed in either set blocks verification.
+# Ambiguous cash journals, securities transfers and blockchain
+# transfers are deliberately NOT whitelisted.
+# They must block verification until their treatment is proven.
 KNOWN_NON_CASH_FLOW_TYPES = {
+    "ACATS",
+    "ALLOC",
     "CFEE",
     "CGD",
     "CIL",
+    "CORR",
     "DIV",
     "DIVCGL",
     "DIVCGS",
@@ -76,11 +80,21 @@ KNOWN_NON_CASH_FLOW_TYPES = {
     "DIVTW",
     "DIVTXEX",
     "DIVWH",
+    "DTCS",
+    "DVF",
+    "ECEXP",
+    "EXTRD",
     "FEE",
+    "FIMAT",
+    "FXCNV",
+    "FXTRD",
     "INT",
     "INTNRA",
     "INTTW",
+    "INVPNL",
+    "JNLS",
     "MA",
+    "MEM",
     "NC",
     "OPASN",
     "OPCA",
@@ -93,6 +107,7 @@ KNOWN_NON_CASH_FLOW_TYPES = {
     "REO",
     "REORG",
     "SC",
+    "SEG",
     "SPIN",
     "SPLIT",
     "SSO",
@@ -100,11 +115,12 @@ KNOWN_NON_CASH_FLOW_TYPES = {
     "SUB",
     "VOF",
     "WH",
-    "FIMAT",
-    "FXCNV",
-    "FXTRD",
-    "INVPNL",
 }
+
+
+# These are intentionally unclassified:
+# JNL, JNLC, ECJL, OCT, FOPT and any future/unknown code.
+# The function fails closed when they are encountered.
 
 
 # ==========================================================
@@ -198,11 +214,7 @@ def _get_page(params, get_fn=None):
 # ACTIVITY PROCESSING
 # ==========================================================
 
-def _process_activity(
-    activity,
-    baseline_at,
-    as_of,
-):
+def _process_activity(activity, baseline_at, as_of):
     if not isinstance(activity, dict):
         raise ValueError("Invalid activity record")
 
@@ -220,17 +232,19 @@ def _process_activity(
         not isinstance(activity_type, str)
         or not activity_type.strip()
     ):
-        raise ValueError("Activity type is missing")
+        raise ValueError(
+            f"Activity type is missing: {activity_id}"
+        )
 
     activity_type = activity_type.strip().upper()
 
-    # created_at is required because the API's after/until
-    # filters operate on activity creation timestamps.
+    # Alpaca's creation timestamp is used for filtering.
+    # Settlement date is not a substitute.
     created_at_value = activity.get("created_at")
 
     if not isinstance(created_at_value, str):
         raise ValueError(
-            f"Missing created_at for activity {activity_id}"
+            f"Missing created_at: {activity_id}"
         )
 
     try:
@@ -239,32 +253,33 @@ def _process_activity(
         )
     except ValueError:
         raise ValueError(
-            f"Invalid created_at for activity {activity_id}"
+            f"Invalid created_at: {activity_id}"
         )
 
     if created_at.tzinfo is None:
         raise ValueError(
-            f"Naive created_at for activity {activity_id}"
+            f"Naive created_at: {activity_id}"
         )
 
     created_at = created_at.astimezone(timezone.utc)
 
     if not (baseline_at < created_at <= as_of):
         raise ValueError(
-            f"Activity timestamp outside requested window: {activity_id}"
+            f"Activity outside requested window: {activity_id}"
         )
 
     if activity_type in CASH_FLOW_TYPES:
         currency = activity.get("currency")
 
-        if currency is not None:
-            if (
-                not isinstance(currency, str)
-                or currency.strip().upper() != "USD"
-            ):
-                raise ValueError(
-                    f"Unsupported cash-flow currency: {activity_id}"
-                )
+        # Missing currency is not accepted as USD.
+        if (
+            not isinstance(currency, str)
+            or currency.strip().upper() != "USD"
+        ):
+            raise ValueError(
+                f"Missing or unsupported cash-flow currency: "
+                f"{activity_id}"
+            )
 
         amount = _parse_amount(
             activity.get("net_amount")
@@ -302,17 +317,24 @@ def fetch_verified_cash_flows(
     get_fn=None,
 ):
     """
-    Retrieve and verify all non-trade activities
-    between the session baseline and the requested time.
+    Retrieve and classify all non-trade activities between
+    the session baseline and the requested timestamp.
 
-    Returns:
-        verified=True only when:
-        - Every page was retrieved.
-        - Every record has a unique ID.
-        - Every record has a valid timestamp.
-        - Every activity type is classified.
-        - All external cash-flow amounts are valid.
+    verified=True only when:
+    - Every requested page was retrieved.
+    - Pagination reached a short/empty final page.
+    - Every activity has a unique ID.
+    - Every activity has a valid creation timestamp.
+    - Every activity type is classified.
+    - All cash-flow amounts and currencies are valid.
+
+    Any uncertainty returns verified=False and no usable total.
     """
+
+    pages_read = 0
+    records_seen = 0
+    classified_count = 0
+    cash_flow_count = 0
 
     try:
         baseline_at = _parse_datetime(
@@ -334,12 +356,12 @@ def fetch_verified_cash_flows(
             )
 
         total_cash_flows = Decimal("0")
-        activities = []
+
         seen_ids = set()
         page_tokens = set()
 
         page_token = None
-        pages_read = 0
+        previous_created_at = None
 
         while True:
             if pages_read >= MAX_PAGES:
@@ -371,6 +393,8 @@ def fetch_verified_cash_flows(
                 )
 
             for raw_activity in page:
+                records_seen += 1
+
                 processed = _process_activity(
                     activity=raw_activity,
                     baseline_at=baseline_at,
@@ -386,14 +410,27 @@ def fetch_verified_cash_flows(
 
                 seen_ids.add(activity_id)
 
+                created_at = processed["created_at"]
+
+                if (
+                    previous_created_at is not None
+                    and created_at < previous_created_at
+                ):
+                    raise ValueError(
+                        "Activities are not in ascending timestamp order"
+                    )
+
+                previous_created_at = created_at
+                classified_count += 1
+
                 if processed["cash_flow"]:
                     total_cash_flows += (
                         processed["net_amount"]
                     )
+                    cash_flow_count += 1
 
-                activities.append(processed)
-
-            # A short or empty page confirms completion.
+            # A short or empty page ends the documented
+            # page-token pagination sequence.
             if len(page) < PAGE_SIZE:
                 break
 
@@ -415,21 +452,24 @@ def fetch_verified_cash_flows(
             page_tokens.add(last_id)
             page_token = last_id
 
+        if classified_count != records_seen:
+            raise ValueError(
+                "Not all retrieved activities were classified"
+            )
+
         return {
             "available": True,
             "verified": True,
             "net_cash_flows": float(total_cash_flows),
-            "activity_count": len(activities),
-            "cash_flow_count": sum(
-                1 for item in activities
-                if item["cash_flow"]
-            ),
+            "activity_count": records_seen,
+            "classified_count": classified_count,
+            "cash_flow_count": cash_flow_count,
             "pages_read": pages_read,
             "baseline_at": baseline_at.isoformat(),
             "as_of": as_of.isoformat(),
             "reason": (
-                "All non-trade activities retrieved "
-                "and classified successfully"
+                "All retrieved non-trade activities "
+                "were paginated and classified successfully"
             ),
         }
 
@@ -442,8 +482,9 @@ def fetch_verified_cash_flows(
             "available": False,
             "verified": False,
             "net_cash_flows": None,
-            "activity_count": 0,
-            "cash_flow_count": 0,
-            "pages_read": 0,
+            "activity_count": records_seen,
+            "classified_count": classified_count,
+            "cash_flow_count": cash_flow_count,
+            "pages_read": pages_read,
             "reason": str(exc),
         }
