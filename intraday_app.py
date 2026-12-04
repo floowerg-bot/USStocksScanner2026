@@ -432,9 +432,30 @@ def handle_telegram_message(message):
             },
         }
         try:
+            sample_recommendations = [
+                {
+                    "symbol": "AAPL", "signal": "STRONG BUY",
+                    "status": "TARGET_HIT", "entry_price": 250.00,
+                    "last_price": 255.80, "target_price": 255.00,
+                    "stop_loss": 247.50,
+                },
+                {
+                    "symbol": "NVDA", "signal": "STRONG BUY",
+                    "status": "ACTIVE", "entry_price": 180.00,
+                    "last_price": 181.20, "target_price": 185.00,
+                    "stop_loss": 177.00,
+                },
+                {
+                    "symbol": "MSFT", "signal": "BUY",
+                    "status": "STOP_HIT", "entry_price": 420.00,
+                    "last_price": 418.00, "target_price": 428.00,
+                    "stop_loss": 415.00,
+                },
+            ]
             photo = create_intraday_daily_report_image(
                 sample_summary,
                 finalized=True,
+                recommendations=sample_recommendations,
             )
             sent = send_telegram_photo(
                 photo,
@@ -1493,65 +1514,189 @@ def _daily_report_summary_text(summary):
     return "\n".join(lines)
 
 
-def create_intraday_daily_report_image(summary, finalized=True):
-    """Render the outcome report in the same dark card style as scan reports."""
-    width, margin, gap = 1200, 38, 20
-    background, panel = "#FFFFFF", "#F3F6FA"
-    white, muted, blue = "#17212F", "#667085", "#1677C8"
+def create_intraday_daily_report_image(
+    summary,
+    finalized=True,
+    recommendations=None,
+):
+    """Render a ranked end-of-session report without changing trading logic."""
+    width, margin, gap = 1200, 38, 18
+    background, panel, panel_alt = "#FFFFFF", "#F3F6FA", "#EAF0F7"
+    ink, muted, blue = "#17212F", "#667085", "#1677C8"
     green, red, yellow = "#168A50", "#D64545", "#B7791F"
 
     def font(size, bold=False):
-        candidates = (
-            ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
-            if bold else ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+        path = (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+            if bold else
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
         )
-        for path in candidates:
-            if os.path.exists(path):
-                try:
-                    return ImageFont.truetype(path, size)
-                except OSError:
-                    pass
-        return ImageFont.load_default()
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            return ImageFont.load_default()
 
-    title, section, label, body, value = (
-        font(42, True), font(29, True), font(23, True),
-        font(25), font(38, True)
+    title_font = font(38, True)
+    section_font = font(27, True)
+    label_font = font(21, True)
+    body_font = font(20)
+    small_font = font(17)
+    value_font = font(34, True)
+
+    if not isinstance(recommendations, list):
+        recommendations = []
+
+    def number(value):
+        try:
+            result = float(value)
+            return result if math.isfinite(result) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def price(value):
+        parsed = number(value)
+        return f"${parsed:,.2f}" if parsed is not None else "N/A"
+
+    def performance(row):
+        entry = number(row.get("entry_price"))
+        last = number(row.get("last_price"))
+        if entry is None or entry <= 0 or last is None:
+            return None
+        return ((last / entry) - 1.0) * 100.0
+
+    def status_label(status):
+        return {
+            "TARGET_HIT": "TARGET HIT",
+            "STOP_HIT": "STOP HIT",
+            "ACTIVE": "OPEN",
+            "EXPIRED": "EXPIRED",
+        }.get(str(status or "").upper(), str(status or "N/A").upper())
+
+    grouped = {"STRONG BUY": [], "BUY": []}
+    for row in recommendations:
+        if not isinstance(row, dict):
+            continue
+        signal = str(row.get("signal") or "").upper().replace("_", " ")
+        if signal in grouped:
+            grouped[signal].append(row)
+
+    # Rank each signal class independently by recorded price performance.
+    for signal in grouped:
+        grouped[signal].sort(
+            key=lambda row: (
+                performance(row) is not None,
+                performance(row) if performance(row) is not None else float("-inf"),
+            ),
+            reverse=True,
+        )
+
+    row_height = 104
+    section_header_height = 62
+    detail_height = sum(
+        section_header_height + max(1, len(grouped[signal])) * row_height + 16
+        for signal in ("STRONG BUY", "BUY")
     )
-    height = 820
+    height = (
+        margin + 128 + gap
+        + 190 + gap
+        + detail_height + gap
+        + 190 + gap
+        + 72 + margin
+    )
+
     image = Image.new("RGB", (width, height), background)
     draw = ImageDraw.Draw(image)
 
-    def card(y, h):
+    def card(y, h, fill=panel):
         draw.rounded_rectangle(
             (margin, y, width - margin, y + h),
-            radius=24,
-            fill=panel,
+            radius=22,
+            fill=fill,
         )
 
-    def txt(x, y, text, color=white, face=body):
-        draw.text((x, y), str(text), fill=color, font=face)
+    def txt(x, y, value, color=ink, face=body_font):
+        draw.text((x, y), str(value), fill=color, font=face)
 
     y = margin
-    card(y, 150)
-    report_title = "INTRADAY DAILY PERFORMANCE" if finalized else "INTRADAY PERFORMANCE SNAPSHOT"
-    txt(68, y + 25, report_title, blue, title)
-    txt(70, y + 91, f"SESSION: {summary.get('session_date', 'N/A')}  |  NEW YORK", muted, label)
-    y += 170
+    card(y, 128, "#EEF5FC")
+    title = (
+        "INTRADAY DAILY PERFORMANCE"
+        if finalized else "INTRADAY PERFORMANCE SNAPSHOT"
+    )
+    txt(66, y + 22, title, blue, title_font)
+    txt(
+        68, y + 82,
+        f"SESSION: {summary.get('session_date', 'N/A')}  |  NEW YORK",
+        muted, label_font,
+    )
+    y += 128 + gap
 
-    card(y, 245)
-    txt(68, y + 20, "SIGNAL CLASSIFICATION", blue, section)
+    card(y, 190)
+    txt(66, y + 18, "SIGNAL CLASSIFICATION", blue, section_font)
     for idx, signal in enumerate(("STRONG BUY", "BUY")):
         item = summary.get(signal, {})
         x = 70 + idx * 545
         color = green if signal == "STRONG BUY" else blue
-        txt(x, y + 78, signal, color, label)
-        txt(x, y + 116, f"Total: {item.get('total', 0)}", white, body)
-        txt(x, y + 157, f"Targets: {item.get('TARGET_HIT', 0)}", green, body)
-        txt(x, y + 195, f"Stops: {item.get('STOP_HIT', 0)}", red, body)
-    y += 265
+        txt(x, y + 65, signal, color, label_font)
+        txt(x, y + 101, f"Total: {item.get('total', 0)}", ink, body_font)
+        txt(x, y + 133, f"Targets: {item.get('TARGET_HIT', 0)}", green, body_font)
+        txt(x, y + 162, f"Stops: {item.get('STOP_HIT', 0)}", red, body_font)
+    y += 190 + gap
 
-    card(y, 220)
-    txt(68, y + 20, "OVERALL PERFORMANCE", blue, section)
+    for signal in ("STRONG BUY", "BUY"):
+        rows = grouped[signal]
+        section_color = green if signal == "STRONG BUY" else blue
+        section_height = section_header_height + max(1, len(rows)) * row_height + 16
+        card(y, section_height)
+        txt(66, y + 15, signal, section_color, section_font)
+        txt(720, y + 20, "RANKED BY PERFORMANCE ↓", muted, small_font)
+
+        if not rows:
+            txt(70, y + 82, "No recommendations recorded.", muted, body_font)
+        else:
+            for index, row in enumerate(rows):
+                row_y = y + section_header_height + index * row_height
+                if index:
+                    draw.line(
+                        (66, row_y - 7, width - 66, row_y - 7),
+                        fill="#D9E1EA",
+                        width=2,
+                    )
+
+                symbol = str(row.get("symbol") or "N/A").upper()[:12]
+                status = str(row.get("status") or "N/A").upper()
+                change = performance(row)
+                if change is None:
+                    change_text, change_color = "N/A", muted
+                else:
+                    change_text = f"{change:+.2f}%"
+                    change_color = green if change > 0 else red if change < 0 else muted
+
+                if status == "TARGET_HIT":
+                    status_color = green
+                elif status == "STOP_HIT":
+                    status_color = red
+                elif status == "ACTIVE":
+                    status_color = yellow
+                else:
+                    status_color = muted
+
+                txt(70, row_y + 2, f"{index + 1}. {symbol}", ink, label_font)
+                txt(330, row_y + 3, change_text, change_color, label_font)
+                txt(550, row_y + 5, status_label(status), status_color, small_font)
+
+                prices_line = (
+                    f"Entry {price(row.get('entry_price'))}   "
+                    f"Last {price(row.get('last_price'))}   "
+                    f"Target {price(row.get('target_price'))}   "
+                    f"Stop {price(row.get('stop_loss'))}"
+                )
+                txt(70, row_y + 43, prices_line, muted, small_font)
+
+        y += section_height + gap
+
+    card(y, 190)
+    txt(66, y + 17, "OVERALL PERFORMANCE", blue, section_font)
     total = sum(int(summary.get(s, {}).get("total", 0)) for s in ("BUY", "STRONG BUY"))
     targets = sum(int(summary.get(s, {}).get("TARGET_HIT", 0)) for s in ("BUY", "STRONG BUY"))
     stops = sum(int(summary.get(s, {}).get("STOP_HIT", 0)) for s in ("BUY", "STRONG BUY"))
@@ -1559,20 +1704,20 @@ def create_intraday_daily_report_image(summary, finalized=True):
     expired = sum(int(summary.get(s, {}).get("EXPIRED", 0)) for s in ("BUY", "STRONG BUY"))
     resolved = targets + stops
     rate = f"{targets / resolved * 100:.1f}%" if resolved else "N/A"
-    txt(70, y + 78, f"Recommendations: {total}", white, value)
-    txt(650, y + 78, f"Success rate: {rate}", green if resolved else yellow, value)
-    txt(70, y + 145, f"TARGET HIT: {targets}   |   STOP HIT: {stops}", white, body)
-    txt(70, y + 185, f"UNRESOLVED: {active}   |   EXPIRED: {expired}", muted, body)
-    y += 240
+    txt(70, y + 67, f"Recommendations: {total}", ink, value_font)
+    txt(650, y + 67, f"Success rate: {rate}", green if resolved else yellow, value_font)
+    txt(70, y + 126, f"TARGET HIT: {targets}   |   STOP HIT: {stops}", ink, body_font)
+    txt(70, y + 158, f"OPEN: {active}   |   EXPIRED: {expired}", muted, body_font)
+    y += 190 + gap
 
-    card(y, 95)
-    txt(68, y + 18, "Success = targets / (targets + stops). Unresolved and expired are excluded.", muted, label)
-    txt(68, y + 55, "READ_ONLY  |  ANALYTICAL TRACKING  |  NO ORDERS SUBMITTED", muted, font(18))
+    card(y, 72)
+    txt(66, y + 10, "Performance = last recorded price vs entry price.", muted, small_font)
+    txt(66, y + 39, "N/A = price unavailable  |  READ_ONLY  |  NO ORDERS SUBMITTED", muted, small_font)
+
     output = io.BytesIO()
     image.save(output, format="PNG", optimize=True)
     output.seek(0)
     return output
-
 
 def _send_intraday_report_text(message, max_chars=3800):
     """Send long reports as complete Telegram messages without truncating details."""
@@ -1667,7 +1812,20 @@ def send_intraday_daily_report():
 
     photo_sent = False
     try:
-        photo = create_intraday_daily_report_image(summary, finalized=finalized)
+        try:
+            image_recommendations = get_intraday_recommendations(
+                session_date=session_date,
+                limit=1000,
+            )
+        except Exception:
+            logger.exception("Could not load daily recommendations for image.")
+            image_recommendations = []
+
+        photo = create_intraday_daily_report_image(
+            summary,
+            finalized=finalized,
+            recommendations=image_recommendations,
+        )
         photo_sent = send_telegram_photo(
             photo,
             caption=f"INTRADAY DAILY PERFORMANCE | {session_date}",
