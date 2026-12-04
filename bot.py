@@ -2188,7 +2188,7 @@ def handle_recommendations(chat_id):
             f"النتيجة: {float(record.get('profit_loss_pct', 0)):+.2f}%\n"
             f"المدة: {int(record.get('trading_days_elapsed', 0))}/"
             f"{int(record.get('valid_trading_days', 6))} جلسات\n"
-            f"المتبقي: {days_remaining}\\n"
+            f"المتبقي: {days_remaining}\n"
         )
 
         if (
