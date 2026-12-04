@@ -48,16 +48,17 @@ class TestVerifiedNetCashFlows(unittest.TestCase):
         ]
 
         with patch.object(engine, "_get", return_value=payload):
-            result = engine.get_verified_net_cash_flows(
-                self.baseline,
-                now=self.now,
-            )
+            with self.assertRaises(engine.CashFlowVerificationError) as caught:
+                engine.get_verified_net_cash_flows(
+                    self.baseline,
+                    now=self.now,
+                )
 
-        self.assertFalse(result["verified"])
-        self.assertEqual(result["error_type"], "UnknownActivityType")
-        self.assertEqual(result["activity_count"], 2)
-        self.assertEqual(result["page_count"], 1)
-        self.assertEqual(result["activity_type_counts"]["NEW_TYPE"], 1)
+        error = caught.exception
+        self.assertEqual(error.error_type, "UnknownActivityType")
+        self.assertEqual(error.activity_count, 2)
+        self.assertEqual(error.page_count, 1)
+        self.assertEqual(error.activity_type_counts["NEW_TYPE"], 1)
 
     def test_unsupported_transfer_returns_partial_diagnostics(self):
         payload = [
@@ -66,16 +67,17 @@ class TestVerifiedNetCashFlows(unittest.TestCase):
         ]
 
         with patch.object(engine, "_get", return_value=payload):
-            result = engine.get_verified_net_cash_flows(
-                self.baseline,
-                now=self.now,
-            )
+            with self.assertRaises(engine.CashFlowVerificationError) as caught:
+                engine.get_verified_net_cash_flows(
+                    self.baseline,
+                    now=self.now,
+                )
 
-        self.assertFalse(result["verified"])
-        self.assertEqual(result["error_type"], "UnsupportedAssetTransfer")
-        self.assertEqual(result["activity_count"], 2)
-        self.assertEqual(result["page_count"], 1)
-        self.assertEqual(result["activity_type_counts"]["ACATS"], 1)
+        error = caught.exception
+        self.assertEqual(error.error_type, "UnsupportedAssetTransfer")
+        self.assertEqual(error.activity_count, 2)
+        self.assertEqual(error.page_count, 1)
+        self.assertEqual(error.activity_type_counts["ACATS"], 1)
 
     def test_http_failure_on_later_page_preserves_prior_page_counts(self):
         first_page = [
@@ -92,16 +94,17 @@ class TestVerifiedNetCashFlows(unittest.TestCase):
             "_get",
             side_effect=[first_page, requests.HTTPError("429 Too Many Requests")],
         ):
-            result = engine.get_verified_net_cash_flows(
-                self.baseline,
-                now=self.now,
-            )
+            with self.assertRaises(engine.CashFlowVerificationError) as caught:
+                engine.get_verified_net_cash_flows(
+                    self.baseline,
+                    now=self.now,
+                )
 
-        self.assertFalse(result["verified"])
-        self.assertEqual(result["error_type"], "HTTPError")
-        self.assertEqual(result["activity_count"], 100)
-        self.assertEqual(result["page_count"], 1)
-        self.assertEqual(result["activity_type_counts"], {"DIV": 100})
+        error = caught.exception
+        self.assertEqual(error.error_type, "HTTPError")
+        self.assertEqual(error.activity_count, 100)
+        self.assertEqual(error.page_count, 1)
+        self.assertEqual(error.activity_type_counts, {"DIV": 100})
 
 
 if __name__ == "__main__":
