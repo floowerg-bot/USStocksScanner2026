@@ -1078,6 +1078,56 @@ def persist_intraday_recommendations(scan_result):
         }
 
 
+def format_intraday_recommendation_alerts(result):
+    """Format text-only alerts for BUY and STRONG BUY recommendations."""
+    if not isinstance(result, dict):
+        return ""
+
+    results = result.get("results", [])
+    if not isinstance(results, list):
+        return ""
+
+    opportunities = [
+        item for item in results
+        if isinstance(item, dict)
+        and str(item.get("signal", "")).upper().strip()
+        in ("BUY", "STRONG BUY", "STRONG_BUY")
+    ]
+
+    def sort_key(item):
+        signal = str(item.get("signal", "")).upper().strip()
+        try:
+            score = float(item.get("score") or 0)
+        except (TypeError, ValueError, OverflowError):
+            score = 0.0
+        return (
+            0 if signal in ("STRONG BUY", "STRONG_BUY") else 1,
+            -score,
+        )
+
+    opportunities.sort(key=sort_key)
+    if not opportunities:
+        return ""
+
+    lines = [
+        "🟢 INTRADAY BUY ALERTS",
+        "━━━━━━━━━━━━━━━━",
+        f"🕒 Time: {result.get('timestamp', 'N/A')}",
+        f"📌 Qualified recommendations: {len(opportunities)}",
+        "",
+    ]
+
+    for item in opportunities:
+        lines.append(format_stock_card(item))
+        lines.append("")
+
+    lines.extend([
+        "🔒 Analytical signals only | READ_ONLY",
+        "🚫 No trading orders are submitted.",
+    ])
+    return "\n".join(lines)
+
+
 # ==========================================================
 # SCAN
 # ==========================================================
@@ -1114,32 +1164,19 @@ def run_intraday_scan(source="automatic"):
                 "Intraday outcome monitoring failed; scan delivery will continue."
             )
 
-        message = format_intraday_report(
-            result,
-            source=source,
-        )
-
+        message = format_intraday_recommendation_alerts(result)
         telegram_sent = False
 
-        try:
-            report_image = create_intraday_report_image(
-                result,
-                source=source,
+        if message:
+            telegram_sent = _send_intraday_report_text(message)
+            logger.info(
+                "Intraday BUY alert delivery: %s",
+                {"sent": telegram_sent, "qualified_alerts": True},
             )
-
-            telegram_sent = send_telegram_photo(
-                report_image,
-                caption=(
-                    "INTRADAY INTELLIGENCE | "
-                    f"{result.get('timestamp', 'N/A')}"
-                ),
+        else:
+            logger.info(
+                "No BUY or STRONG BUY recommendations; no Telegram alert sent."
             )
-
-        except Exception:
-            logger.exception("Image report generation failed.")
-
-        if not telegram_sent:
-            telegram_sent = send_telegram_message(message)
 
         return {
             "success": True,
