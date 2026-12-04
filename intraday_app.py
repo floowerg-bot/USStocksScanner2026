@@ -30,6 +30,7 @@ SCHEDULER:
 import os
 import json
 import logging
+import math
 import threading
 import hmac
 import io
@@ -1295,12 +1296,7 @@ def _recommendation_details_text(session_date, report_time=None):
     }
     report_time = report_time or datetime.now(NEW_YORK)
 
-    for row in sorted(
-        rows,
-        key=lambda item: (
-            item.get("signal_at") or datetime.min.replace(tzinfo=NEW_YORK)
-        ),
-    ):
+    for row in rows:
         symbol = str(row.get("symbol") or "N/A").upper()
         signal = str(row.get("signal") or "N/A").upper()
         status = str(row.get("status") or "N/A").upper()
