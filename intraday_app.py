@@ -243,18 +243,18 @@ def format_intraday_recommendation_history(limit=12):
             "Unable to read Intraday recommendation history from Neon."
         )
         return (
-            "📚 سجل التوصيات | Recommendation History\n\n"
-            "تعذر قراءة السجل من قاعدة بيانات Intraday حالياً.\n"
+            "📚 سجل التوصيات | Recommendation History\\n\\n"
+            "تعذر قراءة السجل من قاعدة بيانات Intraday حالياً.\\n"
             "Could not read Intraday history from Neon. "
             "Please check the service logs."
         )
 
     if not rows:
         return (
-            "📚 سجل التوصيات | Recommendation History\n"
-            "━━━━━━━━━━━━━━━━\n"
-            "لا توجد توصيات BUY محفوظة حتى الآن.\n"
-            "No BUY or STRONG BUY recommendations have been stored yet.\n\n"
+            "📚 سجل التوصيات | Recommendation History\\n"
+            "━━━━━━━━━━━━━━━━\\n"
+            "لا توجد توصيات BUY محفوظة حتى الآن.\\n"
+            "No BUY or STRONG BUY recommendations have been stored yet.\\n\\n"
             "يتم حفظ التوصيات المؤهلة فقط بعد الفحص المجدول أو اليدوي."
         )
 
@@ -276,6 +276,32 @@ def format_intraday_recommendation_history(limit=12):
         except (TypeError, ValueError):
             return "N/A"
 
+    def risk_reasons_text(value):
+        """Format the rejection reasons stored with the recommendation."""
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (TypeError, ValueError):
+                value = [value] if value.strip() else []
+
+        if isinstance(value, dict):
+            value = value.get("reasons", [])
+
+        if not isinstance(value, list):
+            value = []
+
+        cleaned = [
+            str(reason).strip()
+            for reason in value
+            if reason is not None and str(reason).strip()
+        ]
+
+        if not cleaned:
+            return "No rejection reason stored."
+
+        # Keep Telegram history readable while retaining actual saved reasons.
+        return " | ".join(cleaned[:2])[:220]
+
     lines = [
         "📚 سجل التوصيات | Recommendation History",
         "━━━━━━━━━━━━━━━━",
@@ -296,6 +322,7 @@ def format_intraday_recommendation_history(limit=12):
         symbol = str(row.get("symbol") or "N/A").upper()
         status = str(row.get("status") or "N/A").upper()
         status_label = status_labels.get(status, status)
+        risk_approved = row.get("risk_approved") is True
 
         lines.extend([
             f"{index}. {symbol} — {signal}",
@@ -305,18 +332,25 @@ def format_intraday_recommendation_history(limit=12):
             f"Target: {price_text(row.get('target_price'))}",
             f"Stop: {price_text(row.get('stop_loss'))} | "
             f"Last: {price_text(row.get('last_price'))}",
-            f"Risk Approved: "
-            f"{'YES' if row.get('risk_approved') is True else 'NO'}",
-            "━━━━━━━━━━━━━━━━",
+            f"Risk Approved: {'YES' if risk_approved else 'NO'}",
         ])
+
+        if not risk_approved:
+            lines.append(
+                "Risk reason: "
+                + risk_reasons_text(row.get("risk_reasons"))
+            )
+
+        lines.append("━━━━━━━━━━━━━━━━")
 
     lines.extend([
         "🔒 Intraday records only.",
         "BUY and STRONG BUY are listed separately.",
+        "Risk approval is displayed as stored; no risk rules are changed.",
         "No trading orders are submitted.",
     ])
 
-    return "\n".join(lines)
+    return "\\n".join(lines)
 
 
 def handle_telegram_message(message):
