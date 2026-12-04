@@ -428,15 +428,26 @@ LANGUAGE_FILE = "user_languages.json"
 PENDING_ANALYSIS_FILE = "pending_analysis.json"
 
 
+STATE_CACHE = None
+
+
 def load_json(filename, default):
+    """Load state from Neon once per process; migrate legacy JSON files lazily."""
+    global STATE_CACHE
     try:
-        with database_lock, db_connect() as conn, conn.cursor() as cur:
-            cur.execute("CREATE TABLE IF NOT EXISTS bot_state (state_key TEXT PRIMARY KEY, state_data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
-            cur.execute("SELECT state_data FROM bot_state WHERE state_key = %s", (filename,))
-            row = cur.fetchone()
-            if row:
-                value = row[0]
-                return json.loads(value) if isinstance(value, str) else value
+        with database_lock:
+            if STATE_CACHE is None:
+                with db_connect() as conn, conn.cursor() as cur:
+                    cur.execute("CREATE TABLE IF NOT EXISTS bot_state (state_key TEXT PRIMARY KEY, state_data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
+                    cur.execute("SELECT state_key, state_data FROM bot_state")
+                    rows = cur.fetchall()
+                STATE_CACHE = {}
+                for key, value in rows:
+                    STATE_CACHE[str(key)] = json.loads(value) if isinstance(value, str) else value
+
+            if filename in STATE_CACHE:
+                return STATE_CACHE[filename]
+
             legacy = default
             if os.path.exists(filename):
                 try:
@@ -444,8 +455,11 @@ def load_json(filename, default):
                         legacy = json.load(file)
                 except (OSError, json.JSONDecodeError):
                     logger.exception("Legacy state file could not be read: %s", filename)
-            cur.execute("INSERT INTO bot_state (state_key, state_data) VALUES (%s, %s) ON CONFLICT (state_key) DO NOTHING", (filename, Jsonb(legacy)))
-            logger.info("Bot state migrated to Neon: %s", filename)
+
+            with db_connect() as conn, conn.cursor() as cur:
+                cur.execute("INSERT INTO bot_state (state_key, state_data) VALUES (%s, %s) ON CONFLICT (state_key) DO NOTHING", (filename, Jsonb(legacy)))
+            STATE_CACHE[filename] = legacy
+            logger.info("Bot state loaded/migrated to Neon: %s", filename)
             return legacy
     except Exception:
         logger.exception("Neon state load failed for %s", filename)
@@ -457,10 +471,14 @@ def load_json(filename, default):
 
 
 def save_json(filename, data):
+    global STATE_CACHE
     try:
         with database_lock, db_connect() as conn, conn.cursor() as cur:
             cur.execute("CREATE TABLE IF NOT EXISTS bot_state (state_key TEXT PRIMARY KEY, state_data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
             cur.execute("INSERT INTO bot_state (state_key, state_data, updated_at) VALUES (%s, %s, NOW()) ON CONFLICT (state_key) DO UPDATE SET state_data = EXCLUDED.state_data, updated_at = NOW()", (filename, Jsonb(data)))
+            if STATE_CACHE is None:
+                STATE_CACHE = {}
+            STATE_CACHE[filename] = data
     except Exception:
         logger.exception("Neon state save failed for %s", filename)
 
