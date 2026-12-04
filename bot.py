@@ -881,13 +881,8 @@ def classify_rsi(value):
 
 def analyze_stock(symbol):
     try:
-        df = yf.download(
-            symbol,
-            period="6mo",
-            interval="1d",
-            auto_adjust=True,
-            progress=False,
-            threads=False
+        df = download_history(
+            symbol, period="6mo", interval="1d", auto_adjust=True
         )
 
         df = normalize_data(df)
