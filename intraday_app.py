@@ -758,7 +758,7 @@ def format_intraday_report(result, source="automatic"):
         f"Risk Inputs Available: {display_value(result.get('risk_inputs_available'))}",
         (
             "Cash-Flow Verification: VERIFIED"
-            if result.get("daily_pnl_verified") is True
+            if result.get("cash_flows_verified") is True
             else "Cash-Flow Verification: NOT VERIFIED"
         ),
         f"Verification Audit Saved: {display_value(result.get('cash_flow_verification_saved'))}",
