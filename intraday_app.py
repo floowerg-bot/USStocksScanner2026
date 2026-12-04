@@ -70,6 +70,8 @@ NEW_YORK = ZoneInfo("America/New_York")
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+# The configured Telegram chat is the owner by default; this can be overridden.
+TELEGRAM_OWNER_ID = os.getenv("TELEGRAM_OWNER_ID", TELEGRAM_CHAT_ID).strip()
 TELEGRAM_WEBHOOK_SECRET = os.getenv(
     "TELEGRAM_WEBHOOK_SECRET", ""
 )
@@ -394,6 +396,17 @@ def handle_telegram_message(message):
     if not text:
         return
 
+    command = text.split(maxsplit=1)[0].split("@", 1)[0].lower()
+
+    if command == "/role":
+        role = "OWNER" if str(chat_id) == TELEGRAM_OWNER_ID else "USER"
+        send_telegram_message(
+            f"صلاحيتك الحالية: {role}",
+            chat_id=chat_id,
+            reply_markup=telegram_main_keyboard(),
+        )
+        return
+
     if text in ("/start", "/menu", "القائمة", "Menu"):
         send_telegram_message(
             main_menu_message(),
@@ -408,11 +421,13 @@ def handle_telegram_message(message):
             "/start - فتح القائمة\n"
             "/menu - عرض القائمة\n"
             "/health - حالة الخدمة\n"
+            "/role - عرض صلاحيتك\n"
             "/testphoto - إرسال صورة تجريبية للتقرير اليومي\n\n"
             "Available commands:\n"
             "/start - Open menu\n"
             "/menu - Show menu\n"
             "/health - Service status\n"
+            "/role - Show your role\n"
             "/testphoto - Send a sample daily report image",
             chat_id=chat_id,
             reply_markup=telegram_main_keyboard(),
