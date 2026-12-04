@@ -17,6 +17,7 @@ Adds:
 - Independent Intraday recommendation persistence
 - BUY and STRONG BUY only
 - Recommendation storage failures do not block Telegram reports
+- Protected Telegram connection test endpoint
 
 SCHEDULER:
 - Session baseline: 09:25 New York time
@@ -512,6 +513,51 @@ def manual_scan():
     status_code = 200 if result.get("success") else 409
 
     return jsonify(result), status_code
+
+
+# ==========================================================
+# TELEGRAM CONNECTION TEST
+# ==========================================================
+
+@app.route("/telegram/test", methods=["POST"])
+def telegram_test():
+
+    if not TELEGRAM_BOT_TOKEN:
+        return jsonify({
+            "success": False,
+            "error": "Telegram bot token is not configured.",
+        }), 503
+
+    supplied_token = request.headers.get(
+        "X-Telegram-Test-Token", ""
+    )
+
+    if not hmac.compare_digest(
+        supplied_token,
+        TELEGRAM_BOT_TOKEN,
+    ):
+        return jsonify({
+            "success": False,
+            "error": "Unauthorized.",
+        }), 401
+
+    sent = send_telegram_message(
+        "✅ Intraday Intelligence Telegram connection test\n"
+        "Render can send messages to this Telegram chat."
+    )
+
+    if not sent:
+        return jsonify({
+            "success": False,
+            "error": "Telegram message could not be sent. Check Render logs.",
+        }), 502
+
+    logger.info("Telegram connection test sent successfully.")
+
+    return jsonify({
+        "success": True,
+        "message": "Telegram test message sent.",
+    }), 200
 
 
 # ==========================================================
