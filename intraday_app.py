@@ -47,6 +47,7 @@ from intraday_state import initialize_intraday_state
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
+    get_intraday_recommendations,
 )
 
 
@@ -232,6 +233,92 @@ def menu_placeholder(action):
     )
 
 
+def format_intraday_recommendation_history(limit=12):
+    """Read and format the latest persisted Intraday BUY recommendations."""
+
+    try:
+        rows = get_intraday_recommendations(limit=limit)
+    except Exception:
+        logger.exception(
+            "Unable to read Intraday recommendation history from Neon."
+        )
+        return (
+            "📚 سجل التوصيات | Recommendation History\n\n"
+            "تعذر قراءة السجل من قاعدة بيانات Intraday حالياً.\n"
+            "Could not read Intraday history from Neon. "
+            "Please check the service logs."
+        )
+
+    if not rows:
+        return (
+            "📚 سجل التوصيات | Recommendation History\n"
+            "━━━━━━━━━━━━━━━━\n"
+            "لا توجد توصيات BUY محفوظة حتى الآن.\n"
+            "No BUY or STRONG BUY recommendations have been stored yet.\n\n"
+            "يتم حفظ التوصيات المؤهلة فقط بعد الفحص المجدول أو اليدوي."
+        )
+
+    def value_text(value):
+        if value is None:
+            return "N/A"
+        if hasattr(value, "isoformat"):
+            try:
+                return value.isoformat()
+            except Exception:
+                pass
+        return str(value)
+
+    def price_text(value):
+        if value is None:
+            return "N/A"
+        try:
+            return f"${float(value):,.2f}"
+        except (TypeError, ValueError):
+            return "N/A"
+
+    lines = [
+        "📚 سجل التوصيات | Recommendation History",
+        "━━━━━━━━━━━━━━━━",
+        f"يعرض أحدث {len(rows)} توصية محفوظة.",
+        f"Showing the latest {len(rows)} stored recommendations.",
+        "",
+    ]
+
+    status_labels = {
+        "ACTIVE": "🟢 ACTIVE",
+        "TARGET_HIT": "🎯 TARGET HIT",
+        "STOP_HIT": "🛑 STOP HIT",
+        "EXPIRED": "⌛ EXPIRED",
+    }
+
+    for index, row in enumerate(rows, start=1):
+        signal = str(row.get("signal") or "N/A").upper()
+        symbol = str(row.get("symbol") or "N/A").upper()
+        status = str(row.get("status") or "N/A").upper()
+        status_label = status_labels.get(status, status)
+
+        lines.extend([
+            f"{index}. {symbol} — {signal}",
+            f"Status: {status_label}",
+            f"Date: {value_text(row.get('session_date'))}",
+            f"Entry: {price_text(row.get('entry_price'))} | "
+            f"Target: {price_text(row.get('target_price'))}",
+            f"Stop: {price_text(row.get('stop_loss'))} | "
+            f"Last: {price_text(row.get('last_price'))}",
+            f"Risk Approved: "
+            f"{'YES' if row.get('risk_approved') is True else 'NO'}",
+            "━━━━━━━━━━━━━━━━",
+        ])
+
+    lines.extend([
+        "🔒 Intraday records only.",
+        "BUY and STRONG BUY are listed separately.",
+        "No trading orders are submitted.",
+    ])
+
+    return "\n".join(lines)
+
+
 def handle_telegram_message(message):
     """Handle an incoming Telegram message safely."""
 
@@ -290,8 +377,13 @@ def handle_telegram_message(message):
     action = MENU_ITEMS.get(text)
 
     if action:
+        if action == "history":
+            response_text = format_intraday_recommendation_history()
+        else:
+            response_text = menu_placeholder(action)
+
         send_telegram_message(
-            menu_placeholder(action),
+            response_text,
             chat_id=chat_id,
             reply_markup=telegram_main_keyboard(),
         )
