@@ -31,7 +31,8 @@ import os
 import logging
 import threading
 import hmac
-
+import io
+from PIL import Image, ImageDraw, ImageFont
 import requests
 from flask import Flask, jsonify, request
 from apscheduler.schedulers.background import BackgroundScheduler
