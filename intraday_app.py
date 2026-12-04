@@ -436,14 +436,14 @@ def handle_telegram_message(message):
                 {
                     "symbol": "AAPL", "signal": "STRONG BUY",
                     "status": "TARGET_HIT", "entry_price": 250.00,
-                    "last_price": 255.80, "target_price": 255.00,
-                    "stop_loss": 247.50,
+                    "last_price": 255.80, "highest_price": 257.10,
+                    "target_price": 255.00, "stop_loss": 247.50,
                 },
                 {
                     "symbol": "NVDA", "signal": "STRONG BUY",
                     "status": "ACTIVE", "entry_price": 180.00,
-                    "last_price": 181.20, "target_price": 185.00,
-                    "stop_loss": 177.00,
+                    "last_price": 181.20, "highest_price": 183.40,
+                    "target_price": 185.00, "stop_loss": 177.00,
                 },
                 {
                     "symbol": "MSFT", "signal": "BUY",
@@ -1590,7 +1590,7 @@ def create_intraday_daily_report_image(
             reverse=True,
         )
 
-    row_height = 104
+    row_height = 120
     section_header_height = 62
     detail_height = sum(
         section_header_height + max(1, len(grouped[signal])) * row_height + 16
@@ -1685,13 +1685,17 @@ def create_intraday_daily_report_image(
                 txt(330, row_y + 3, change_text, change_color, label_font)
                 txt(550, row_y + 5, status_label(status), status_color, small_font)
 
-                prices_line = (
+                prices_line_1 = (
                     f"Entry {price(row.get('entry_price'))}   "
                     f"Last {price(row.get('last_price'))}   "
+                    f"High {price(row.get('highest_price'))}"
+                )
+                prices_line_2 = (
                     f"Target {price(row.get('target_price'))}   "
                     f"Stop {price(row.get('stop_loss'))}"
                 )
-                txt(70, row_y + 43, prices_line, muted, small_font)
+                txt(70, row_y + 43, prices_line_1, muted, small_font)
+                txt(70, row_y + 70, prices_line_2, muted, small_font)
 
         y += section_height + gap
 
