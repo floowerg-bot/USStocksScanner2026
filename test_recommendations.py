@@ -137,6 +137,13 @@ class RecommendationTests(unittest.TestCase):
         )
         self.now_patch.start()
 
+        self.now_ny_patch = patch.object(
+            rec,
+            "_now_ny",
+            return_value=self.created_now.astimezone(rec.NY),
+        )
+        self.now_ny_patch.start()
+
         self.item = {
             "symbol": "TEST",
             "price": 100,
@@ -147,6 +154,7 @@ class RecommendationTests(unittest.TestCase):
         }
 
     def tearDown(self):
+        self.now_ny_patch.stop()
         self.now_patch.stop()
         self.init_patch.stop()
         self.db_patch.stop()
