@@ -14,6 +14,8 @@ No orders submitted.
 
 import inspect
 import unittest
+from datetime import datetime, timezone
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -1110,6 +1112,110 @@ class TestModuleCompatibility(unittest.TestCase):
                 )
             )
         )
+
+
+# ==========================================================
+# ALPACA CASH-FLOW RECONCILIATION
+# ==========================================================
+
+class TestVerifiedCashFlows(unittest.TestCase):
+
+    BASELINE = "2026-12-04T14:25:00+00:00"
+    NOW = datetime(2026, 12, 4, 15, 0, tzinfo=timezone.utc)
+
+    @patch("intraday_engine._get")
+    def test_complete_empty_activity_window_verifies_zero(self, mock_get):
+        mock_get.return_value = []
+
+        result = intraday_engine.get_verified_net_cash_flows(
+            self.BASELINE,
+            now=self.NOW,
+        )
+
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["net_cash_flows"], 0.0)
+        self.assertEqual(result["activity_count"], 0)
+        self.assertEqual(
+            mock_get.call_args.kwargs["params"]["category"],
+            "non_trade_activity",
+        )
+
+    @patch("intraday_engine._get")
+    def test_cash_deposits_and_withdrawals_are_net_cash_flows(self, mock_get):
+        mock_get.return_value = [
+            {"id": "1", "activity_type": "CSD", "net_amount": "1000.00"},
+            {"id": "2", "activity_type": "CSW", "net_amount": "-250.00"},
+            {"id": "3", "activity_type": "DIV", "net_amount": "4.00"},
+        ]
+
+        result = intraday_engine.get_verified_net_cash_flows(
+            self.BASELINE,
+            now=self.NOW,
+        )
+
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["net_cash_flows"], 750.0)
+        self.assertEqual(result["activity_count"], 3)
+
+    @patch("intraday_engine._get")
+    def test_unknown_activity_type_fails_closed(self, mock_get):
+        mock_get.return_value = [
+            {"id": "1", "activity_type": "NEW_UNKNOWN_CODE", "net_amount": "10"},
+        ]
+
+        with self.assertRaisesRegex(ValueError, "Unrecognized account activity"):
+            intraday_engine.get_verified_net_cash_flows(
+                self.BASELINE,
+                now=self.NOW,
+            )
+
+    @patch("intraday_engine._get")
+    def test_securities_transfer_fails_closed(self, mock_get):
+        mock_get.return_value = [
+            {"id": "1", "activity_type": "ACATS", "net_amount": "100"},
+        ]
+
+        with self.assertRaisesRegex(ValueError, "requires manual reconciliation"):
+            intraday_engine.get_verified_net_cash_flows(
+                self.BASELINE,
+                now=self.NOW,
+            )
+
+    @patch("intraday_engine._get")
+    def test_activity_pagination_uses_last_activity_id(self, mock_get):
+        first_page = [
+            {"id": f"activity-{i}", "activity_type": "DIV", "net_amount": "1"}
+            for i in range(100)
+        ]
+        second_page = [
+            {"id": "activity-100", "activity_type": "CSD", "net_amount": "25"}
+        ]
+        mock_get.side_effect = [first_page, second_page]
+
+        result = intraday_engine.get_verified_net_cash_flows(
+            self.BASELINE,
+            now=self.NOW,
+        )
+
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["net_cash_flows"], 25.0)
+        self.assertEqual(result["activity_count"], 101)
+        self.assertEqual(
+            mock_get.call_args_list[1].kwargs["params"]["page_token"],
+            "activity-99",
+        )
+
+    @patch("intraday_engine._get")
+    def test_invalid_cash_activity_amount_fails_closed(self, mock_get):
+        mock_get.return_value = [
+            {"id": "1", "activity_type": "CSD", "net_amount": None},
+        ]
+
+        with self.assertRaisesRegex(ValueError, "no valid net_amount"):
+            intraday_engine.get_verified_net_cash_flows(
+                self.BASELINE,
+                now=self.NOW,
+            )
 
 
 if __name__ == "__main__":
