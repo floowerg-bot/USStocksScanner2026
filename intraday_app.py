@@ -717,7 +717,10 @@ def create_intraday_report_image(result, source="automatic"):
         f"Daily P/L: {display_price(result.get('daily_pnl'))}"
     )
     txt(
-        60, 955,telegram_sent = send_telegram_message(message)
+        60, 955,    txt(
+        60, 955,
+        f"Neon: {'AVAILABLE' if result.get('state_available') else 'UNAVAILABLE'}"
+    )
         f"Neon: {'AVAILABLE' if result.get('state_available') else 'UNAVAILABLE'}"
     )
     txt(
