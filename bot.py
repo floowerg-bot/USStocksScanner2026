@@ -2553,6 +2553,10 @@ def handle_update(update):
 
         command = text.split()[0].split("@")[0].lower()
 
+        if command == "/myid":
+            send_message(chat, f"Telegram Chat ID: {chat}")
+            return
+
         if command == "/start":
             handle_start(chat)
             return
