@@ -442,7 +442,8 @@ def get_intraday_session_state(
     except Exception as exc:
         logger.exception("Alpaca cash-flow verification failed")
         failure_reason = (
-            f"{type(exc).__name__}: {str(exc)[:700]}"
+            f"{getattr(exc, 'error_type', type(exc).__name__)}: "
+            f"{str(exc)[:700]}"
         )
         failure_details = {
             "activity_count": getattr(exc, "activity_count", 0),
