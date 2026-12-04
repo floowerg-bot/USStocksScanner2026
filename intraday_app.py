@@ -1100,6 +1100,17 @@ def run_intraday_scan(source="automatic"):
             persist_intraday_recommendations(result)
         )
 
+        try:
+            monitor_result = monitor_intraday_recommendation_outcomes()
+            logger.info(
+                "Intraday outcome monitor after scan: %s",
+                monitor_result,
+            )
+        except Exception:
+            logger.exception(
+                "Intraday outcome monitoring failed; scan delivery will continue."
+            )
+
         message = format_intraday_report(
             result,
             source=source,
