@@ -22,6 +22,8 @@ class FakeDatabase:
         self.rows = []
         self.current_row = None
         self.summary_rows = []
+        self.last_query = ""
+        self.last_params = ()
 
     def __enter__(self):
         return self
@@ -49,6 +51,8 @@ class FakeCursor:
     def execute(self, query, params=None):
         self.last_query = query
         self.last_params = params or ()
+        self.database.last_query = query
+        self.database.last_params = params or ()
 
         normalized = " ".join(query.split())
         self.rowcount = 0
@@ -98,6 +102,8 @@ class FakeCursor:
             )
         elif normalized.startswith("UPDATE intraday_recommendations"):
             self.rowcount = 1
+            if "exit_price = COALESCE" in normalized:
+                self.rowcount = 1
 
     def fetchone(self):
         return self.database.current_row
@@ -474,6 +480,26 @@ class TestIntradayRecommendations(unittest.TestCase):
                 [],
                 scan_timestamp=naive,
             )
+
+
+class TestOutcomeMetricBackfill(unittest.TestCase):
+
+    @patch.object(recommendations.state, "_account_scope", return_value="TEST_INTRADAY_ACCOUNT")
+    @patch.object(recommendations.state, "_connect")
+    def test_backfill_uses_exact_target_or_stop_trigger_levels(self, mock_connect, _scope):
+        database = FakeDatabase()
+        mock_connect.return_value = database
+        result = recommendations.backfill_missing_intraday_outcome_metrics()
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["backfilled"], 1)
+        sql = database.last_query
+        self.assertIn("exit_price = COALESCE", sql)
+        self.assertIn("realized_return_pct = COALESCE", sql)
+        self.assertIn("'TARGET_HIT'", sql)
+        self.assertIn("'STOP_HIT'", sql)
+        self.assertIn("status IN ('TARGET_HIT', 'STOP_HIT')", sql)
+        self.assertEqual(database.last_params, ("TEST_INTRADAY_ACCOUNT",))
 
 
 class TestIntradayRecommendationOutcomes(unittest.TestCase):
