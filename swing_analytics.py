@@ -15,12 +15,13 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, time as dt_time
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import yfinance as yf
 import psycopg
+import exchange_calendars as xcals
 
 NY = ZoneInfo("America/New_York")
 UTC = timezone.utc
@@ -129,6 +130,51 @@ def summarize_bars(
     }
 
 
+
+def calculate_validity(created_at, as_of=None):
+    """
+    Count XNYS trading sessions from the recommendation's first eligible
+    session. Base validity is 6 sessions; extension may be reviewed through
+    session 10 but is never applied automatically.
+    """
+    created_ny = parse_created_at(created_at)
+    first_session_date = created_ny.date()
+    if created_ny.time().replace(tzinfo=None) >= dt_time(16, 0):
+        first_session_date += timedelta(days=1)
+
+    if as_of is None:
+        as_of = datetime.now(NY).date()
+    as_of = pd.Timestamp(as_of).date()
+
+    if as_of < first_session_date:
+        elapsed = 0
+    else:
+        calendar = xcals.get_calendar("XNYS")
+        sessions = calendar.sessions_in_range(
+            pd.Timestamp(first_session_date),
+            pd.Timestamp(as_of),
+        )
+        elapsed = len(sessions)
+
+    base_remaining = max(6 - elapsed, 0)
+    extension_remaining = max(10 - max(elapsed, 6), 0)
+
+    if elapsed == 0:
+        state = "NOT_STARTED"
+    elif elapsed <= 6:
+        state = "VALID"
+    elif elapsed <= 10:
+        state = "EXTENSION_REVIEW_REQUIRED"
+    else:
+        state = "EXPIRED"
+
+    return {
+        "trading_sessions_elapsed": elapsed,
+        "trading_sessions_remaining": base_remaining,
+        "extension_sessions_available": extension_remaining,
+        "validity_state": state,
+    }
+
 def fetch_history(symbol, start_date, end_date):
     # Yahoo Finance 5-minute history is suitable for the recent signal window.
     frame = yf.download(
@@ -235,6 +281,7 @@ def run_report():
                 interval,
                 stop_price=record["stop"],
             )
+            result.update(calculate_validity(record["created_at"]))
             result["saved_current_price"] = record["saved_current_price"]
             output.append(result)
             LOG.info("SWING_ANALYTICS_ROW %s", json.dumps(result, ensure_ascii=False))
@@ -273,6 +320,8 @@ def run_report():
             "latest_bar_close", "latest_bar_time_ny", "latest_return_pct",
             "target_touched_by_high", "active_but_target_touched",
             "stop_touched_by_low", "active_but_stop_touched",
+            "trading_sessions_elapsed", "trading_sessions_remaining",
+            "extension_sessions_available", "validity_state",
             "saved_current_price",
         ]
         stream = io.StringIO()
