@@ -288,6 +288,10 @@ def get_intraday_session_state(
         "daily_pnl_risk_usable": False,
         "daily_pnl_message": "Daily P/L unavailable",
         "daily_pnl_source": "NEON",
+        "cash_flow_verification_saved": False,
+        "cash_flow_verification_checked_at": None,
+        "cash_flow_activity_count": 0,
+        "cash_flow_page_count": 0,
         "risk_inputs_available": False,
     }
 
@@ -720,6 +724,7 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
     net_cash_flows = 0.0
     activity_count = 0
     page_count = 0
+    activity_type_counts = {}
     previous_page_token = None
 
     while True:
@@ -743,6 +748,10 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
             activity_type = str(
                 activity.get("activity_type", "")
             ).strip().upper()
+
+            activity_type_counts[activity_type or "UNKNOWN"] = (
+                activity_type_counts.get(activity_type or "UNKNOWN", 0) + 1
+            )
 
             if activity_type in CASH_FLOW_ACTIVITY_TYPES:
                 raw_amount = activity.get("net_amount")
@@ -795,6 +804,8 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
         "verified": True,
         "net_cash_flows": round(net_cash_flows, 6),
         "activity_count": activity_count,
+        "page_count": page_count,
+        "activity_type_counts": activity_type_counts,
         "reason": (
             "Cash flows reconciled from Alpaca account activities"
             if activity_count
@@ -2329,6 +2340,18 @@ def scan_watchlist(
             session_state["daily_pnl_message"]
         ),
         "daily_pnl_source": "NEON",
+        "cash_flow_verification_saved": (
+            session_state["cash_flow_verification_saved"]
+        ),
+        "cash_flow_verification_checked_at": (
+            session_state["cash_flow_verification_checked_at"]
+        ),
+        "cash_flow_activity_count": (
+            session_state["cash_flow_activity_count"]
+        ),
+        "cash_flow_page_count": (
+            session_state["cash_flow_page_count"]
+        ),
 
         "risk_inputs_available": (
             session_state["risk_inputs_available"]
