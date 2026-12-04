@@ -33,7 +33,7 @@ import logging
 import threading
 import hmac
 import io
-from datetime import datetime
+from datetime import datetime, timedelta
 from PIL import Image, ImageDraw, ImageFont
 import requests
 from flask import Flask, jsonify, request
@@ -1184,10 +1184,16 @@ def monitor_intraday_recommendation_outcomes(expire_at_close=False):
 
     for symbol, rows in grouped.items():
         try:
-            earliest = min(row["signal_at"] for row in rows)
+            # updated_at is the last successful outcome check; keep a
+            # small overlap to avoid missing a just-closed 1-minute bar.
+            earliest = min(
+                row.get("updated_at") or row["signal_at"]
+                for row in rows
+            )
             if earliest.tzinfo is None:
                 raise ValueError("Recommendation timestamp is missing timezone")
-            start = earliest.astimezone(ZoneInfo("UTC")).isoformat().replace("+00:00", "Z")
+            start_time = earliest - timedelta(minutes=2)
+            start = start_time.astimezone(ZoneInfo("UTC")).isoformat().replace("+00:00", "Z")
             end = now.astimezone(ZoneInfo("UTC")).isoformat().replace("+00:00", "Z")
 
             frame = get_stock_bars(
