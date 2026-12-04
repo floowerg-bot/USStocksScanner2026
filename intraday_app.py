@@ -33,6 +33,7 @@ import logging
 import threading
 import hmac
 import io
+from datetime import datetime
 from PIL import Image, ImageDraw, ImageFont
 import requests
 from flask import Flask, jsonify, request
@@ -43,12 +44,16 @@ from zoneinfo import ZoneInfo
 from intraday_engine import (
     scan_watchlist,
     capture_intraday_session_start,
+    get_stock_bars,
+    remove_unclosed_candle,
 )
 from intraday_state import initialize_intraday_state
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
     get_intraday_recommendations,
+    get_intraday_recommendation_summary,
+    update_intraday_recommendation_outcomes,
 )
 
 
@@ -414,6 +419,9 @@ def handle_telegram_message(message):
     if action:
         if action == "history":
             response_text = format_intraday_recommendation_history()
+        elif action == "daily_report":
+            send_intraday_daily_report()
+            return
         else:
             response_text = menu_placeholder(action)
 
@@ -1139,6 +1147,253 @@ def run_intraday_scan(source="automatic"):
 
 
 # ==========================================================
+# RECOMMENDATION OUTCOME MONITORING & DAILY REPORT
+# ==========================================================
+
+def monitor_intraday_recommendation_outcomes(expire_at_close=False):
+    """Check active recommendations against closed Alpaca IEX 1-minute bars."""
+    now = datetime.now(NEW_YORK)
+    active = get_intraday_recommendations(status="ACTIVE", limit=1000)
+    if not active:
+        return {"success": True, "checked_symbols": [], "outcomes": {}}
+
+    grouped = {}
+    for row in active:
+        symbol = str(row.get("symbol") or "").upper()
+        if symbol:
+            grouped.setdefault(symbol, []).append(row)
+
+    bars_by_symbol = {}
+    checked_symbols = []
+
+    for symbol, rows in grouped.items():
+        try:
+            earliest = min(row["signal_at"] for row in rows)
+            if earliest.tzinfo is None:
+                raise ValueError("Recommendation timestamp is missing timezone")
+            start = earliest.astimezone(ZoneInfo("UTC")).isoformat().replace("+00:00", "Z")
+            end = now.astimezone(ZoneInfo("UTC")).isoformat().replace("+00:00", "Z")
+
+            frame = get_stock_bars(
+                symbol,
+                timeframe="1Min",
+                limit=1000,
+                start=start,
+                end=end,
+            )
+            frame = remove_unclosed_candle(
+                frame,
+                timeframe="1Min",
+                now=now,
+            )
+
+            bars = []
+            if frame is not None and not frame.empty:
+                for stamp, bar in frame.iterrows():
+                    bars.append({
+                        "timestamp": stamp.to_pydatetime(),
+                        "high": float(bar["High"]),
+                        "low": float(bar["Low"]),
+                        "close": float(bar["Close"]),
+                    })
+
+            bars_by_symbol[symbol] = bars
+            checked_symbols.append(symbol)
+
+        except Exception:
+            logger.exception(
+                "Outcome monitoring failed for %s; leaving its recommendations unresolved.",
+                symbol,
+            )
+
+    outcomes = update_intraday_recommendation_outcomes(
+        bars_by_symbol,
+        expire_symbols=(checked_symbols if expire_at_close else []),
+    )
+
+    logger.info(
+        "Intraday recommendation outcome monitoring: %s",
+        {"checked_symbols": checked_symbols, "outcomes": outcomes},
+    )
+
+    return {
+        "success": True,
+        "checked_symbols": checked_symbols,
+        "outcomes": outcomes,
+    }
+
+
+def _daily_report_summary_text(summary):
+    lines = [
+        "📊 INTRADAY — DAILY PERFORMANCE",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"📅 Session: {summary.get('session_date', 'N/A')} (New York)",
+        "",
+    ]
+
+    totals = {"total": 0, "TARGET_HIT": 0, "STOP_HIT": 0, "ACTIVE": 0, "EXPIRED": 0}
+    for signal in ("STRONG BUY", "BUY"):
+        item = summary.get(signal, {})
+        total = int(item.get("total", 0))
+        target = int(item.get("TARGET_HIT", 0))
+        stop = int(item.get("STOP_HIT", 0))
+        active = int(item.get("ACTIVE", 0))
+        expired = int(item.get("EXPIRED", 0))
+        resolved = target + stop
+        rate = (target / resolved * 100.0) if resolved else None
+
+        for key in totals:
+            totals[key] += int(item.get(key, 0))
+
+        rate_text = f"{rate:.1f}%" if rate is not None else "N/A — no resolved outcomes"
+        lines.extend([
+            f"{'🟢' if signal == 'STRONG BUY' else '🔵'} {signal}",
+            f"Recommendations: {total} | 🎯 Targets: {target} | 🛑 Stops: {stop}",
+            f"Success rate: {rate_text}",
+            f"⌛ Unresolved: {active} | Expired: {expired}",
+            "",
+        ])
+
+    resolved = totals["TARGET_HIT"] + totals["STOP_HIT"]
+    overall_rate = (
+        totals["TARGET_HIT"] / resolved * 100.0
+        if resolved else None
+    )
+    lines.extend([
+        "━━━━━━━━━━━━━━━━━━━━",
+        "📈 OVERALL RESULTS",
+        f"Total recommendations: {totals['total']}",
+        f"🎯 Targets reached: {totals['TARGET_HIT']}",
+        f"🛑 Stop losses reached: {totals['STOP_HIT']}",
+        f"⌛ Unresolved at close: {totals['ACTIVE']}",
+        f"Expired after close: {totals['EXPIRED']}",
+        f"Success rate: {f'{overall_rate:.1f}%' if overall_rate is not None else 'N/A — no resolved outcomes'}",
+        "",
+        "Success rate = targets ÷ (targets + stops).",
+        "Unresolved/expired recommendations are excluded from the rate.",
+        "If target and stop are touched in the same 1-minute candle, the stop is counted conservatively.",
+        "",
+        "🔒 Intraday only | READ_ONLY | No orders submitted",
+    ])
+    return "\n".join(lines)
+
+
+def create_intraday_daily_report_image(summary):
+    """Render the daily outcome report in the same dark card style as scan reports."""
+    width, margin, gap = 1200, 38, 20
+    background, panel = "#101827", "#1D2A3B"
+    white, muted, blue = "#F4F7FB", "#B8C5D6", "#65C8FF"
+    green, red, yellow = "#45D483", "#FF7777", "#F5C451"
+
+    def font(size, bold=False):
+        candidates = (
+            ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
+            if bold else ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+        )
+        for path in candidates:
+            if os.path.exists(path):
+                try:
+                    return ImageFont.truetype(path, size)
+                except OSError:
+                    pass
+        return ImageFont.load_default()
+
+    title, section, label, body, value = (
+        font(42, True), font(29, True), font(23, True),
+        font(25), font(38, True)
+    )
+    height = 820
+    image = Image.new("RGB", (width, height), background)
+    draw = ImageDraw.Draw(image)
+
+    def card(y, h):
+        draw.rounded_rectangle(
+            (margin, y, width - margin, y + h),
+            radius=24,
+            fill=panel,
+        )
+
+    def txt(x, y, text, color=white, face=body):
+        draw.text((x, y), str(text), fill=color, font=face)
+
+    y = margin
+    card(y, 150)
+    txt(68, y + 25, "INTRADAY DAILY PERFORMANCE", blue, title)
+    txt(70, y + 91, f"SESSION: {summary.get('session_date', 'N/A')}  |  NEW YORK", muted, label)
+    y += 170
+
+    card(y, 245)
+    txt(68, y + 20, "SIGNAL CLASSIFICATION", blue, section)
+    for idx, signal in enumerate(("STRONG BUY", "BUY")):
+        item = summary.get(signal, {})
+        x = 70 + idx * 545
+        color = green if signal == "STRONG BUY" else blue
+        txt(x, y + 78, signal, color, label)
+        txt(x, y + 116, f"Total: {item.get('total', 0)}", white, body)
+        txt(x, y + 157, f"Targets: {item.get('TARGET_HIT', 0)}", green, body)
+        txt(x, y + 195, f"Stops: {item.get('STOP_HIT', 0)}", red, body)
+    y += 265
+
+    card(y, 220)
+    txt(68, y + 20, "OVERALL PERFORMANCE", blue, section)
+    total = sum(int(summary.get(s, {}).get("total", 0)) for s in ("BUY", "STRONG BUY"))
+    targets = sum(int(summary.get(s, {}).get("TARGET_HIT", 0)) for s in ("BUY", "STRONG BUY"))
+    stops = sum(int(summary.get(s, {}).get("STOP_HIT", 0)) for s in ("BUY", "STRONG BUY"))
+    active = sum(int(summary.get(s, {}).get("ACTIVE", 0)) for s in ("BUY", "STRONG BUY"))
+    expired = sum(int(summary.get(s, {}).get("EXPIRED", 0)) for s in ("BUY", "STRONG BUY"))
+    resolved = targets + stops
+    rate = f"{targets / resolved * 100:.1f}%" if resolved else "N/A"
+    txt(70, y + 78, f"Recommendations: {total}", white, value)
+    txt(650, y + 78, f"Success rate: {rate}", green if resolved else yellow, value)
+    txt(70, y + 145, f"TARGET HIT: {targets}   |   STOP HIT: {stops}", white, body)
+    txt(70, y + 185, f"UNRESOLVED: {active}   |   EXPIRED: {expired}", muted, body)
+    y += 240
+
+    card(y, 95)
+    txt(68, y + 18, "Success = targets / (targets + stops). Unresolved and expired are excluded.", muted, label)
+    txt(68, y + 55, "READ_ONLY  |  ANALYTICAL TRACKING  |  NO ORDERS SUBMITTED", muted, font(18))
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    output.seek(0)
+    return output
+
+
+def send_intraday_daily_report():
+    """Finalize today's checked outcomes and send the daily Telegram report."""
+    now = datetime.now(NEW_YORK)
+    if now.weekday() >= 5:
+        return {"success": False, "reason": "Weekend"}
+
+    monitor_result = monitor_intraday_recommendation_outcomes(
+        expire_at_close=True,
+    )
+    session_date = now.date()
+    summary = get_intraday_recommendation_summary(session_date)
+    message = _daily_report_summary_text(summary)
+
+    photo_sent = False
+    try:
+        photo = create_intraday_daily_report_image(summary)
+        photo_sent = send_telegram_photo(
+            photo,
+            caption=f"INTRADAY DAILY PERFORMANCE | {session_date}",
+        )
+    except Exception:
+        logger.exception("Daily performance image generation failed.")
+
+    message_sent = send_telegram_message(message)
+    result = {
+        "success": bool(photo_sent or message_sent),
+        "photo_sent": photo_sent,
+        "message_sent": message_sent,
+        "monitor": monitor_result,
+        "summary": summary,
+    }
+    logger.info("Intraday daily report result: %s", result)
+    return result
+
+
+# ==========================================================
 # SESSION BASELINE
 # ==========================================================
 
@@ -1472,6 +1727,22 @@ def start_scheduler():
             max_instances=1,
             coalesce=True,
             misfire_grace_time=120,
+        )
+
+        # DAILY OUTCOME REPORT: 16:10 NEW YORK TIME
+        new_scheduler.add_job(
+            send_intraday_daily_report,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour=16,
+                minute=10,
+                timezone=NEW_YORK,
+            ),
+            id="intraday_daily_performance_report",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=300,
         )
 
         try:
