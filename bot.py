@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import requests
 import pandas as pd
 import yfinance as yf
+from market_data import download_history
 import psycopg
 
 from psycopg.types.json import Jsonb
@@ -429,25 +430,39 @@ PENDING_ANALYSIS_FILE = "pending_analysis.json"
 
 def load_json(filename, default):
     try:
-        with open(filename, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return default
+        with database_lock, db_connect() as conn, conn.cursor() as cur:
+            cur.execute("CREATE TABLE IF NOT EXISTS bot_state (state_key TEXT PRIMARY KEY, state_data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
+            cur.execute("SELECT state_data FROM bot_state WHERE state_key = %s", (filename,))
+            row = cur.fetchone()
+            if row:
+                value = row[0]
+                return json.loads(value) if isinstance(value, str) else value
+            legacy = default
+            if os.path.exists(filename):
+                try:
+                    with open(filename, encoding="utf-8") as file:
+                        legacy = json.load(file)
+                except (OSError, json.JSONDecodeError):
+                    logger.exception("Legacy state file could not be read: %s", filename)
+            cur.execute("INSERT INTO bot_state (state_key, state_data) VALUES (%s, %s) ON CONFLICT (state_key) DO NOTHING", (filename, Jsonb(legacy)))
+            logger.info("Bot state migrated to Neon: %s", filename)
+            return legacy
+    except Exception:
+        logger.exception("Neon state load failed for %s", filename)
+        try:
+            with open(filename, encoding="utf-8") as file:
+                return json.load(file)
+        except (OSError, json.JSONDecodeError):
+            return default
 
 
 def save_json(filename, data):
-    tmp = filename + ".tmp"
-
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-
-        os.replace(tmp, filename)
-
+        with database_lock, db_connect() as conn, conn.cursor() as cur:
+            cur.execute("CREATE TABLE IF NOT EXISTS bot_state (state_key TEXT PRIMARY KEY, state_data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
+            cur.execute("INSERT INTO bot_state (state_key, state_data, updated_at) VALUES (%s, %s, NOW()) ON CONFLICT (state_key) DO UPDATE SET state_data = EXCLUDED.state_data, updated_at = NOW()", (filename, Jsonb(data)))
     except Exception:
-        logger.exception("Could not save %s", filename)
+        logger.exception("Neon state save failed for %s", filename)
 
 
 chat_ids = load_json(CHAT_FILE, [])
@@ -1220,13 +1235,8 @@ def update_recommendation_prices():
             symbol = record["symbol"]
 
             try:
-                df = yf.download(
-                    symbol,
-                    period="3mo",
-                    interval="1d",
-                    auto_adjust=True,
-                    progress=False,
-                    threads=False
+                df = download_history(
+                    symbol, period="3mo", interval="1d", auto_adjust=True
                 )
 
                 df = normalize_data(df)
@@ -1452,14 +1462,9 @@ def extend_recommendation(symbol):
         return False, "تم تمديد هذه التوصية مسبقاً."
 
     try:
-        df = yf.download(
-            symbol,
-            period="3mo",
-            interval="1d",
-            auto_adjust=True,
-            progress=False,
-            threads=False
-        )
+                df = download_history(
+                    symbol, period="3mo", interval="1d", auto_adjust=True
+                )
 
         df = normalize_data(df)
 
