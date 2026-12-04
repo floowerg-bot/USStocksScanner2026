@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_transfer:
-        description: "Type TRANSFER_INTRADAY_96 to confirm copying the three Intraday tables"
+        description: "Type TRANSFER_INTRADAY_102 to confirm copying the three Intraday tables"
         required: true
         type: string
 
@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   transfer:
-    if: ${{ inputs.confirm_transfer == 'TRANSFER_INTRADAY_96' }}
+    if: ${{ inputs.confirm_transfer == 'TRANSFER_INTRADAY_102' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -41,7 +41,7 @@ jobs:
 
           EXPECTED = {
               "intraday_sessions": 2,
-              "intraday_equity_snapshots": 82,
+              "intraday_equity_snapshots": 88,
               "intraday_recommendations": 12,
           }
           TABLES = tuple(EXPECTED)
