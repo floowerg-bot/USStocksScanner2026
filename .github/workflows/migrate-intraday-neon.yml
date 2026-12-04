@@ -36,7 +36,6 @@ jobs:
         run: |
           python - <<'PY'
           import os
-          import sys
           import psycopg
           from psycopg import sql
 
@@ -45,11 +44,7 @@ jobs:
               "intraday_equity_snapshots": 82,
               "intraday_recommendations": 12,
           }
-          TABLES = (
-              "intraday_sessions",
-              "intraday_equity_snapshots",
-              "intraday_recommendations",
-          )
+          TABLES = tuple(EXPECTED)
 
           source_url = os.environ.get("SOURCE_DATABASE_URL")
           target_url = os.environ.get("TARGET_DATABASE_URL")
@@ -59,9 +54,41 @@ jobs:
           source = psycopg.connect(source_url)
           target = psycopg.connect(target_url)
 
+          def read_columns(conn):
+              result = {}
+              with conn.cursor() as cur:
+                  cur.execute("""
+                      SELECT table_name, ordinal_position, column_name,
+                             data_type, is_nullable
+                      FROM information_schema.columns
+                      WHERE table_schema = 'public'
+                        AND table_name = ANY(%s)
+                      ORDER BY table_name, ordinal_position
+                  """, (list(TABLES),))
+                  for row in cur.fetchall():
+                      result.setdefault(row[0], []).append(row[1:])
+              return result
+
+          def read_constraints(conn):
+              with conn.cursor() as cur:
+                  cur.execute("""
+                      SELECT c.relname, con.contype, pg_get_constraintdef(con.oid)
+                      FROM pg_constraint con
+                      JOIN pg_class c ON c.oid = con.conrelid
+                      JOIN pg_namespace n ON n.oid = c.relnamespace
+                      WHERE n.nspname = 'public' AND c.relname = ANY(%s)
+                      ORDER BY c.relname, con.contype, pg_get_constraintdef(con.oid)
+                  """, (list(TABLES),))
+                  return cur.fetchall()
+
           try:
               with source.cursor() as src, target.cursor() as dst:
                   src.execute("SET TRANSACTION READ ONLY")
+
+                  if read_columns(source) != read_columns(target):
+                      raise RuntimeError("Source and target column definitions do not match.")
+                  if read_constraints(source) != read_constraints(target):
+                      raise RuntimeError("Source and target table constraints do not match.")
 
                   source_counts = {}
                   target_counts = {}
@@ -99,15 +126,16 @@ jobs:
                           dst.executemany(insert, rows)
 
                       if "id" in columns:
-                          seq = f"public.{table}_id_seq"
                           dst.execute(
-                              "SELECT setval(%s, COALESCE((SELECT MAX(id) FROM "
-                              + '"public"."'
-                              + table
-                              + '"), 1), EXISTS (SELECT 1 FROM "public"."'
-                              + table
-                              + '"))',
-                              (seq,),
+                              sql.SQL("""
+                                  SELECT setval(
+                                      pg_get_serial_sequence(%s, 'id'),
+                                      COALESCE(MAX(id), 1),
+                                      COUNT(*) > 0
+                                  )
+                                  FROM {}
+                              """).format(ident),
+                              (f"public.{table}",),
                           )
 
                   for table, expected in EXPECTED.items():
