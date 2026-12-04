@@ -36,7 +36,6 @@ import requests
 from flask import Flask, jsonify, request
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
-from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from intraday_engine import (
@@ -47,9 +46,6 @@ from intraday_state import initialize_intraday_state
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
-    get_intraday_recommendations,
-    get_intraday_recommendation_summary,
-    refresh_intraday_recommendation_performance,
 )
 
 
@@ -980,146 +976,8 @@ def health():
         "telegram_webhook_registered": TELEGRAM_WEBHOOK_REGISTERED,
         "telegram_menu_enabled": True,
         "market_timezone": "America/New_York",
-        "scan_schedule": "Weekdays, every 5 minutes, 09:30-16:00; daily report 16:15 New York",
+        "scan_schedule": "Weekdays, every 5 minutes, 09:30-16:00",
     })
-
-
-def send_intraday_daily_performance_report():
-    """
-    Send the completed session's BUY / STRONG BUY performance to Telegram.
-    This is reporting only; it never submits or changes trading orders.
-    """
-    session_date = datetime.now(NEW_YORK).date()
-
-    refresh_result = refresh_intraday_recommendation_performance(
-        session_date=session_date,
-    )
-    summary = get_intraday_recommendation_summary(
-        session_date=session_date,
-    )
-    rows = get_intraday_recommendations(
-        session_date=session_date,
-        limit=1000,
-    )
-
-    dollar = "$"
-    lines = [
-        "📊 INTRADAY DAILY PERFORMANCE",
-        "━━━━━━━━━━━━━━━━",
-        f"📅 Session: {session_date.isoformat()} (New York)",
-        f"📂 Total eligible recommendations: {summary['BUY']['total'] + summary['STRONG BUY']['total']}",
-        "",
-    ]
-
-    ambiguous_ids = set(refresh_result.get("ambiguous_ids", []))
-
-    for signal in ("STRONG BUY", "BUY"):
-        stats = summary[signal]
-        closed = stats["TARGET_HIT"] + stats["STOP_HIT"]
-        success_rate = (
-            f"{stats['TARGET_HIT'] / closed * 100:.2f}%"
-            if closed else "N/A"
-        )
-        lines.extend([
-            f"{'🟢' if signal == 'STRONG BUY' else '🔵'} {signal}",
-            f"Total: {stats['total']} | Target: {stats['TARGET_HIT']} | Stop: {stats['STOP_HIT']} | Active: {stats['ACTIVE']} | Expired: {stats['EXPIRED']}",
-            f"Closed-result success rate: {success_rate}",
-            "",
-        ])
-
-    lines.append("RECOMMENDATION DETAILS")
-    lines.append("━━━━━━━━━━━━━━━━")
-
-    if not rows:
-        lines.append("No BUY / STRONG BUY recommendations were recorded today.")
-
-    for row in rows:
-        signal = str(row["signal"])
-        symbol = str(row["symbol"]).upper()
-        status = str(row["status"])
-        if int(row["id"]) in ambiguous_ids:
-            status_label = "⚠️ AMBIGUOUS — target and stop in same 1m candle"
-        elif status == "TARGET_HIT":
-            status_label = "🎯 TARGET HIT"
-        elif status == "STOP_HIT":
-            status_label = "🛑 STOP HIT"
-        elif status == "EXPIRED":
-            status_label = "⏳ EXPIRED"
-        else:
-            status_label = "🟢 ACTIVE"
-
-        entry = float(row["entry_price"])
-        target = float(row["target_price"])
-        stop = float(row["stop_loss"])
-        highest = float(row["highest_price"]) if row["highest_price"] is not None else None
-        lowest = float(row["lowest_price"]) if row["lowest_price"] is not None else None
-        last = float(row["last_price"]) if row["last_price"] is not None else None
-
-        max_gain = (highest / entry - 1) * 100 if highest is not None and entry > 0 else None
-        max_drawdown = (lowest / entry - 1) * 100 if lowest is not None and entry > 0 else None
-        current_return = (last / entry - 1) * 100 if last is not None and entry > 0 else None
-
-        signal_time = row["signal_at"]
-        try:
-            signal_time = signal_time.astimezone(NEW_YORK).strftime("%H:%M")
-        except Exception:
-            signal_time = "N/A"
-
-        lines.extend([
-            "",
-            f"📌 {symbol} — {signal} — {status_label}",
-            f"Signal: {signal_time} NY | Entry: {dollar}{entry:.2f} | Target: {dollar}{target:.2f} | Stop: {dollar}{stop:.2f}",
-            f"Highest: {dollar}{highest:.2f} ({max_gain:+.2f}%)" if max_gain is not None else "Highest: N/A",
-            f"Lowest: {dollar}{lowest:.2f} ({max_drawdown:+.2f}%)" if max_drawdown is not None else "Lowest: N/A",
-            f"Last: {dollar}{last:.2f} | Session return: {current_return:+.2f}%" if current_return is not None else "Last: N/A",
-        ])
-
-    if refresh_result.get("errors"):
-        lines.extend([
-            "",
-            f"⚠️ Price refresh errors: {len(refresh_result['errors'])}",
-        ])
-
-    lines.extend([
-        "",
-        "━━━━━━━━━━━━━━━━",
-        "BUY and STRONG BUY are reported separately.",
-        "Performance tracking only — no orders are submitted.",
-        "Same one-minute candle touching target and stop is marked ambiguous.",
-    ])
-
-    chunks = []
-    current_chunk = ""
-    for line in lines:
-        candidate = f"{current_chunk}\n{line}" if current_chunk else line
-        if len(candidate) > 3800:
-            if current_chunk:
-                chunks.append(current_chunk)
-            current_chunk = line
-        else:
-            current_chunk = candidate
-    if current_chunk:
-        chunks.append(current_chunk)
-
-    sent = True
-    for chunk in chunks:
-        if not send_telegram_message(chunk):
-            sent = False
-            break
-
-    logger.info(
-        "Intraday daily report | session=%s | rows=%s | refresh=%s | telegram_sent=%s",
-        session_date,
-        len(rows),
-        refresh_result,
-        sent,
-    )
-    return {
-        "success": sent,
-        "session_date": session_date.isoformat(),
-        "recommendations": len(rows),
-        "refresh": refresh_result,
-    }
 
 
 # ==========================================================
@@ -1214,22 +1072,6 @@ def start_scheduler():
             max_instances=1,
             coalesce=True,
             misfire_grace_time=120,
-        )
-
-        # DAILY PERFORMANCE REPORT: after the 16:00 final scan.
-        new_scheduler.add_job(
-            send_intraday_daily_performance_report,
-            CronTrigger(
-                day_of_week="mon-fri",
-                hour=16,
-                minute=15,
-                timezone=NEW_YORK,
-            ),
-            id="intraday_daily_performance_report",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=300,
         )
 
         try:
