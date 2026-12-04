@@ -21,7 +21,8 @@ SECURITY:
 - GET requests only.
 - No POST, PATCH, PUT or DELETE.
 - Missing session baseline blocks risk approval.
-- Unverified cash flows make P/L informational only.
+- Cash flows are reconciled from Alpaca account activities (GET only).
+- Unknown or unsupported transfers block risk approval.
 - Technical analysis continues when Neon is unavailable.
 - Analytical trade levels are calculated before risk approval.
 - Session baseline is captured only by the dedicated
@@ -120,11 +121,6 @@ RISK_PER_TRADE = 0.005
 MAX_OPEN_POSITIONS = 3
 
 SHORT_EXECUTION_ENABLED = False
-
-# Cash-flow verification is intentionally disabled.
-# Never change this to True without a genuine,
-# independently verified cash-flow data source.
-CASH_FLOWS_VERIFIED = False
 
 
 # ==========================================================
@@ -347,20 +343,45 @@ def get_intraday_session_state(
     output["session_start_equity"] = float(session_equity)
     output["state_message"] = "Session baseline loaded from Neon"
 
-    # Cash-flow verification is deliberately false.
-    # No deposit/withdrawal amount is assumed to be zero.
+    # Verify every non-trade account activity since the exact
+    # pre-market baseline. Missing or unknown activity data
+    # keeps P/L informational and blocks risk authorization.
+    try:
+        cash_flow_result = get_verified_net_cash_flows(
+            baseline_captured_at=baseline.get("captured_at"),
+            now=now,
+        )
+
+    except Exception as exc:
+        logger.exception("Alpaca cash-flow verification failed")
+        output["daily_pnl_message"] = (
+            f"Cash-flow verification failed: {exc}"
+        )
+        return output
+
+    if not isinstance(cash_flow_result, dict) or not cash_flow_result.get("verified"):
+        output["daily_pnl_message"] = (
+            cash_flow_result.get("reason", "Cash flows could not be verified")
+            if isinstance(cash_flow_result, dict)
+            else "Invalid cash-flow verification response"
+        )
+        return output
+
+    output["net_cash_flows"] = cash_flow_result["net_cash_flows"]
+    output["cash_flows_verified"] = True
+    output["cash_flow_activity_count"] = cash_flow_result["activity_count"]
+
     try:
         pnl_result = calculate_daily_pnl(
             current_equity=float(current_equity),
-            net_cash_flows=None,
+            net_cash_flows=cash_flow_result["net_cash_flows"],
             session_date=now.date(),
             snapshot_at=now.astimezone(UTC),
-            cash_flows_verified=False,
+            cash_flows_verified=True,
         )
 
     except Exception as exc:
         logger.exception("Daily P/L calculation failed")
-
         output["daily_pnl_message"] = (
             f"Daily P/L calculation failed: {exc}"
         )
@@ -514,6 +535,153 @@ def _get(url, params=None, timeout=20):
 
     response.raise_for_status()
     return response.json()
+
+
+# ==========================================================
+# VERIFIED CASH-FLOW RECONCILIATION - READ ONLY
+# ==========================================================
+
+CASH_FLOW_ACTIVITY_TYPES = {
+    "CSD",   # Cash deposit (+)
+    "CSW",   # Cash withdrawal (-)
+    "ACATC", # ACATS cash transfer
+    "JNLC",  # Cash journal
+}
+
+UNSUPPORTED_TRANSFER_ACTIVITY_TYPES = {
+    "ACATS", # Securities transfer: valuation must be reconciled
+    "FOPT",  # Free-of-payment securities transfer
+    "OCT",   # On-chain asset transfer
+}
+
+SUPPORTED_NON_CASH_ACTIVITY_TYPES = {
+    "ALLOC", "CFEE", "CGD", "CIL", "CORR", "CSR",
+    "DIV", "DIVCGL", "DIVCGS", "DIVFEE", "DIVFT",
+    "DIVNRA", "DIVROC", "DIVTW", "DIVTXEX", "DIVWH",
+    "DTCS", "DVF", "ECEXP", "EXTRD", "FEE", "FIMAT",
+    "FXCNV", "FXTRD", "INT", "INTNRA", "INTTW",
+    "INVPNL", "MA", "MEM", "NC", "OPASN", "OPCA",
+    "OPCSH", "OPEXC", "OPEXP", "OPTRD", "PTC", "PTR",
+    "REO", "REORG", "SC", "SEG", "SPIN", "SPLIT",
+    "SSO", "SSP", "SUB", "VOF", "WH",
+}
+
+def get_verified_net_cash_flows(baseline_captured_at, now=None):
+    """
+    Reconcile cash movements from Alpaca's non-trade activities.
+
+    A zero cash-flow total is accepted only after the complete
+    activity window has been retrieved successfully. Unknown or
+    securities/crypto transfer activity blocks verification.
+    This function performs GET requests only.
+    """
+    if not isinstance(baseline_captured_at, str):
+        raise ValueError("Session baseline timestamp is unavailable")
+
+    baseline_time = datetime.fromisoformat(
+        baseline_captured_at.replace("Z", "+00:00")
+    )
+
+    if baseline_time.tzinfo is None:
+        raise ValueError("Session baseline timestamp has no timezone")
+
+    end_time = _as_utc(now)
+
+    if baseline_time.astimezone(UTC) >= end_time:
+        raise ValueError("Invalid cash-flow verification time window")
+
+    params = {
+        "category": "non_trade_activity",
+        "after": baseline_time.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        "until": end_time.isoformat().replace("+00:00", "Z"),
+        "direction": "asc",
+        "page_size": 100,
+    }
+
+    net_cash_flows = 0.0
+    activity_count = 0
+    page_count = 0
+    previous_page_token = None
+
+    while True:
+        payload = _get(
+            f"{ALPACA_BASE_URL}/account/activities",
+            params=params,
+        )
+
+        if not isinstance(payload, list):
+            raise ValueError("Unexpected Alpaca account activities response")
+
+        if not payload:
+            break
+
+        page_count += 1
+
+        for activity in payload:
+            if not isinstance(activity, dict):
+                raise ValueError("Invalid account activity record")
+
+            activity_type = str(
+                activity.get("activity_type", "")
+            ).strip().upper()
+
+            if activity_type in CASH_FLOW_ACTIVITY_TYPES:
+                raw_amount = activity.get("net_amount")
+
+                if not _finite_number(raw_amount):
+                    raise ValueError(
+                        f"{activity_type} activity has no valid net_amount"
+                    )
+
+                amount = float(raw_amount)
+
+                if activity_type == "CSD" and amount < 0:
+                    raise ValueError("Cash deposit has an invalid negative amount")
+
+                if activity_type == "CSW" and amount > 0:
+                    raise ValueError("Cash withdrawal has an invalid positive amount")
+
+                net_cash_flows += amount
+
+            elif activity_type in UNSUPPORTED_TRANSFER_ACTIVITY_TYPES:
+                raise ValueError(
+                    f"{activity_type} asset transfer requires manual reconciliation"
+                )
+
+            elif activity_type not in SUPPORTED_NON_CASH_ACTIVITY_TYPES:
+                raise ValueError(
+                    f"Unrecognized account activity type: {activity_type or 'missing'}"
+                )
+
+            activity_count += 1
+
+        if len(payload) < 100:
+            break
+
+        page_token = payload[-1].get("id")
+
+        if not page_token or page_token == previous_page_token:
+            raise ValueError("Alpaca activity pagination could not be verified")
+
+        if page_count >= 50:
+            raise ValueError("Cash-flow activity history exceeded the safe page limit")
+
+        previous_page_token = page_token
+        params["page_token"] = page_token
+
+    if not math.isfinite(net_cash_flows):
+        raise ValueError("Calculated net cash flows are invalid")
+
+    return {
+        "verified": True,
+        "net_cash_flows": round(net_cash_flows, 6),
+        "activity_count": activity_count,
+        "reason": (
+            "Cash flows reconciled from Alpaca account activities"
+            if activity_count
+            else "No cash-flow activities found in the complete Alpaca activity window"
+        ),
+    }
 
 
 # ==========================================================
