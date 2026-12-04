@@ -15,6 +15,7 @@ on:
       - "test_intraday_state.py"
       - "test_intraday_runner.py"
       - "test_intraday_recommendations.py"
+      - "test_intraday_cashflow.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-tests.yml"
 
@@ -50,4 +51,5 @@ jobs:
             test_intraday_state.py \
             test_intraday_runner.py \
             test_intraday_recommendations.py \
+            test_intraday_cashflow.py \
             -v
