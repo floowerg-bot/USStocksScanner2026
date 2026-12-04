@@ -586,150 +586,220 @@ def format_intraday_report(result, source="automatic"):
 # ==========================================================
 
 def create_intraday_report_image(result, source="automatic"):
+    """
+    Create a mobile-readable PNG report using only values returned by the scan.
+    This function changes presentation only; it does not run scans or alter signals.
+    """
     if not isinstance(result, dict):
         raise ValueError("Invalid report data")
 
-    width, height = 1100, 1050
-    image = Image.new("RGB", (width, height), "#101827")
-    draw = ImageDraw.Draw(image)
-
-    title_font = ImageFont.truetype(
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 34
-    ) if os.path.exists(
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-    ) else ImageFont.load_default()
-
-    font = ImageFont.load_default()
-
-    def card(x1, y1, x2, y2, color="#1D2A3B"):
-        draw.rounded_rectangle(
-            (x1, y1, x2, y2),
-            radius=18,
-            fill=color
+    # Prefer installed TrueType fonts so the report remains readable on phones.
+    def load_font(size, bold=False):
+        candidates = (
+            [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+                "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+            ]
+            if bold else [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            ]
         )
 
-    def txt(x, y, value, color="#FFFFFF", selected_font=font):
-        draw.text(
-            (x, y),
-            str(value),
-            fill=color,
-            font=selected_font
-        )
+        for font_path in candidates:
+            if os.path.exists(font_path):
+                try:
+                    return ImageFont.truetype(font_path, size)
+                except OSError:
+                    continue
+
+        try:
+            return ImageFont.load_default(size=size)
+        except TypeError:
+            return ImageFont.load_default()
+
+    background = "#101827"
+    panel = "#1D2A3B"
+    panel_alt = "#243449"
+    white = "#F4F7FB"
+    muted = "#B8C5D6"
+    blue = "#65C8FF"
+    green = "#45D483"
+    yellow = "#F5C451"
+    red = "#FF7777"
+
+    width = 1200
+    margin = 38
+    gap = 20
+    inner_width = width - (margin * 2)
+
+    title_font = load_font(42, bold=True)
+    section_font = load_font(29, bold=True)
+    label_font = load_font(23, bold=True)
+    body_font = load_font(25)
+    value_font = load_font(36, bold=True)
+    small_font = load_font(20)
 
     results = result.get("results", [])
     if not isinstance(results, list):
         results = []
+    results = [item for item in results if isinstance(item, dict)]
+
+    def normalized_signal(item):
+        return str(item.get("signal", "")).upper().strip()
 
     strong = sum(
-        1 for x in results
-        if isinstance(x, dict)
-        and str(x.get("signal", "")).upper()
-        in ("STRONG BUY", "STRONG_BUY")
+        1 for item in results
+        if normalized_signal(item) in ("STRONG BUY", "STRONG_BUY")
     )
-
-    buys = sum(
-        1 for x in results
-        if isinstance(x, dict)
-        and str(x.get("signal", "")).upper() == "BUY"
-    )
-
-    waits = sum(
-        1 for x in results
-        if isinstance(x, dict)
-        and str(x.get("signal", "")).upper() == "WAIT"
-    )
-
+    buys = sum(1 for item in results if normalized_signal(item) == "BUY")
+    waits = sum(1 for item in results if normalized_signal(item) == "WAIT")
     avoids = sum(
-        1 for x in results
-        if isinstance(x, dict)
-        and str(x.get("signal", "")).upper()
-        in ("AVOID", "SELL")
+        1 for item in results
+        if normalized_signal(item) in ("AVOID", "SELL")
     )
 
     opportunities = [
-        x for x in results
-        if isinstance(x, dict)
-        and str(x.get("signal", "")).upper()
-        in ("BUY", "STRONG BUY", "STRONG_BUY")
+        item for item in results
+        if normalized_signal(item) in ("BUY", "STRONG BUY", "STRONG_BUY")
     ]
-
     opportunities.sort(
-        key=lambda x: (
-            0 if str(x.get("signal", "")).upper()
-            in ("STRONG BUY", "STRONG_BUY") else 1,
-            -(x.get("score") or 0),
+        key=lambda item: (
+            0 if normalized_signal(item) in ("STRONG BUY", "STRONG_BUY") else 1,
+            -(float(item.get("score") or 0)),
         )
     )
+    opportunities = opportunities[:5]
 
-    txt(40, 35, "INTRADAY INTELLIGENCE", "#65C8FF", title_font)
-    txt(40, 95, f"Time: {result.get('timestamp', 'N/A')}")
-    txt(40, 125, f"Source: {source.upper()}")
-    txt(
-        40, 155,
-        f"Market: {'OPEN' if result.get('market_open') else 'CLOSED'}"
+    # Compute the canvas height from the number of displayed opportunities.
+    header_h = 205
+    account_h = 190
+    distribution_h = 175
+    opportunity_row_h = 76
+    opportunity_h = 125 + max(1, len(opportunities)) * opportunity_row_h
+    system_h = 250
+    footer_h = 85
+    height = (
+        margin + header_h + gap + account_h + gap
+        + distribution_h + gap + opportunity_h + gap
+        + system_h + footer_h
     )
 
-    card(35, 205, 535, 355)
-    card(565, 205, 1065, 355)
+    image = Image.new("RGB", (width, height), background)
+    draw = ImageDraw.Draw(image)
 
-    txt(60, 230, "ACCOUNT EQUITY", "#65C8FF")
-    txt(60, 275, display_price(
-        result.get("current_account_equity")
-    ), selected_font=title_font)
+    def rounded_card(y1, card_height, fill=panel):
+        draw.rounded_rectangle(
+            (margin, y1, width - margin, y1 + card_height),
+            radius=24,
+            fill=fill,
+        )
 
-    txt(590, 230, "BUYING POWER", "#65C8FF")
-    txt(590, 275, display_price(
-        result.get("buying_power")
-    ), selected_font=title_font)
+    def text_at(x, y, value, color=white, font=body_font):
+        draw.text((x, y), str(value), fill=color, font=font)
 
-    card(35, 385, 1065, 565)
-    txt(60, 410, "SIGNAL DISTRIBUTION", "#65C8FF", title_font)
+    def fit_text(value, max_chars=42):
+        value = str(value)
+        if len(value) <= max_chars:
+            return value
+        return value[:max_chars - 1] + "…"
 
-    txt(60, 475, f"STRONG BUY: {strong}", "#45D483")
-    txt(310, 475, f"BUY: {buys}", "#45D483")
-    txt(550, 475, f"WAIT: {waits}", "#F5C451")
-    txt(790, 475, f"AVOID: {avoids}", "#FF7777")
+    y = margin
+    rounded_card(y, header_h, fill="#17283B")
+    text_at(68, y + 27, "INTRADAY INTELLIGENCE", blue, title_font)
+    text_at(70, y + 92, f"Time: {result.get('timestamp', 'N/A')}", white, body_font)
+    text_at(70, y + 132, f"Source: {str(source).upper()}", muted, small_font)
+    market_status = "OPEN" if result.get("market_open") else "CLOSED"
+    market_color = green if result.get("market_open") else yellow
+    text_at(690, y + 132, f"MARKET: {market_status}", market_color, label_font)
+    y += header_h + gap
 
-    card(35, 595, 1065, 820)
-    txt(60, 620, "TOP 5 BUY SIGNALS", "#65C8FF", title_font)
+    rounded_card(y, account_h)
+    half = (inner_width - gap) // 2
+    text_at(68, y + 25, "ACCOUNT EQUITY", blue, label_font)
+    text_at(
+        68, y + 72,
+        display_price(result.get("current_account_equity")),
+        white, value_font,
+    )
+    right_x = margin + half + gap + 25
+    text_at(right_x, y + 25, "BUYING POWER", blue, label_font)
+    text_at(
+        right_x, y + 72,
+        display_price(result.get("buying_power")),
+        white, value_font,
+    )
+    text_at(68, y + 139, f"Stocks scanned: {result.get('symbols_scanned', len(results))}", muted, small_font)
+    text_at(right_x, y + 139, f"Open positions: {result.get('open_positions', 0)}", muted, small_font)
+    y += account_h + gap
 
+    rounded_card(y, distribution_h)
+    text_at(68, y + 20, "SIGNAL DISTRIBUTION", blue, section_font)
+    cells = [
+        ("STRONG BUY", strong, green),
+        ("BUY", buys, green),
+        ("WAIT", waits, yellow),
+        ("AVOID / SELL", avoids, red),
+    ]
+    cell_width = inner_width // 4
+    for index, (label, count, color) in enumerate(cells):
+        x = margin + 25 + index * cell_width
+        text_at(x, y + 83, label, color, small_font)
+        text_at(x, y + 111, count, white, value_font)
+    y += distribution_h + gap
+
+    rounded_card(y, opportunity_h)
+    text_at(68, y + 20, "TOP BUY OPPORTUNITIES", blue, section_font)
     if opportunities:
-        for index, item in enumerate(opportunities[:5]):
-            symbol = item.get("symbol", "N/A")
-            signal = str(item.get("signal", "N/A")).upper()
-            score = item.get("score", "N/A")
-
-            txt(
-                65, 685 + index * 25,
-                f"{index + 1}. {symbol} | {signal} | Score: {score}"
-            )
+        for index, item in enumerate(opportunities):
+            row_y = y + 78 + index * opportunity_row_h
+            if index:
+                draw.line(
+                    (68, row_y - 12, width - 68, row_y - 12),
+                    fill="#35465B",
+                    width=2,
+                )
+            symbol = fit_text(item.get("symbol", "N/A"), 12)
+            signal = normalized_signal(item)
+            score = display_value(item.get("score"))
+            price = display_price(item.get("price"))
+            signal_color = green
+            text_at(70, row_y, f"{index + 1}. {symbol}", white, label_font)
+            text_at(330, row_y, signal, signal_color, body_font)
+            text_at(650, row_y, f"Score: {score}", white, body_font)
+            text_at(900, row_y, price, blue, body_font)
     else:
-        txt(65, 700, "No BUY signals in this scan.")
+        text_at(70, y + 88, "No qualified BUY opportunities in this scan.", muted, body_font)
+    y += opportunity_h + gap
 
-    card(35, 850, 1065, 1015)
-    txt(60, 870, "RISK & SYSTEM STATUS", "#65C8FF", title_font)
+    rounded_card(y, system_h)
+    text_at(68, y + 20, "RISK & SYSTEM STATUS", blue, section_font)
+    text_at(70, y + 78, f"Daily P/L: {display_price(result.get('daily_pnl'))}", white, body_font)
+    text_at(70, y + 122, f"Session equity: {display_price(result.get('session_start_equity'))}", muted, small_font)
+    text_at(70, y + 164, f"Neon state: {'AVAILABLE' if result.get('state_available') else 'UNAVAILABLE'}", green if result.get("state_available") else red, small_font)
+    text_at(650, y + 78, f"Execution: {result.get('execution_mode', 'READ_ONLY')}", white, body_font)
+    text_at(650, y + 122, f"Orders submitted: {result.get('orders_submitted', 0)}", white, small_font)
 
-    txt(
-        60, 925,
-        f"Daily P/L: {display_price(result.get('daily_pnl'))}"
-    )
-    txt(
-        60, 955,
-        f"Neon: {'AVAILABLE' if result.get('state_available') else 'UNAVAILABLE'}"
-    )
-    txt(
-        560, 925,
-        f"Execution: {result.get('execution_mode', 'READ_ONLY')}"
-    )
-    txt(
-        560, 955,
-        f"Orders Submitted: {result.get('orders_submitted', 0)}"
-    )
+    guard = result.get("daily_loss_guard", {})
+    if isinstance(guard, dict) and guard.get("blocked") is True:
+        guard_text = "Daily loss guard: BLOCKED"
+        guard_color = red
+    elif isinstance(guard, dict) and guard.get("blocked") is False:
+        guard_text = "Daily loss guard: CLEAR"
+        guard_color = green
+    else:
+        guard_text = "Daily loss guard: N/A"
+        guard_color = muted
+    text_at(650, y + 164, guard_text, guard_color, small_font)
+
+    footer_y = y + system_h + 25
+    text_at(68, footer_y, "ANALYTICAL SIGNALS ONLY  |  READ_ONLY  |  NO ORDERS SUBMITTED", muted, small_font)
 
     output = io.BytesIO()
-    image.save(output, format="PNG")
+    image.save(output, format="PNG", optimize=True)
     output.seek(0)
-
     return output
 
 
