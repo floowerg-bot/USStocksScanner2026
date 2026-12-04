@@ -169,6 +169,14 @@ def initialize_intraday_recommendations():
         """,
 
         """
+        ALTER TABLE intraday_recommendations
+        ADD COLUMN IF NOT EXISTS exit_price NUMERIC(20, 6)
+        """,
+        """
+        ALTER TABLE intraday_recommendations
+        ADD COLUMN IF NOT EXISTS realized_return_pct NUMERIC(12, 6)
+        """,
+        """
         CREATE INDEX IF NOT EXISTS
         idx_intraday_recommendations_session
         ON intraday_recommendations (
@@ -712,6 +720,8 @@ def update_intraday_recommendation_outcomes(
                             highest_price = %s,
                             lowest_price = %s,
                             last_price = %s,
+                            exit_price = %s,
+                            realized_return_pct = %s,
                             target_hit_at = CASE WHEN %s = 'TARGET_HIT' THEN %s ELSE target_hit_at END,
                             stop_hit_at = CASE WHEN %s = 'STOP_HIT' THEN %s ELSE stop_hit_at END,
                             updated_at = NOW()
@@ -719,6 +729,12 @@ def update_intraday_recommendation_outcomes(
                         """,
                         (
                             status, entry_high, entry_low, last_price,
+                            float(row["target_price"]) if status == "TARGET_HIT" else float(row["stop_loss"]),
+                            (
+                                (float(row["target_price"]) / float(row["entry_price"]) - 1.0) * 100.0
+                                if status == "TARGET_HIT"
+                                else (float(row["stop_loss"]) / float(row["entry_price"]) - 1.0) * 100.0
+                            ),
                             status, hit_at, status, hit_at, row["id"],
                         ),
                     )
