@@ -1,7 +1,7 @@
 import unittest
 import pandas as pd
 
-from swing_analytics import summarize_bars
+from swing_analytics import summarize_bars, calculate_validity
 
 
 class SwingAnalyticsTests(unittest.TestCase):
@@ -55,6 +55,25 @@ class SwingAnalyticsTests(unittest.TestCase):
         self.assertEqual(result["lowest_price"], 99.0)
         self.assertFalse(result["target_touched_by_high"])
         self.assertFalse(result["stop_touched_by_low"])
+
+    def test_validity_counts_exchange_sessions_not_calendar_days(self):
+        result = calculate_validity("2026-12-01T10:11:08Z", as_of="2026-12-04")
+        self.assertEqual(result["trading_sessions_elapsed"], 4)
+        self.assertEqual(result["trading_sessions_remaining"], 2)
+        self.assertEqual(result["validity_state"], "VALID")
+
+    def test_after_six_sessions_requires_review_without_auto_extension(self):
+        result = calculate_validity("2026-12-01T10:11:08Z", as_of="2026-12-11")
+        self.assertEqual(result["trading_sessions_elapsed"], 9)
+        self.assertEqual(result["trading_sessions_remaining"], 0)
+        self.assertEqual(result["extension_sessions_available"], 1)
+        self.assertEqual(result["validity_state"], "EXTENSION_REVIEW_REQUIRED")
+
+    def test_after_ten_sessions_reaches_extension_limit(self):
+        result = calculate_validity("2026-12-01T10:11:08Z", as_of="2026-12-14")
+        self.assertEqual(result["trading_sessions_elapsed"], 10)
+        self.assertEqual(result["extension_sessions_available"], 0)
+        self.assertEqual(result["validity_state"], "EXTENSION_REVIEW_REQUIRED")
 
     def test_empty_data_is_not_reported_as_success(self):
         result = summarize_bars(
