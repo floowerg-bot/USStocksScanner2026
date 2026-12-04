@@ -584,6 +584,190 @@ def format_intraday_report(result, source="automatic"):
 # ==========================================================
 # TELEGRAM SENDING
 # ==========================================================
+# ==========================================================
+# INTRADAY IMAGE REPORT
+# ==========================================================
+
+def create_intraday_report_image(result, source="automatic"):
+    if not isinstance(result, dict):
+        raise ValueError("Invalid report data")
+
+    width, height = 1100, 1050
+    image = Image.new("RGB", (width, height), "#101827")
+    draw = ImageDraw.Draw(image)
+
+    title_font = ImageFont.truetype(
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 34
+    ) if os.path.exists(
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    ) else ImageFont.load_default()
+
+    font = ImageFont.load_default()
+
+    def card(x1, y1, x2, y2, color="#1D2A3B"):
+        draw.rounded_rectangle(
+            (x1, y1, x2, y2),
+            radius=18,
+            fill=color
+        )
+
+    def txt(x, y, value, color="#FFFFFF", selected_font=font):
+        draw.text(
+            (x, y),
+            str(value),
+            fill=color,
+            font=selected_font
+        )
+
+    results = result.get("results", [])
+    if not isinstance(results, list):
+        results = []
+
+    strong = sum(
+        1 for x in results
+        if isinstance(x, dict)
+        and str(x.get("signal", "")).upper()
+        in ("STRONG BUY", "STRONG_BUY")
+    )
+
+    buys = sum(
+        1 for x in results
+        if isinstance(x, dict)
+        and str(x.get("signal", "")).upper() == "BUY"
+    )
+
+    waits = sum(
+        1 for x in results
+        if isinstance(x, dict)
+        and str(x.get("signal", "")).upper() == "WAIT"
+    )
+
+    avoids = sum(
+        1 for x in results
+        if isinstance(x, dict)
+        and str(x.get("signal", "")).upper()
+        in ("AVOID", "SELL")
+    )
+
+    opportunities = [
+        x for x in results
+        if isinstance(x, dict)
+        and str(x.get("signal", "")).upper()
+        in ("BUY", "STRONG BUY", "STRONG_BUY")
+    ]
+
+    opportunities.sort(
+        key=lambda x: (
+            0 if str(x.get("signal", "")).upper()
+            in ("STRONG BUY", "STRONG_BUY") else 1,
+            -(x.get("score") or 0),
+        )
+    )
+
+    txt(40, 35, "INTRADAY INTELLIGENCE", "#65C8FF", title_font)
+    txt(40, 95, f"Time: {result.get('timestamp', 'N/A')}")
+    txt(40, 125, f"Source: {source.upper()}")
+    txt(
+        40, 155,
+        f"Market: {'OPEN' if result.get('market_open') else 'CLOSED'}"
+    )
+
+    card(35, 205, 535, 355)
+    card(565, 205, 1065, 355)
+
+    txt(60, 230, "ACCOUNT EQUITY", "#65C8FF")
+    txt(60, 275, display_price(
+        result.get("current_account_equity")
+    ), selected_font=title_font)
+
+    txt(590, 230, "BUYING POWER", "#65C8FF")
+    txt(590, 275, display_price(
+        result.get("buying_power")
+    ), selected_font=title_font)
+
+    card(35, 385, 1065, 565)
+    txt(60, 410, "SIGNAL DISTRIBUTION", "#65C8FF", title_font)
+
+    txt(60, 475, f"STRONG BUY: {strong}", "#45D483")
+    txt(310, 475, f"BUY: {buys}", "#45D483")
+    txt(550, 475, f"WAIT: {waits}", "#F5C451")
+    txt(790, 475, f"AVOID: {avoids}", "#FF7777")
+
+    card(35, 595, 1065, 820)
+    txt(60, 620, "TOP 5 BUY SIGNALS", "#65C8FF", title_font)
+
+    if opportunities:
+        for index, item in enumerate(opportunities[:5]):
+            symbol = item.get("symbol", "N/A")
+            signal = str(item.get("signal", "N/A")).upper()
+            score = item.get("score", "N/A")
+
+            txt(
+                65, 685 + index * 25,
+                f"{index + 1}. {symbol} | {signal} | Score: {score}"
+            )
+    else:
+        txt(65, 700, "No BUY signals in this scan.")
+
+    card(35, 850, 1065, 1015)
+    txt(60, 870, "RISK & SYSTEM STATUS", "#65C8FF", title_font)
+
+    txt(
+        60, 925,
+        f"Daily P/L: {display_price(result.get('daily_pnl'))}"
+    )
+    txt(
+        60, 955,
+        f"Neon: {'AVAILABLE' if result.get('state_available') else 'UNAVAILABLE'}"
+    )
+    txt(
+        560, 925,
+        f"Execution: {result.get('execution_mode', 'READ_ONLY')}"
+    )
+    txt(
+        560, 955,
+        f"Orders Submitted: {result.get('orders_submitted', 0)}"
+    )
+
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    output.seek(0)
+
+    return output
+
+
+def send_telegram_photo(photo, caption, chat_id=None):
+    if not TELEGRAM_BOT_TOKEN:
+        return False
+
+    destination = (
+        str(chat_id)
+        if chat_id is not None
+        else TELEGRAM_CHAT_ID
+    )
+
+    if not destination:
+        return False
+
+    try:
+        response = requests.post(
+            f"{TELEGRAM_API}/sendPhoto",
+            data={
+                "chat_id": destination,
+                "caption": str(caption)[:1024],
+            },
+            files={
+                "photo": ("intraday_report.png", photo, "image/png")
+            },
+            timeout=30,
+        )
+
+        response.raise_for_status()
+        return response.json().get("ok", False) is True
+
+    except Exception:
+        logger.exception("Telegram photo sending failed.")
+        return False
 # TELEGRAM SENDING
 def send_telegram_message(
     message,
