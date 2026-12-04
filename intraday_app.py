@@ -756,7 +756,21 @@ def format_intraday_report(result, source="automatic"):
         f"Session Equity: {display_price(result.get('session_start_equity'))}",
         f"Daily P/L: {display_price(result.get('daily_pnl'))}",
         f"Risk Inputs Available: {display_value(result.get('risk_inputs_available'))}",
+        (
+            "Cash-Flow Verification: VERIFIED"
+            if result.get("daily_pnl_verified") is True
+            else "Cash-Flow Verification: NOT VERIFIED"
+        ),
+        f"Verification Audit Saved: {display_value(result.get('cash_flow_verification_saved'))}",
+        f"Verification Checked At: {result.get('cash_flow_verification_checked_at') or 'N/A'}",
+        f"Activities Reviewed: {result.get('cash_flow_activity_count', 0)}",
+        f"Pages Reviewed: {result.get('cash_flow_page_count', 0)}",
     ])
+
+    if result.get("daily_pnl_message"):
+        lines.append(
+            f"Daily P/L Detail: {str(result.get('daily_pnl_message'))[:500]}"
+        )
 
     guard = result.get("daily_loss_guard", {})
 
