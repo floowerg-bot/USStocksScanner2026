@@ -54,6 +54,7 @@ from intraday_recommendations import (
     get_intraday_recommendations,
     get_intraday_recommendation_summary,
     get_intraday_recommendation_rolling_summary,
+    get_intraday_recommendations,
     update_intraday_recommendation_outcomes,
 )
 
@@ -1247,6 +1248,126 @@ def monitor_intraday_recommendation_outcomes(expire_at_close=False):
     }
 
 
+def _report_number(value, prefix="$"):
+    """Format a finite numeric value; missing values remain N/A."""
+    if value is None:
+        return "N/A"
+    try:
+        number = float(value)
+        if not math.isfinite(number):
+            return "N/A"
+        return f"{prefix}{number:,.2f}"
+    except (TypeError, ValueError, OverflowError):
+        return "N/A"
+
+
+def _report_timestamp(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        return None
+    return value.astimezone(NEW_YORK)
+
+
+def _recommendation_details_text(session_date, report_time=None):
+    """Build per-symbol outcome diagnostics without changing strategy logic."""
+    rows = get_intraday_recommendations(session_date=session_date, limit=1000)
+    lines = [
+        "📋 RECOMMENDATION DETAILS",
+        "━━━━━━━━━━━━━━━━━━━━",
+    ]
+    if not rows:
+        lines.append("No BUY / STRONG BUY recommendations recorded.")
+        return lines
+
+    status_labels = {
+        "TARGET_HIT": "🎯 TARGET HIT",
+        "STOP_HIT": "🛑 STOP HIT",
+        "EXPIRED": "⌛ EXPIRED",
+        "ACTIVE": "🟡 ACTIVE / UNRESOLVED",
+    }
+    report_time = report_time or datetime.now(NEW_YORK)
+
+    for row in sorted(
+        rows,
+        key=lambda item: (
+            item.get("signal_at") or datetime.min.replace(tzinfo=NEW_YORK)
+        ),
+    ):
+        symbol = str(row.get("symbol") or "N/A").upper()
+        signal = str(row.get("signal") or "N/A").upper()
+        status = str(row.get("status") or "N/A").upper()
+        entry = row.get("entry_price")
+        high = row.get("highest_price")
+        low = row.get("lowest_price")
+
+        signal_at = _report_timestamp(row.get("signal_at"))
+        if status == "TARGET_HIT":
+            end_at = _report_timestamp(row.get("target_hit_at"))
+        elif status == "STOP_HIT":
+            end_at = _report_timestamp(row.get("stop_hit_at"))
+        elif status == "ACTIVE":
+            end_at = report_time
+        else:
+            end_at = _report_timestamp(row.get("updated_at"))
+
+        duration_text = "N/A"
+        if signal_at and end_at and end_at >= signal_at:
+            elapsed = int((end_at - signal_at).total_seconds() // 60)
+            duration_text = f"{elapsed} min"
+
+        mfe_text = "N/A"
+        mae_text = "N/A"
+        try:
+            entry_value = float(entry)
+            if math.isfinite(entry_value) and entry_value > 0:
+                if high is not None:
+                    high_value = float(high)
+                    if math.isfinite(high_value):
+                        mfe_text = f"{((high_value / entry_value) - 1) * 100:+.2f}%"
+                if low is not None:
+                    low_value = float(low)
+                    if math.isfinite(low_value):
+                        mae_text = f"{((low_value / entry_value) - 1) * 100:+.2f}%"
+        except (TypeError, ValueError, OverflowError):
+            pass
+
+        signal_time_text = signal_at.strftime("%H:%M ET") if signal_at else "N/A"
+        lines.extend([
+            f"• {symbol} — {signal}",
+            (
+                f"Entry: {_report_number(entry)} | "
+                f"Target: {_report_number(row.get('target_price'))} | "
+                f"Stop: {_report_number(row.get('stop_loss'))}"
+            ),
+            (
+                f"Signal: {signal_time_text} | "
+                f"Result: {status_labels.get(status, status)} | "
+                f"Duration: {duration_text}"
+            ),
+            (
+                f"Post-entry High: {_report_number(high)} "
+                f"(MFE {mfe_text}) | "
+                f"Low: {_report_number(low)} (MAE {mae_text})"
+            ),
+            "",
+        ])
+
+    lines.extend([
+        "MFE = maximum favorable move from entry.",
+        "MAE = maximum adverse move from entry.",
+        "N/A means the required price or timestamp was not recorded; it is not treated as zero.",
+    ])
+    return lines
+
+
 def _daily_report_summary_text(summary):
     lines = [
         "📊 INTRADAY — DAILY PERFORMANCE",
@@ -1434,6 +1555,9 @@ def send_intraday_daily_report():
             f"{total} recs | Targets {targets} | Stops {stops} | Success {rate}"
         )
 
+    message += "\\n\\n" + "\\n".join(
+        _recommendation_details_text(session_date, report_time=now)
+    )
     message += "\\n" + "\\n".join(rolling_sections)
 
     photo_sent = False
