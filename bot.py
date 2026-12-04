@@ -1285,6 +1285,12 @@ def update_recommendation_prices():
                         record["last_checked_session"] = day_text
                         continue
 
+                    # Track post-signal session extremes for the daily report.
+                    previous_high = float(record.get("highest_price") or entry)
+                    previous_low = float(record.get("lowest_price") or entry)
+                    record["highest_price"] = max(previous_high, high)
+                    record["lowest_price"] = min(previous_low, low)
+
                     record["current_price"] = close
                     record["price"] = close
 
@@ -2518,30 +2524,112 @@ def send_daily_performance_report():
             continue
 
     summary = get_recommendation_summary()
-    message = (
-        "📊 التقرير اليومي لأداء التوصيات\n"
-        "━━━━━━━━━━━━━━\n"
-        f"📅 التاريخ: {today_text}\n"
-        f"🆕 توصيات اليوم: {len(todays)}\n"
-        f"📂 إجمالي التوصيات: {summary['total']}\n"
-        f"🟢 النشطة: {summary['active']}\n"
-        f"🎯 حققت الهدف: {summary['target_hit']}\n"
-        f"🛑 حققت الوقف: {summary['stop_hit']}\n"
-        f"⏳ المنتهية: {summary['expired']}\n"
-        f"⚠️ الملتبسة: {summary['ambiguous']}\n"
-        f"🏆 نسبة النجاح المحسوبة: {summary['success_rate']:.2f}%\n"
-        "━━━━━━━━━━━━━━\n"
-        "نسبة النجاح تحتسب نتائج الهدف والوقف المغلقة فقط.\n"
-        "هذا تقرير متابعة افتراضية وليس سجلاً لصفقات منفذة."
-    )
+    lines = [
+        "📊 تقرير Swing Analytics V1",
+        "━━━━━━━━━━━━━━━━",
+        f"📅 التاريخ: {today_text} | بعد إغلاق السوق الأمريكي",
+        f"🆕 توصيات اليوم: {len(todays)}",
+        f"📂 الإجمالي: {summary['total']} | 🟢 نشطة: {summary['active']}",
+        f"🎯 الهدف: {summary['target_hit']} | 🛑 الوقف: {summary['stop_hit']}",
+        f"⏳ منتهية: {summary['expired']} | ⚠️ ملتبسة: {summary['ambiguous']}",
+        f"🏆 نسبة النجاح: {summary['success_rate']:.2f}%",
+        "━━━━━━━━━━━━━━━━",
+        "تفاصيل التوصيات (الأسعار بالدولار):",
+    ]
+
+    status_labels = {
+        "ACTIVE": "🟢 نشطة",
+        "TARGET_HIT": "🎯 تحقق الهدف",
+        "STOP_HIT": "🛑 وقف الخسارة",
+        "EXPIRED": "⏳ منتهية",
+        "AMBIGUOUS": "⚠️ ملتبسة",
+    }
+
+    for record in records:
+        symbol = str(record.get("symbol", "N/A")).upper()
+        status = str(record.get("status", "UNKNOWN")).upper()
+        entry = float(record.get("entry_price") or 0)
+        target = float(record.get("target_price") or 0)
+        stop = float(record.get("stop_price") or 0)
+        current = float(record.get("current_price") or 0)
+        highest = record.get("highest_price")
+        lowest = record.get("lowest_price")
+        result_pct = float(record.get("profit_loss_pct") or 0)
+
+        max_gain = (
+            (float(highest) / entry - 1) * 100
+            if highest is not None and entry > 0 else None
+        )
+        max_drawdown = (
+            (float(lowest) / entry - 1) * 100
+            if lowest is not None and entry > 0 else None
+        )
+        remaining_to_target = (
+            max((target / current - 1) * 100, 0)
+            if target > 0 and current > 0 and status == "ACTIVE"
+            else 0 if status == "TARGET_HIT" else None
+        )
+
+        created_text = "N/A"
+        try:
+            created = pd.Timestamp(record.get("created_at"))
+            if created.tzinfo is None:
+                created = created.tz_localize("UTC")
+            created_text = created.tz_convert(NY).strftime("%m-%d %H:%M")
+        except Exception:
+            pass
+
+        lines.extend([
+            "",
+            f"📌 {symbol} — {status_labels.get(status, status)}",
+            f"📅 {created_text} NY | دخول \${entry:.2f} | هدف \${target:.2f} | وقف \${stop:.2f}",
+            f"📈 أعلى: \${float(highest):.2f} ({max_gain:+.2f}%)" if max_gain is not None else "📈 أعلى: N/A",
+            f"📉 أدنى: \${float(lowest):.2f} ({max_drawdown:+.2f}%)" if max_drawdown is not None else "📉 أدنى: N/A",
+            f"💵 الحالي: \${current:.2f} | الأداء: {result_pct:+.2f}%",
+            (
+                f"🎯 المتبقي للهدف: {remaining_to_target:.2f}%"
+                if remaining_to_target is not None
+                else "🎯 المتبقي للهدف: N/A"
+            ),
+            f"⏳ الصلاحية المتبقية: {int(record.get('days_remaining', 0))} جلسة تداول",
+        ])
+
+    lines.extend([
+        "",
+        "━━━━━━━━━━━━━━━━",
+        "الأداء متابعة افتراضية للتوصيات وليس سجلاً لصفقات منفذة.",
+    ])
+
+    # Telegram messages must stay below the platform's message-size limit.
+    chunks = []
+    current_chunk = ""
+    for line in lines:
+        candidate = f"{current_chunk}\n{line}" if current_chunk else line
+        if len(candidate) > 3800:
+            if current_chunk:
+                chunks.append(current_chunk)
+            current_chunk = line
+        else:
+            current_chunk = candidate
+    if current_chunk:
+        chunks.append(current_chunk)
 
     sent = 0
     for chat_id in list(chat_ids):
-        result = send_message(chat_id, message)
-        if result and result.get("ok"):
+        chat_sent = True
+        for chunk in chunks:
+            result = send_message(chat_id, chunk)
+            if not result or not result.get("ok"):
+                chat_sent = False
+                break
+        if chat_sent:
             sent += 1
 
-    logger.info("Daily performance report sent to %s chats", sent)
+    logger.info(
+        "Swing Analytics daily Telegram report sent to %s chats; chunks=%s",
+        sent,
+        len(chunks),
+    )
     return sent
 
 
