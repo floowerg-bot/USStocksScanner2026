@@ -1302,8 +1302,8 @@ def _daily_report_summary_text(summary):
     return "\n".join(lines)
 
 
-def create_intraday_daily_report_image(summary):
-    """Render the daily outcome report in the same dark card style as scan reports."""
+def create_intraday_daily_report_image(summary, finalized=True):
+    """Render the outcome report in the same dark card style as scan reports."""
     width, margin, gap = 1200, 38, 20
     background, panel = "#101827", "#1D2A3B"
     white, muted, blue = "#F4F7FB", "#B8C5D6", "#65C8FF"
@@ -1342,7 +1342,8 @@ def create_intraday_daily_report_image(summary):
 
     y = margin
     card(y, 150)
-    txt(68, y + 25, "INTRADAY DAILY PERFORMANCE", blue, title)
+    report_title = "INTRADAY DAILY PERFORMANCE" if finalized else "INTRADAY PERFORMANCE SNAPSHOT"
+    txt(68, y + 25, report_title, blue, title)
     txt(70, y + 91, f"SESSION: {summary.get('session_date', 'N/A')}  |  NEW YORK", muted, label)
     y += 170
 
@@ -1388,12 +1389,19 @@ def send_intraday_daily_report():
     if now.weekday() >= 5:
         return {"success": False, "reason": "Weekend"}
 
-    monitor_result = monitor_intraday_recommendation_outcomes(
-        expire_at_close=True,
-    )
     session_date = now.date()
+    finalized = (now.hour * 60 + now.minute) >= (16 * 60 + 10)
+    monitor_result = monitor_intraday_recommendation_outcomes(
+        expire_at_close=finalized,
+    )
     summary = get_intraday_recommendation_summary(session_date)
     message = _daily_report_summary_text(summary)
+    if not finalized:
+        message = (
+            "⏳ LIVE SNAPSHOT — السوق لم يُغلق بعد؛ "
+            "التوصيات النشطة لم تُنهَ صلاحيتها.\\n\\n"
+            + message
+        )
 
     rolling_sections = [
         "",
@@ -1430,7 +1438,7 @@ def send_intraday_daily_report():
 
     photo_sent = False
     try:
-        photo = create_intraday_daily_report_image(summary)
+        photo = create_intraday_daily_report_image(summary, finalized=finalized)
         photo_sent = send_telegram_photo(
             photo,
             caption=f"INTRADAY DAILY PERFORMANCE | {session_date}",
