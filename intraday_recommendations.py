@@ -633,6 +633,7 @@ def get_intraday_recommendation_summary(
 def update_intraday_recommendation_outcomes(
     bars_by_symbol,
     expire_symbols=None,
+    session_date=None,
 ):
     """
     Update BUY recommendation outcomes from chronological 1-minute bars.
@@ -652,6 +653,7 @@ def update_intraday_recommendation_outcomes(
 
     active_rows = get_intraday_recommendations(
         status="ACTIVE",
+        session_date=session_date,
         limit=1000,
     )
 
