@@ -407,14 +407,51 @@ def handle_telegram_message(message):
             "الأوامر المتاحة:\n"
             "/start - فتح القائمة\n"
             "/menu - عرض القائمة\n"
-            "/health - حالة الخدمة\n\n"
+            "/health - حالة الخدمة\n"
+            "/testphoto - إرسال صورة تجريبية للتقرير اليومي\n\n"
             "Available commands:\n"
             "/start - Open menu\n"
             "/menu - Show menu\n"
-            "/health - Service status",
+            "/health - Service status\n"
+            "/testphoto - Send a sample daily report image",
             chat_id=chat_id,
             reply_markup=telegram_main_keyboard(),
         )
+        return
+
+    if text.split("@", 1)[0] == "/testphoto":
+        sample_summary = {
+            "session_date": datetime.now(NEW_YORK).date().isoformat(),
+            "STRONG BUY": {
+                "total": 2, "TARGET_HIT": 1, "STOP_HIT": 0,
+                "ACTIVE": 1, "EXPIRED": 0,
+            },
+            "BUY": {
+                "total": 1, "TARGET_HIT": 0, "STOP_HIT": 1,
+                "ACTIVE": 0, "EXPIRED": 0,
+            },
+        }
+        try:
+            photo = create_intraday_daily_report_image(
+                sample_summary,
+                finalized=True,
+            )
+            sent = send_telegram_photo(
+                photo,
+                caption="🧪 TEST IMAGE — sample layout only; not real trading performance.",
+                chat_id=chat_id,
+            )
+        except Exception:
+            logger.exception("Intraday Telegram test image failed.")
+            sent = False
+
+        if not sent:
+            send_telegram_message(
+                "تعذر إرسال الصورة التجريبية. راجع سجل تشغيل Intraday.",
+                chat_id=chat_id,
+            )
+        else:
+            logger.info("Intraday test image sent successfully.")
         return
 
     action = MENU_ITEMS.get(text)
