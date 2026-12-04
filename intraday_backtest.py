@@ -1,4 +1,3 @@
-
 """INTRADAY PRECISION V1 - HISTORICAL BACKTEST (READ ONLY)
 
 Standalone research tool. It does not import or modify the live engine and
@@ -965,15 +964,19 @@ def _trade_metrics(
             3,
         ),
     }
-
-
-def _portfolio_equity_for_entries(
+    def _portfolio_equity_for_entries(
     timestamp: pd.Timestamp,
     cash: float,
     positions: Dict[str, Position],
     signals: Dict[str, pd.DataFrame],
 ) -> float:
-    """Recalculate cash plus current marked value of all open positions."""
+    """
+    Calculate portfolio equity at the beginning of the entry minute.
+
+    Use the current bar Open when available, because entries execute
+    at that Open. If no current bar exists for a held symbol, use
+    its most recent available Close.
+    """
     equity = float(cash)
 
     for symbol, position in positions.items():
@@ -981,7 +984,7 @@ def _portfolio_equity_for_entries(
 
         if timestamp in frame.index:
             mark_price = float(
-                frame.at[timestamp, "Close"]
+                frame.at[timestamp, "Open"]
             )
         else:
             prior_rows = frame.loc[
