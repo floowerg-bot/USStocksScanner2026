@@ -209,6 +209,31 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertTrue(record.get("closed_at"))
         self.assertTrue(record.get("result_date"))
 
+    def test_history_shows_zero_remaining_for_previously_closed_recommendation(self):
+        closed_record = {
+            "symbol": "IBM",
+            "status": "TARGET_HIT",
+            "entry_price": 245.24,
+            "current_price": 269.76,
+            "target_price": 269.76,
+            "stop_price": 232.98,
+            "profit_loss_pct": 10.0,
+            "trading_days_elapsed": 2,
+            "valid_trading_days": 6,
+            "days_remaining": 4,
+            "created_at": "2026-12-01T15:00:00+00:00",
+        }
+
+        with (
+            patch.object(bot, "load_recommendations", return_value=[closed_record]),
+            patch.object(bot, "send_message") as send,
+        ):
+            bot.handle_recommendations("test-chat")
+
+        message = send.call_args[0][1]
+        self.assertIn("المتبقي: 0", message)
+        self.assertNotIn("/extend", message)
+
     def test_incomplete_universe_scan_does_not_issue_recommendations(self):
         universe = {symbol: ["NASDAQ-100"] for symbol in ["AAA", "BBB", "CCC", "DDD", "EEE"]}
         analyzed = {
