@@ -2245,7 +2245,8 @@ def handle_recommendations(chat_id):
         )
 
         if (
-            status == "ACTIVE"
+            is_admin(chat_id)
+            and status == "ACTIVE"
             and int(record.get("extension_count", 0)) < 1
         ):
             message += (
