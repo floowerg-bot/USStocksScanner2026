@@ -502,6 +502,7 @@ class TestIntradayRecommendationOutcomes(unittest.TestCase):
             "id": 77,
             "symbol": "AAPL",
             "signal_at": self.signal_at,
+            "entry_price": 250.0,
             "target_price": 255.0,
             "stop_loss": 247.5,
             "highest_price": 250.0,
