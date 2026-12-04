@@ -1,6 +1,6 @@
 
 """
-INTRADAY APP V1.3
+INTRADAY APP V1.4
 
 Professional Telegram presentation:
 Dashboard + Stock Cards.
@@ -17,7 +17,8 @@ Adds:
 - Independent Intraday recommendation persistence
 - BUY and STRONG BUY only
 - Recommendation storage failures do not block Telegram reports
-- Protected Telegram connection test endpoint
+- Protected Telegram connection test endpoint using INTRADAY_SHARED_SECRET
+- Correct trade-level display
 
 SCHEDULER:
 - Session baseline: 09:25 New York time
@@ -165,6 +166,24 @@ def format_stock_card(item):
     symbol = item.get("symbol", "UNKNOWN")
     signal = item.get("signal", "UNKNOWN")
 
+    # Trade levels are stored by the engine under trade_levels.
+    levels = item.get("trade_levels")
+
+    if not isinstance(levels, dict):
+        levels = {}
+
+    entry = item.get("entry_price")
+    if entry is None:
+        entry = levels.get("entry")
+
+    target = item.get("target_price")
+    if target is None:
+        target = levels.get("target")
+
+    stop = item.get("stop_price")
+    if stop is None:
+        stop = levels.get("stop_loss")
+
     lines = [
         "━━━━━━━━━━━━━━━━",
         f"📌 {symbol}",
@@ -173,9 +192,9 @@ def format_stock_card(item):
         f"Score: {display_value(item.get('score'))}/100",
         "",
         f"💵 Current Price: {display_price(item.get('price'))}",
-        f"🎯 Entry: {display_price(item.get('entry_price'))}",
-        f"🏁 Target: {display_price(item.get('target_price'))}",
-        f"🛑 Stop Loss: {display_price(item.get('stop_price'))}",
+        f"🎯 Entry: {display_price(entry)}",
+        f"🏁 Target: {display_price(target)}",
+        f"🛑 Stop Loss: {display_price(stop)}",
         "",
         f"📊 VWAP: {display_price(item.get('vwap'))}",
         f"RSI: {display_value(item.get('rsi'))}",
@@ -516,30 +535,36 @@ def manual_scan():
 
 
 # ==========================================================
-# TELEGRAM CONNECTION TEST
+# PROTECTED TELEGRAM CONNECTION TEST
 # ==========================================================
 
 @app.route("/telegram/test", methods=["POST"])
 def telegram_test():
 
-    if not TELEGRAM_BOT_TOKEN:
+    if not INTRADAY_SHARED_SECRET:
         return jsonify({
             "success": False,
-            "error": "Telegram bot token is not configured.",
+            "error": "Server secret is not configured.",
         }), 503
 
-    supplied_token = request.headers.get(
-        "X-Telegram-Test-Token", ""
+    supplied_secret = request.headers.get(
+        "X-Intraday-Secret", ""
     )
 
     if not hmac.compare_digest(
-        supplied_token,
-        TELEGRAM_BOT_TOKEN,
+        supplied_secret,
+        INTRADAY_SHARED_SECRET,
     ):
         return jsonify({
             "success": False,
             "error": "Unauthorized.",
         }), 401
+
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return jsonify({
+            "success": False,
+            "error": "Telegram credentials are not configured.",
+        }), 503
 
     sent = send_telegram_message(
         "✅ Intraday Intelligence Telegram connection test\n"
@@ -569,7 +594,7 @@ def health():
 
     return jsonify({
         "service": "Intraday",
-        "version": "1.3",
+        "version": "1.4",
         "status": "running",
         "execution_mode": "READ_ONLY",
         "orders_submitted": 0,
