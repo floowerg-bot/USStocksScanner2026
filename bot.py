@@ -2582,10 +2582,10 @@ def send_daily_performance_report():
         lines.extend([
             "",
             f"📌 {symbol} — {status_labels.get(status, status)}",
-            f"📅 {created_text} NY | دخول \${entry:.2f} | هدف \${target:.2f} | وقف \${stop:.2f}",
-            f"📈 أعلى: \${float(highest):.2f} ({max_gain:+.2f}%)" if max_gain is not None else "📈 أعلى: N/A",
-            f"📉 أدنى: \${float(lowest):.2f} ({max_drawdown:+.2f}%)" if max_drawdown is not None else "📉 أدنى: N/A",
-            f"💵 الحالي: \${current:.2f} | الأداء: {result_pct:+.2f}%",
+            f"📅 {created_text} NY | دخول ${entry:.2f} | هدف ${target:.2f} | وقف ${stop:.2f}",
+            f"📈 أعلى: ${float(highest):.2f} ({max_gain:+.2f}%)" if max_gain is not None else "📈 أعلى: N/A",
+            f"📉 أدنى: ${float(lowest):.2f} ({max_drawdown:+.2f}%)" if max_drawdown is not None else "📉 أدنى: N/A",
+            f"💵 الحالي: ${current:.2f} | الأداء: {result_pct:+.2f}%",
             (
                 f"🎯 المتبقي للهدف: {remaining_to_target:.2f}%"
                 if remaining_to_target is not None
