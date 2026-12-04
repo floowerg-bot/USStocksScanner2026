@@ -624,3 +624,130 @@ def get_intraday_recommendation_summary(
             summary[signal][status] += total
 
     return summary
+
+
+# ==========================================================
+# OUTCOME TRACKING
+# ==========================================================
+
+def update_intraday_recommendation_outcomes(
+    bars_by_symbol,
+    expire_symbols=None,
+):
+    """
+    Update BUY recommendation outcomes from chronological 1-minute bars.
+
+    If target and stop are both touched in the same candle, STOP_HIT
+    wins conservatively because the intrabar sequence is unknowable.
+    Only symbols whose bars were successfully retrieved may be expired.
+    """
+    if not isinstance(bars_by_symbol, dict):
+        raise ValueError("bars_by_symbol must be a dictionary")
+
+    expire_symbols = {
+        str(symbol).strip().upper()
+        for symbol in (expire_symbols or [])
+        if isinstance(symbol, str) and symbol.strip()
+    }
+
+    active_rows = get_intraday_recommendations(
+        status="ACTIVE",
+        limit=1000,
+    )
+
+    updated = {"TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0, "observed": 0}
+
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            for row in active_rows:
+                symbol = str(row["symbol"]).upper()
+                bars = bars_by_symbol.get(symbol, [])
+                signal_at = row["signal_at"]
+                if isinstance(signal_at, str):
+                    signal_at = datetime.fromisoformat(
+                        signal_at.replace("Z", "+00:00")
+                    )
+
+                entry_high = row.get("highest_price")
+                entry_low = row.get("lowest_price")
+                last_price = row.get("last_price")
+                status = None
+                hit_at = None
+
+                for bar in bars:
+                    stamp = bar.get("timestamp")
+                    if isinstance(stamp, str):
+                        stamp = datetime.fromisoformat(
+                            stamp.replace("Z", "+00:00")
+                        )
+                    if not isinstance(stamp, datetime) or stamp.tzinfo is None:
+                        continue
+                    if stamp <= signal_at:
+                        continue
+
+                    high = _positive_number(bar.get("high"), "bar high")
+                    low = _positive_number(bar.get("low"), "bar low")
+                    close = _positive_number(bar.get("close"), "bar close")
+
+                    entry_high = high if entry_high is None else max(float(entry_high), high)
+                    entry_low = low if entry_low is None else min(float(entry_low), low)
+                    last_price = close
+
+                    target_hit = high >= float(row["target_price"])
+                    stop_hit = low <= float(row["stop_loss"])
+
+                    if target_hit or stop_hit:
+                        # Conservative tie-break when both levels fall in one bar.
+                        status = "STOP_HIT" if stop_hit else "TARGET_HIT"
+                        hit_at = stamp
+                        break
+
+                if status:
+                    cur.execute(
+                        """
+                        UPDATE intraday_recommendations
+                        SET status = %s,
+                            highest_price = %s,
+                            lowest_price = %s,
+                            last_price = %s,
+                            target_hit_at = CASE WHEN %s = 'TARGET_HIT' THEN %s ELSE target_hit_at END,
+                            stop_hit_at = CASE WHEN %s = 'STOP_HIT' THEN %s ELSE stop_hit_at END,
+                            updated_at = NOW()
+                        WHERE id = %s AND status = 'ACTIVE'
+                        """,
+                        (
+                            status, entry_high, entry_low, last_price,
+                            status, hit_at, status, hit_at, row["id"],
+                        ),
+                    )
+                    if cur.rowcount:
+                        updated[status] += 1
+                else:
+                    if bars:
+                        cur.execute(
+                            """
+                            UPDATE intraday_recommendations
+                            SET highest_price = %s,
+                                lowest_price = %s,
+                                last_price = %s,
+                                updated_at = NOW()
+                            WHERE id = %s AND status = 'ACTIVE'
+                            """,
+                            (entry_high, entry_low, last_price, row["id"]),
+                        )
+                        if cur.rowcount:
+                            updated["observed"] += 1
+
+                    if symbol in expire_symbols:
+                        cur.execute(
+                            """
+                            UPDATE intraday_recommendations
+                            SET status = 'EXPIRED', updated_at = NOW()
+                            WHERE id = %s AND status = 'ACTIVE'
+                            """,
+                            (row["id"],),
+                        )
+                        if cur.rowcount:
+                            updated["EXPIRED"] += 1
+
+    return {"success": True, **updated}
