@@ -1414,8 +1414,9 @@ def send_intraday_daily_report():
         resolved = targets + stops
         rate = f"{targets / resolved * 100:.1f}%" if resolved else "N/A"
         rolling_sections.append(
-            f"Last {period} trading days "
-            f"({rolling.get('sessions_count', 0)} sessions): "
+            f"Latest {period} sessions with recommendations "
+            f"({rolling.get('sessions_count', 0)} sessions, "
+            f"{rolling.get('from_date') or 'N/A'} to {rolling.get('to_date') or 'N/A'}): "
             f"{total} recs | Targets {targets} | Stops {stops} | Success {rate}"
         )
 
