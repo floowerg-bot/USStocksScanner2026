@@ -1,0 +1,136 @@
+name: One-time Intraday Neon Data Transfer
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_transfer:
+        description: "Type TRANSFER_INTRADAY_96 to confirm copying the three Intraday tables"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intraday-neon-one-time-transfer
+  cancel-in-progress: false
+
+jobs:
+  transfer:
+    if: ${{ inputs.confirm_transfer == 'TRANSFER_INTRADAY_96' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PostgreSQL driver
+        run: python -m pip install "psycopg[binary]==3.2.12"
+
+      - name: Copy and verify Intraday records
+        env:
+          SOURCE_DATABASE_URL: ${{ secrets.INTRADAY_OLD_DATABASE_URL }}
+          TARGET_DATABASE_URL: ${{ secrets.INTRADAY_NEW_DATABASE_URL }}
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          import psycopg
+          from psycopg import sql
+
+          EXPECTED = {
+              "intraday_sessions": 2,
+              "intraday_equity_snapshots": 82,
+              "intraday_recommendations": 12,
+          }
+          TABLES = (
+              "intraday_sessions",
+              "intraday_equity_snapshots",
+              "intraday_recommendations",
+          )
+
+          source_url = os.environ.get("SOURCE_DATABASE_URL")
+          target_url = os.environ.get("TARGET_DATABASE_URL")
+          if not source_url or not target_url:
+              raise SystemExit("Required GitHub Actions secrets are missing.")
+
+          source = psycopg.connect(source_url)
+          target = psycopg.connect(target_url)
+
+          try:
+              with source.cursor() as src, target.cursor() as dst:
+                  src.execute("SET TRANSACTION READ ONLY")
+
+                  source_counts = {}
+                  target_counts = {}
+                  for table in TABLES:
+                      ident = sql.Identifier("public", table)
+                      src.execute(sql.SQL("SELECT COUNT(*) FROM {}").format(ident))
+                      source_counts[table] = src.fetchone()[0]
+                      dst.execute(sql.SQL("SELECT COUNT(*) FROM {}").format(ident))
+                      target_counts[table] = dst.fetchone()[0]
+
+                  if source_counts != EXPECTED:
+                      raise RuntimeError(
+                          f"Source counts differ from the reviewed baseline: {source_counts}"
+                      )
+                  if any(target_counts.values()):
+                      raise RuntimeError(
+                          f"Target tables are not empty; refusing to copy: {target_counts}"
+                      )
+
+                  for table in TABLES:
+                      ident = sql.Identifier("public", table)
+                      src.execute(sql.SQL("SELECT * FROM {}").format(ident))
+                      columns = [desc.name for desc in src.description]
+                      rows = src.fetchall()
+
+                      if len(rows) != EXPECTED[table]:
+                          raise RuntimeError(f"Unexpected row count while reading {table}")
+
+                      if rows:
+                          insert = sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
+                              ident,
+                              sql.SQL(", ").join(map(sql.Identifier, columns)),
+                              sql.SQL(", ").join(sql.Placeholder() for _ in columns),
+                          )
+                          dst.executemany(insert, rows)
+
+                      if "id" in columns:
+                          seq = f"public.{table}_id_seq"
+                          dst.execute(
+                              "SELECT setval(%s, COALESCE((SELECT MAX(id) FROM "
+                              + '"public"."'
+                              + table
+                              + '"), 1), EXISTS (SELECT 1 FROM "public"."'
+                              + table
+                              + '"))',
+                              (seq,),
+                          )
+
+                  for table, expected in EXPECTED.items():
+                      dst.execute(
+                          sql.SQL("SELECT COUNT(*) FROM {}").format(
+                              sql.Identifier("public", table)
+                          )
+                      )
+                      actual = dst.fetchone()[0]
+                      if actual != expected:
+                          raise RuntimeError(
+                              f"Verification failed for {table}: expected {expected}, got {actual}"
+                          )
+
+              target.commit()
+              print("TRANSFER VERIFIED")
+              for table, count in EXPECTED.items():
+                  print(f"{table}: {count}")
+              print(f"TOTAL: {sum(EXPECTED.values())}")
+          except Exception:
+              target.rollback()
+              raise
+          finally:
+              source.close()
+              target.close()
+          PY
