@@ -6,6 +6,9 @@ import logging
 import threading
 import time
 import uuid
+import io
+
+from PIL import Image, ImageDraw, ImageFont
 
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
@@ -42,6 +45,7 @@ TELEGRAM_API = (
 TELEGRAM_WEBHOOK_SECRET = os.getenv(
     "TELEGRAM_WEBHOOK_SECRET", ""
 ).strip()
+TELEGRAM_OWNER_ID = os.getenv("TELEGRAM_OWNER_ID", "").strip()
 
 MIZAN_URL = "https://askmizan.com/api/v1/screen/{}"
 
@@ -117,6 +121,8 @@ def normalize_record(record):
 
     r.setdefault("price", entry)
     r.setdefault("current_price", entry)
+    r.setdefault("highest_price", entry if entry > 0 else None)
+    r.setdefault("lowest_price", entry if entry > 0 else None)
 
     r.setdefault("target_pct", 10.0)
     r.setdefault("stop_pct", 5.0)
@@ -456,6 +462,7 @@ WATCH_STATE_FILE = "watch_alert_state.json"
 WATCH_SCHEDULE_FILE = "watch_schedule.json"
 LANGUAGE_FILE = "user_languages.json"
 PENDING_ANALYSIS_FILE = "pending_analysis.json"
+ADMIN_FILE = "admin_chat_ids.json"
 
 
 STATE_CACHE = None
@@ -522,6 +529,7 @@ watch_alert_state = load_json(WATCH_STATE_FILE, {})
 watch_schedule = load_json(WATCH_SCHEDULE_FILE, {})
 user_languages = load_json(LANGUAGE_FILE, {})
 pending_analysis = load_json(PENDING_ANALYSIS_FILE, {})
+admin_chat_ids = load_json(ADMIN_FILE, [])
 
 latest_results = {}
 
@@ -588,6 +596,45 @@ def register_chat(chat_id):
     if value not in chat_ids:
         chat_ids.append(value)
         save_json(CHAT_FILE, chat_ids)
+
+
+def role_of(chat_id):
+    value = str(chat_id)
+    if TELEGRAM_OWNER_ID and value == TELEGRAM_OWNER_ID:
+        return "OWNER"
+    if value in {str(item) for item in admin_chat_ids}:
+        return "ADMIN"
+    return "USER"
+
+
+def is_admin(chat_id):
+    return role_of(chat_id) in ("OWNER", "ADMIN")
+
+
+def is_owner(chat_id):
+    return role_of(chat_id) == "OWNER"
+
+
+def add_admin(chat_id):
+    value = str(chat_id).strip()
+    if not value or value == TELEGRAM_OWNER_ID:
+        return False
+    if value not in {str(item) for item in admin_chat_ids}:
+        admin_chat_ids.append(value)
+        save_json(ADMIN_FILE, admin_chat_ids)
+    return True
+
+
+def remove_admin(chat_id):
+    value = str(chat_id).strip()
+    if not value or value == TELEGRAM_OWNER_ID:
+        return False
+    updated = [str(item) for item in admin_chat_ids if str(item) != value]
+    if len(updated) == len(admin_chat_ids):
+        return False
+    admin_chat_ids[:] = updated
+    save_json(ADMIN_FILE, admin_chat_ids)
+    return True
 
 
 def broadcast(message):
@@ -2510,6 +2557,86 @@ def handle_update(update):
             handle_start(chat)
             return
 
+        if command == "/role":
+            send_message(chat, f"صلاحيتك الحالية: {role_of(chat)}")
+            return
+
+        if command == "/addadmin":
+            if not is_owner(chat):
+                send_message(chat, "⛔ هذا الأمر متاح للمالك فقط.")
+                return
+            parts = text.split()
+            if len(parts) != 2 or not parts[1].lstrip("-").isdigit():
+                send_message(chat, "الاستخدام: /addadmin TELEGRAM_CHAT_ID")
+                return
+            if add_admin(parts[1]):
+                send_message(chat, f"✅ تم منح صلاحية Admin للحساب {parts[1]}.")
+            else:
+                send_message(chat, "⚠️ تعذر إضافة الحساب.")
+            return
+
+        if command == "/removeadmin":
+            if not is_owner(chat):
+                send_message(chat, "⛔ هذا الأمر متاح للمالك فقط.")
+                return
+            parts = text.split()
+            if len(parts) != 2:
+                send_message(chat, "الاستخدام: /removeadmin TELEGRAM_CHAT_ID")
+                return
+            if remove_admin(parts[1]):
+                send_message(chat, f"✅ تم سحب صلاحية Admin من الحساب {parts[1]}.")
+            else:
+                send_message(chat, "⚠️ الحساب غير موجود ضمن المديرين أو لا يمكن سحب صلاحية المالك.")
+            return
+
+        if command == "/testphoto":
+            if not is_admin(chat):
+                send_message(chat, "⛔ هذا الأمر متاح للمالك والمدير فقط.")
+                return
+            sample_summary = {
+                "total": 3, "active": 1, "target_hit": 1,
+                "stop_hit": 1, "expired": 0, "ambiguous": 0,
+                "success_rate": 50.0,
+            }
+            sample_records = [
+                {
+                    "symbol": "AAPL", "signal": "STRONG BUY",
+                    "status": "TARGET_HIT", "entry_price": 250.00,
+                    "current_price": 275.00, "result_price": 275.00,
+                    "highest_price": 278.40, "target_price": 275.00,
+                    "stop_price": 237.50, "days_remaining": 0,
+                },
+                {
+                    "symbol": "NVDA", "signal": "STRONG BUY",
+                    "status": "ACTIVE", "entry_price": 180.00,
+                    "current_price": 183.20, "highest_price": 186.10,
+                    "target_price": 198.00, "stop_price": 171.00,
+                    "days_remaining": 4,
+                },
+                {
+                    "symbol": "MSFT", "signal": "STRONG BUY",
+                    "status": "STOP_HIT", "entry_price": 420.00,
+                    "current_price": 399.00, "result_price": 399.00,
+                    "highest_price": 423.50, "target_price": 462.00,
+                    "stop_price": 399.00, "days_remaining": 0,
+                },
+            ]
+            try:
+                photo = create_swing_daily_report_image(
+                    sample_records, sample_summary,
+                    datetime.now(NY).date().isoformat(),
+                )
+                sent = send_telegram_photo(
+                    photo, "🧪 SWING TEST IMAGE — sample data only.",
+                    chat,
+                )
+            except Exception:
+                logger.exception("Swing test image generation failed")
+                sent = False
+            if not sent:
+                send_message(chat, "تعذر إرسال الصورة التجريبية. راجع سجلات Render.")
+            return
+
         if (
             command == "/scan"
             or text in ("🔎 فحص السوق", "🔎 Scan Market")
@@ -2521,6 +2648,9 @@ def handle_update(update):
             command == "/status"
             or text in ("📈 حالة البوت", "📈 Bot Status")
         ):
+            if not is_admin(chat):
+                send_message(chat, "⛔ تفاصيل حالة النظام متاحة للمالك والمدير فقط.")
+                return
             register_chat(chat)
             handle_status(chat)
             return
@@ -2550,6 +2680,10 @@ def handle_update(update):
             return
 
         if command == "/extend":
+
+            if not is_admin(chat):
+                send_message(chat, "⛔ تمديد التوصيات متاح للمالك والمدير فقط.")
+                return
 
             parts = text.split()
 
@@ -2605,6 +2739,141 @@ def handle_update(update):
 
     except Exception:
         logger.exception("Telegram update handling failed")
+
+
+def create_swing_daily_report_image(records, summary, session_date):
+    """Render a Swing-only daily report image; sample data is never persisted."""
+    width, margin, gap = 1200, 38, 18
+    background, panel = "#FFFFFF", "#F3F6FA"
+    ink, muted, blue = "#17212F", "#667085", "#1677C8"
+    green, red, yellow = "#168A50", "#D64545", "#B7791F"
+
+    def font(size, bold=False):
+        path = (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+            if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        )
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            return ImageFont.load_default()
+
+    title_font = font(38, True)
+    section_font = font(27, True)
+    label_font = font(21, True)
+    body_font = font(19)
+    small_font = font(17)
+    value_font = font(34, True)
+
+    def number(value):
+        try:
+            parsed = float(value)
+            return parsed if pd.notna(parsed) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def money(value):
+        parsed = number(value)
+        return f"${parsed:,.2f}" if parsed is not None else "N/A"
+
+    rows = [dict(row) for row in records if isinstance(row, dict)]
+    rows.sort(
+        key=lambda row: (
+            0 if str(row.get("signal", "STRONG BUY")).upper() == "STRONG BUY" else 1,
+            -float(row.get("profit_loss_pct") or 0),
+        )
+    )
+    rows = rows[:8]
+
+    row_height = 128
+    header_h, summary_h, footer_h = 130, 170, 75
+    detail_h = 65 + max(1, len(rows)) * row_height
+    height = margin + header_h + gap + summary_h + gap + detail_h + gap + footer_h + margin
+    image = Image.new("RGB", (width, height), background)
+    draw = ImageDraw.Draw(image)
+
+    def card(y, h, fill=panel):
+        draw.rounded_rectangle((margin, y, width-margin, y+h), radius=22, fill=fill)
+
+    def txt(x, y, value, color=ink, face=body_font):
+        draw.text((x, y), str(value), fill=color, font=face)
+
+    y = margin
+    card(y, header_h, "#EEF5FC")
+    txt(66, y+22, "SWING DAILY PERFORMANCE", blue, title_font)
+    txt(68, y+82, f"SESSION: {session_date}  |  NASDAQ-100 + DOW JONES", muted, label_font)
+    y += header_h + gap
+
+    card(y, summary_h)
+    txt(66, y+18, "RECOMMENDATION SUMMARY", blue, section_font)
+    summary_items = [
+        ("TOTAL", summary.get("total", 0), blue),
+        ("ACTIVE", summary.get("active", 0), yellow),
+        ("TARGET HIT", summary.get("target_hit", 0), green),
+        ("STOP HIT", summary.get("stop_hit", 0), red),
+    ]
+    cell_w = (width - 2*margin - 40) // 4
+    for idx, (label, value, color) in enumerate(summary_items):
+        x = 66 + idx * cell_w
+        txt(x, y+78, label, color, small_font)
+        txt(x, y+108, value, ink, value_font)
+    txt(66, y+145, f"Success rate: {float(summary.get('success_rate', 0)):.2f}%  |  Expired: {summary.get('expired', 0)}  |  Ambiguous: {summary.get('ambiguous', 0)}", muted, small_font)
+    y += summary_h + gap
+
+    card(y, detail_h)
+    txt(66, y+16, "RANKED RECOMMENDATIONS", blue, section_font)
+    if not rows:
+        txt(70, y+88, "No recommendations recorded.", muted, body_font)
+    else:
+        for idx, row in enumerate(rows):
+            row_y = y + 65 + idx * row_height
+            if idx:
+                draw.line((66, row_y-8, width-66, row_y-8), fill="#D9E1EA", width=2)
+            symbol = str(row.get("symbol") or "N/A").upper()[:12]
+            status = str(row.get("status") or "ACTIVE").upper()
+            entry = number(row.get("entry_price"))
+            current = number(row.get("current_price", row.get("price")))
+            highest = number(row.get("highest_price"))
+            result_price = number(row.get("result_price"))
+            current_pct = ((current / entry)-1)*100 if entry and current is not None else None
+            realized_pct = ((result_price / entry)-1)*100 if entry and result_price is not None else None
+            status_color = green if status == "TARGET_HIT" else red if status == "STOP_HIT" else yellow if status == "ACTIVE" else muted
+            days = 0 if status != "ACTIVE" else int(row.get("days_remaining", 0) or 0)
+            txt(70, row_y, f"{idx+1}. {symbol}", ink, label_font)
+            txt(330, row_y+2, status, status_color, label_font)
+            txt(720, row_y+2, f"Days left: {days}", muted, small_font)
+            txt(70, row_y+36, f"Entry {money(entry)}   Current/Exit {money(current)}   High {money(highest)}", muted, small_font)
+            txt(70, row_y+66, f"Target {money(row.get('target_price'))}   Stop {money(row.get('stop_price'))}", muted, small_font)
+            current_text = f"{current_pct:+.2f}%" if current_pct is not None else "N/A"
+            realized_text = f"{realized_pct:+.2f}%" if realized_pct is not None else "—"
+            txt(70, row_y+94, f"Current return: {current_text}   |   Realized return: {realized_text}", ink, small_font)
+
+    y += detail_h + gap
+    card(y, footer_h)
+    txt(66, y+12, "Virtual recommendation tracking only — no trades executed.", muted, small_font)
+    txt(66, y+40, "Current return uses last tracked price; realized return uses recorded result price.", muted, small_font)
+
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    output.seek(0)
+    return output
+
+
+def send_telegram_photo(photo, caption, chat_id):
+    if not TELEGRAM_TOKEN:
+        return False
+    try:
+        response = requests.post(
+            f"{TELEGRAM_API}/sendPhoto",
+            data={"chat_id": str(chat_id), "caption": str(caption)[:1024]},
+            files={"photo": ("swing_daily_report.png", photo, "image/png")},
+            timeout=30,
+        )
+        response.raise_for_status()
+        return response.json().get("ok", False) is True
+    except Exception:
+        logger.exception("Swing Telegram photo sending failed")
+        return False
 
 
 # ==========================================================
@@ -2722,15 +2991,32 @@ def send_daily_performance_report():
     if current_chunk:
         chunks.append(current_chunk)
 
+    photo = None
+    try:
+        photo = create_swing_daily_report_image(records, summary, today_text)
+    except Exception:
+        logger.exception("Swing daily performance image generation failed")
+
     sent = 0
     for chat_id in list(chat_ids):
-        chat_sent = True
+        chat_sent = False
+        if photo is not None:
+            try:
+                photo.seek(0)
+                chat_sent = send_telegram_photo(
+                    photo,
+                    f"SWING DAILY PERFORMANCE | {today_text}",
+                    chat_id,
+                )
+            except Exception:
+                logger.exception("Swing daily image delivery failed for chat")
+        text_sent = True
         for chunk in chunks:
             result = send_message(chat_id, chunk)
             if not result or not result.get("ok"):
-                chat_sent = False
+                text_sent = False
                 break
-        if chat_sent:
+        if chat_sent or text_sent:
             sent += 1
 
     logger.info(
