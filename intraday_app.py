@@ -584,7 +584,7 @@ def format_intraday_report(result, source="automatic"):
 # ==========================================================
 # TELEGRAM SENDING
 # ==========================================================
-
+# TELEGRAM SENDING
 def send_telegram_message(
     message,
     chat_id=None,
