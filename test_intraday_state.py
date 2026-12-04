@@ -101,6 +101,39 @@ class FakeCursor:
             self.result = self.database.sessions.get(key)
             return
 
+        if "INSERT INTO INTRADAY_CASHFLOW_VERIFICATIONS" in normalized:
+            (
+                account_scope,
+                session_date,
+                baseline_captured_at,
+                checked_at,
+                verification_status,
+                net_cash_flows,
+                activity_count,
+                page_count,
+                source,
+                activity_types_summary,
+                reason,
+                error_type,
+            ) = params
+
+            self.database.verifications.append({
+                "account_scope": account_scope,
+                "session_date": session_date,
+                "baseline_captured_at": baseline_captured_at,
+                "checked_at": checked_at,
+                "verification_status": verification_status,
+                "net_cash_flows": net_cash_flows,
+                "activity_count": activity_count,
+                "page_count": page_count,
+                "source": source,
+                "activity_types_summary": activity_types_summary,
+                "reason": reason,
+                "error_type": error_type,
+            })
+            self.result = None
+            return
+
         if "INSERT INTO INTRADAY_EQUITY_SNAPSHOTS" in normalized:
             (
                 account_scope,
@@ -138,6 +171,7 @@ class FakeDatabase:
     def __init__(self):
         self.sessions = {}
         self.snapshots = []
+        self.verifications = []
 
     def __enter__(self):
         return self
@@ -590,6 +624,72 @@ class TestDatabaseFailureHandling(IntradayStateTestBase):
                     session_date=TEST_DATE,
                     snapshot_at=self.snapshot_time(),
                 )
+
+
+# ==========================================================
+# CASH-FLOW VERIFICATION AUDIT
+# ==========================================================
+
+class TestCashFlowVerificationAudit(IntradayStateTestBase):
+
+    def test_verified_attempt_is_persisted(self):
+        self.add_baseline()
+
+        result = state.record_cash_flow_verification(
+            baseline_captured_at=self.opening_time.astimezone(UTC).isoformat(),
+            session_date=TEST_DATE,
+            checked_at=self.snapshot_time(),
+            verified=True,
+            net_cash_flows=125.50,
+            activity_count=3,
+            page_count=1,
+            activity_types_summary="CSD:1, DIV:2",
+            reason="Cash flows reconciled",
+        )
+
+        self.assertTrue(result["saved"])
+        self.assertTrue(result["verification_status"])
+        self.assertEqual(len(self.database.verifications), 1)
+        row = self.database.verifications[0]
+        self.assertEqual(row["net_cash_flows"], Decimal("125.5"))
+        self.assertEqual(row["activity_count"], 3)
+        self.assertEqual(row["page_count"], 1)
+        self.assertEqual(row["activity_types_summary"], "CSD:1, DIV:2")
+
+    def test_failed_attempt_is_persisted_without_cash_value(self):
+        result = state.record_cash_flow_verification(
+            baseline_captured_at=self.opening_time.astimezone(UTC).isoformat(),
+            session_date=TEST_DATE,
+            checked_at=self.snapshot_time(),
+            verified=False,
+            reason="HTTPError: Alpaca returned 429",
+            error_type="HTTPError",
+        )
+
+        self.assertTrue(result["saved"])
+        self.assertFalse(result["verification_status"])
+        self.assertIsNone(self.database.verifications[0]["net_cash_flows"])
+        self.assertEqual(self.database.verifications[0]["error_type"], "HTTPError")
+
+    def test_verified_attempt_requires_cash_value(self):
+        with self.assertRaises(ValueError):
+            state.record_cash_flow_verification(
+                baseline_captured_at=self.opening_time.astimezone(UTC).isoformat(),
+                session_date=TEST_DATE,
+                checked_at=self.snapshot_time(),
+                verified=True,
+                reason="Missing cash amount",
+            )
+
+    def test_rejects_naive_baseline_timestamp(self):
+        with self.assertRaises(ValueError):
+            state.record_cash_flow_verification(
+                baseline_captured_at="2026-12-01T09:25:00",
+                session_date=TEST_DATE,
+                checked_at=self.snapshot_time(),
+                verified=False,
+                reason="Invalid baseline",
+            )
 
 
 # ==========================================================
