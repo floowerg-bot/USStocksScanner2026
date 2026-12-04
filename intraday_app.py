@@ -1,24 +1,23 @@
 
 """
-INTRADAY APP V1.4
+INTRADAY APP V1.5
 
-Professional Telegram presentation:
-Dashboard + Stock Cards.
+Telegram interactive menu + existing Intraday dashboard.
 
 Preserves:
 - Existing scan engine
 - Neon state and risk controls
 - Scheduler and session baseline
-- Protected manual endpoint
+- Protected manual scan endpoint
 - READ_ONLY execution mode
 - No trading orders are submitted
 
 Adds:
-- Independent Intraday recommendation persistence
-- BUY and STRONG BUY only
-- Recommendation storage failures do not block Telegram reports
-- Protected Telegram connection test endpoint using INTRADAY_SHARED_SECRET
-- Correct trade-level display
+- Protected Telegram webhook
+- Persistent bilingual Telegram main menu
+- Safe menu routing (no manual scan triggered by menu)
+- Existing BUY / STRONG BUY recommendation persistence
+- Telegram connection test endpoint
 
 SCHEDULER:
 - Session baseline: 09:25 New York time
@@ -38,7 +37,6 @@ from flask import Flask, jsonify, request
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
-
 
 from intraday_engine import (
     scan_watchlist,
@@ -61,14 +59,20 @@ NEW_YORK = ZoneInfo("America/New_York")
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
-INTRADAY_SHARED_SECRET = os.getenv("INTRADAY_SHARED_SECRET", "")
+TELEGRAM_WEBHOOK_SECRET = os.getenv(
+    "TELEGRAM_WEBHOOK_SECRET", ""
+)
+INTRADAY_SHARED_SECRET = os.getenv(
+    "INTRADAY_SHARED_SECRET", ""
+)
 
 ENABLE_SCHEDULER = (
-    os.getenv("ENABLE_INTRADAY_SCHEDULER", "true").lower() == "true"
+    os.getenv("ENABLE_INTRADAY_SCHEDULER", "true").lower()
+    == "true"
 )
 
 TELEGRAM_API = (
-    f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -78,6 +82,234 @@ scan_lock = threading.Lock()
 
 scheduler = None
 scheduler_lock = threading.Lock()
+
+
+# ==========================================================
+# TELEGRAM MENU
+# ==========================================================
+
+MENU_ITEMS = {
+    "📡 فحص السوق | Market Scan": "scan",
+    "💡 التوصيات | Recommendations": "recommendations",
+    "🔎 تحليل سهم | Analyze Stock": "analyze",
+    "📂 الصفقات المفتوحة | Open Positions": "positions",
+    "📚 سجل التوصيات | Recommendation History": "history",
+    "📊 الأداء والإحصائيات | Performance": "performance",
+    "⭐ قائمة المراقبة | Watchlist": "watchlist",
+    "⚙️ الإعدادات | Settings": "settings",
+    "📄 التقرير اليومي | Daily Report": "daily_report",
+    "🖥 حالة النظام | System Status": "system",
+    "🌐 اللغة | Language": "language",
+}
+
+
+def telegram_main_keyboard():
+    """Return the persistent bilingual Telegram keyboard."""
+
+    return {
+        "keyboard": [
+            [
+                {"text": "📡 فحص السوق | Market Scan"},
+                {"text": "💡 التوصيات | Recommendations"},
+            ],
+            [
+                {"text": "🔎 تحليل سهم | Analyze Stock"},
+                {"text": "📂 الصفقات المفتوحة | Open Positions"},
+            ],
+            [
+                {"text": "📚 سجل التوصيات | Recommendation History"},
+                {"text": "📊 الأداء والإحصائيات | Performance"},
+            ],
+            [
+                {"text": "⭐ قائمة المراقبة | Watchlist"},
+                {"text": "⚙️ الإعدادات | Settings"},
+            ],
+            [
+                {"text": "📄 التقرير اليومي | Daily Report"},
+                {"text": "🖥 حالة النظام | System Status"},
+            ],
+            [
+                {"text": "🌐 اللغة | Language"},
+            ],
+        ],
+        "resize_keyboard": True,
+        "is_persistent": True,
+        "one_time_keyboard": False,
+    }
+
+
+def main_menu_message():
+    return (
+        "📊 INTRADAY INTELLIGENCE\n"
+        "━━━━━━━━━━━━━━━━\n"
+        "مرحباً بك في نظام التداول اللحظي.\n"
+        "Welcome to Intraday Intelligence.\n\n"
+        "اختر الخدمة من القائمة.\n"
+        "Select a service from the menu.\n\n"
+        "🔒 Execution Mode: READ_ONLY\n"
+        "🚫 No automatic trading orders."
+    )
+
+
+def menu_placeholder(action):
+    """
+    Safe responses for features not yet connected.
+
+    Important:
+    Selecting Market Scan from the menu does not
+    execute a scan or consume market-data API calls.
+    """
+
+    messages = {
+        "scan": (
+            "📡 فحص السوق | Market Scan\n\n"
+            "هذه الخدمة قيد الربط بالواجهة.\n"
+            "This feature is being connected.\n\n"
+            "لن يبدأ فحص السوق من هذا الزر حالياً."
+        ),
+        "recommendations": (
+            "💡 التوصيات | Recommendations\n\n"
+            "عرض التوصيات قيد الربط.\n"
+            "Recommendations display is being connected."
+        ),
+        "analyze": (
+            "🔎 تحليل سهم | Analyze Stock\n\n"
+            "أرسل رمز السهم بعد اكتمال ربط الخدمة.\n"
+            "Ticker analysis is being connected."
+        ),
+        "positions": (
+            "📂 الصفقات المفتوحة | Open Positions\n\n"
+            "عرض الصفقات قيد الربط.\n"
+            "Open positions display is being connected."
+        ),
+        "history": (
+            "📚 سجل التوصيات | Recommendation History\n\n"
+            "السجل قيد الربط.\n"
+            "Recommendation history is being connected."
+        ),
+        "performance": (
+            "📊 الأداء والإحصائيات | Performance\n\n"
+            "الإحصائيات قيد الربط.\n"
+            "Performance statistics are being connected."
+        ),
+        "watchlist": (
+            "⭐ قائمة المراقبة | Watchlist\n\n"
+            "قائمة المراقبة قيد الربط.\n"
+            "Watchlist is being connected."
+        ),
+        "settings": (
+            "⚙️ الإعدادات | Settings\n\n"
+            "الإعدادات قيد التجهيز.\n"
+            "Settings are being prepared."
+        ),
+        "daily_report": (
+            "📄 التقرير اليومي | Daily Report\n\n"
+            "التقرير اليومي قيد الربط.\n"
+            "Daily report is being connected."
+        ),
+        "system": (
+            "🖥 حالة النظام | System Status\n\n"
+            "استخدم /health للتحقق من حالة خدمة Render.\n"
+            "Use /health to check the Render service."
+        ),
+        "language": (
+            "🌐 اللغة | Language\n\n"
+            "القائمة الحالية ثنائية اللغة.\n"
+            "The current menu is bilingual.\n\n"
+            "اختيار اللغة المنفردة سيتم ربطه في مرحلة الإعدادات."
+        ),
+    }
+
+    return messages.get(
+        action,
+        "اختر خدمة من القائمة.\nPlease select a menu item.",
+    )
+
+
+def handle_telegram_message(message):
+    """Handle an incoming Telegram message safely."""
+
+    if not isinstance(message, dict):
+        return
+
+    chat = message.get("chat", {})
+    chat_id = chat.get("id")
+
+    if chat_id is None:
+        return
+
+    # Restrict this bot interface to the configured chat.
+    if (
+        not TELEGRAM_CHAT_ID
+        or str(chat_id) != str(TELEGRAM_CHAT_ID)
+    ):
+        logger.warning(
+            "Ignored Telegram update from an unconfigured chat."
+        )
+        return
+
+    text = message.get("text", "")
+
+    if not isinstance(text, str):
+        return
+
+    text = text.strip()
+
+    if not text:
+        return
+
+    if text in ("/start", "/menu", "القائمة", "Menu"):
+        send_telegram_message(
+            main_menu_message(),
+            chat_id=chat_id,
+            reply_markup=telegram_main_keyboard(),
+        )
+        return
+
+    if text in ("/help", "مساعدة", "Help"):
+        send_telegram_message(
+            "الأوامر المتاحة:\n"
+            "/start - فتح القائمة\n"
+            "/menu - عرض القائمة\n"
+            "/health - حالة الخدمة\n\n"
+            "Available commands:\n"
+            "/start - Open menu\n"
+            "/menu - Show menu\n"
+            "/health - Service status",
+            chat_id=chat_id,
+            reply_markup=telegram_main_keyboard(),
+        )
+        return
+
+    action = MENU_ITEMS.get(text)
+
+    if action:
+        send_telegram_message(
+            menu_placeholder(action),
+            chat_id=chat_id,
+            reply_markup=telegram_main_keyboard(),
+        )
+        return
+
+    send_telegram_message(
+        "لم أفهم الطلب. اختر خدمة من القائمة.\n"
+        "I did not recognize that request. "
+        "Please select an item from the menu.",
+        chat_id=chat_id,
+        reply_markup=telegram_main_keyboard(),
+    )
+
+
+def handle_telegram_update(update):
+    """Process supported Telegram update types."""
+
+    if not isinstance(update, dict):
+        return
+
+    message = update.get("message")
+
+    if isinstance(message, dict):
+        handle_telegram_message(message)
 
 
 # ==========================================================
@@ -166,7 +398,6 @@ def format_stock_card(item):
     symbol = item.get("symbol", "UNKNOWN")
     signal = item.get("signal", "UNKNOWN")
 
-    # Trade levels are stored by the engine under trade_levels.
     levels = item.get("trade_levels")
 
     if not isinstance(levels, dict):
@@ -333,44 +564,62 @@ def format_intraday_report(result, source="automatic"):
         f"📡 Data Feed: {result.get('data_feed', 'N/A')}",
         f"🔒 Execution Mode: {result.get('execution_mode', 'READ_ONLY')}",
         f"🚫 Orders Submitted: {result.get('orders_submitted', 0)}",
-    ])
-
-    if result.get("state_message"):
-        lines.append(f"State: {result.get('state_message')}")
-
-    lines.extend([
         "",
         "⚠️ Analytical signals only.",
         "No trading orders are submitted.",
     ])
 
+    if result.get("state_message"):
+        lines.append(f"State: {result.get('state_message')}")
+
     return "\n".join(lines)
 
 
 # ==========================================================
-# TELEGRAM
+# TELEGRAM SENDING
 # ==========================================================
 
-def send_telegram_message(message):
-
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        logger.error("Telegram credentials are missing.")
+def send_telegram_message(
+    message,
+    chat_id=None,
+    reply_markup=None,
+):
+    if not TELEGRAM_BOT_TOKEN:
+        logger.error("Telegram bot token is missing.")
         return False
+
+    destination = (
+        str(chat_id)
+        if chat_id is not None
+        else TELEGRAM_CHAT_ID
+    )
+
+    if not destination:
+        logger.error("Telegram chat ID is missing.")
+        return False
+
+    payload = {
+        "chat_id": destination,
+        "text": str(message)[:4000],
+    }
+
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
 
     try:
         response = requests.post(
-            TELEGRAM_API,
-            json={
-                "chat_id": TELEGRAM_CHAT_ID,
-                "text": message[:4000],
-            },
+            f"{TELEGRAM_API}/sendMessage",
+            json=payload,
             timeout=15,
         )
 
         response.raise_for_status()
         result = response.json()
 
-        return result.get("ok", False)
+        if not isinstance(result, dict):
+            return False
+
+        return result.get("ok", False) is True
 
     except Exception:
         logger.exception("Telegram message failed.")
@@ -502,6 +751,56 @@ def capture_session_baseline():
 
 
 # ==========================================================
+# PROTECTED TELEGRAM WEBHOOK
+# ==========================================================
+
+@app.route("/telegram/webhook", methods=["POST"])
+def telegram_webhook():
+
+    if not TELEGRAM_WEBHOOK_SECRET:
+        return jsonify({
+            "success": False,
+            "error": "Telegram webhook secret is not configured.",
+        }), 503
+
+    supplied_secret = request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token", ""
+    )
+
+    if not hmac.compare_digest(
+        supplied_secret,
+        TELEGRAM_WEBHOOK_SECRET,
+    ):
+        return jsonify({
+            "success": False,
+            "error": "Unauthorized.",
+        }), 401
+
+    update = request.get_json(silent=True)
+
+    if not isinstance(update, dict):
+        return jsonify({
+            "success": False,
+            "error": "Invalid Telegram update.",
+        }), 400
+
+    try:
+        handle_telegram_update(update)
+
+    except Exception:
+        logger.exception("Telegram webhook update failed.")
+
+        # Return 200 to avoid repeated delivery of a
+        # malformed or failed update.
+        return jsonify({
+            "success": False,
+            "error": "Update processing failed.",
+        }), 200
+
+    return jsonify({"success": True}), 200
+
+
+# ==========================================================
 # PROTECTED MANUAL SCAN ENDPOINT
 # ==========================================================
 
@@ -594,7 +893,7 @@ def health():
 
     return jsonify({
         "service": "Intraday",
-        "version": "1.4",
+        "version": "1.5",
         "status": "running",
         "execution_mode": "READ_ONLY",
         "orders_submitted": 0,
@@ -602,6 +901,10 @@ def health():
         "scheduler_running": (
             scheduler is not None and scheduler.running
         ),
+        "telegram_webhook_configured": bool(
+            TELEGRAM_WEBHOOK_SECRET
+        ),
+        "telegram_menu_enabled": True,
         "market_timezone": "America/New_York",
         "scan_schedule": "Weekdays, every 5 minutes, 09:30-16:00",
     })
@@ -630,9 +933,7 @@ def start_scheduler():
             },
         )
 
-        # --------------------------------------------------
         # SESSION BASELINE: 09:25 NEW YORK TIME
-        # --------------------------------------------------
 
         new_scheduler.add_job(
             capture_session_baseline,
@@ -649,9 +950,7 @@ def start_scheduler():
             misfire_grace_time=120,
         )
 
-        # --------------------------------------------------
         # OPENING SCANS: 09:30 TO 09:55
-        # --------------------------------------------------
 
         new_scheduler.add_job(
             run_intraday_scan,
@@ -669,9 +968,7 @@ def start_scheduler():
             misfire_grace_time=120,
         )
 
-        # --------------------------------------------------
         # REGULAR SCANS: 10:00 TO 15:55
-        # --------------------------------------------------
 
         new_scheduler.add_job(
             run_intraday_scan,
@@ -689,9 +986,7 @@ def start_scheduler():
             misfire_grace_time=120,
         )
 
-        # --------------------------------------------------
         # FINAL SCAN: 16:00
-        # --------------------------------------------------
 
         new_scheduler.add_job(
             run_intraday_scan,
