@@ -168,6 +168,33 @@ def initialize_intraday_state():
             snapshot_at
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS intraday_cashflow_verifications (
+            id BIGSERIAL PRIMARY KEY,
+            account_scope TEXT NOT NULL,
+            session_date DATE NOT NULL,
+            baseline_captured_at TIMESTAMPTZ NOT NULL,
+            checked_at TIMESTAMPTZ NOT NULL,
+            verification_status BOOLEAN NOT NULL,
+            net_cash_flows NUMERIC(20, 6),
+            activity_count INTEGER NOT NULL DEFAULT 0,
+            page_count INTEGER NOT NULL DEFAULT 0,
+            source TEXT NOT NULL,
+            activity_types_summary TEXT,
+            reason TEXT NOT NULL,
+            error_type TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS
+        idx_intraday_cashflow_verifications_session
+        ON intraday_cashflow_verifications (
+            account_scope,
+            session_date,
+            checked_at DESC
+        )
+        """,
     ]
 
     with _connect() as conn:
@@ -343,6 +370,115 @@ def get_session_start(session_date=None):
         "captured_at": state["captured_at"].isoformat(),
         "baseline_valid": state["baseline_valid"],
         "reason": state["baseline_reason"],
+    }
+
+
+# ==========================================================
+# CASH-FLOW VERIFICATION AUDIT
+# ==========================================================
+
+def record_cash_flow_verification(
+    baseline_captured_at,
+    verified,
+    reason,
+    session_date=None,
+    net_cash_flows=None,
+    activity_count=0,
+    page_count=0,
+    source="alpaca_account_activities",
+    activity_types_summary=None,
+    error_type=None,
+    checked_at=None,
+):
+    """Persist a read-only reconciliation attempt for later diagnosis."""
+
+    if not isinstance(baseline_captured_at, str):
+        raise ValueError("Baseline timestamp is unavailable")
+
+    baseline_time = datetime.fromisoformat(
+        baseline_captured_at.replace("Z", "+00:00")
+    )
+
+    if baseline_time.tzinfo is None:
+        raise ValueError("Baseline timestamp has no timezone")
+
+    if not isinstance(verified, bool):
+        raise ValueError("Verification status must be boolean")
+
+    if isinstance(activity_count, bool) or not isinstance(activity_count, int) or activity_count < 0:
+        raise ValueError("Invalid activity count")
+
+    if isinstance(page_count, bool) or not isinstance(page_count, int) or page_count < 0:
+        raise ValueError("Invalid page count")
+
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("Verification source is required")
+
+    if verified and net_cash_flows is None:
+        raise ValueError("Verified cash flows require a net amount")
+
+    cash_flows = (
+        _to_decimal(net_cash_flows, "net cash flows")
+        if net_cash_flows is not None
+        else None
+    )
+
+    checked_at = _aware_datetime(checked_at)
+    target_date = _session_date(session_date)
+    reason = str(reason or "No verification reason supplied")[:1000]
+    source = source.strip()[:128]
+    error_type = str(error_type)[:128] if error_type else None
+    activity_types_summary = (
+        str(activity_types_summary)[:1000]
+        if activity_types_summary
+        else None
+    )
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO intraday_cashflow_verifications (
+                    account_scope,
+                    session_date,
+                    baseline_captured_at,
+                    checked_at,
+                    verification_status,
+                    net_cash_flows,
+                    activity_count,
+                    page_count,
+                    source,
+                    activity_types_summary,
+                    reason,
+                    error_type
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    _account_scope(),
+                    target_date,
+                    baseline_time.astimezone(UTC),
+                    checked_at,
+                    verified,
+                    cash_flows,
+                    activity_count,
+                    page_count,
+                    source,
+                    activity_types_summary,
+                    reason,
+                    error_type,
+                ),
+            )
+
+    return {
+        "saved": True,
+        "session_date": str(target_date),
+        "checked_at": checked_at.isoformat(),
+        "verification_status": verified,
+        "activity_count": activity_count,
+        "page_count": page_count,
+        "source": source,
+        "reason": reason,
     }
 
 
