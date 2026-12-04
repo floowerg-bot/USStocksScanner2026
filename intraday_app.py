@@ -582,9 +582,6 @@ def format_intraday_report(result, source="automatic"):
 
 
 # ==========================================================
-# TELEGRAM SENDING
-# ==========================================================
-# ==========================================================
 # INTRADAY IMAGE REPORT
 # ==========================================================
 
@@ -717,10 +714,7 @@ def create_intraday_report_image(result, source="automatic"):
         f"Daily P/L: {display_price(result.get('daily_pnl'))}"
     )
     txt(
-        60, 955,    txt(
         60, 955,
-        f"Neon: {'AVAILABLE' if result.get('state_available') else 'UNAVAILABLE'}"
-    )
         f"Neon: {'AVAILABLE' if result.get('state_available') else 'UNAVAILABLE'}"
     )
     txt(
@@ -771,7 +765,8 @@ def send_telegram_photo(photo, caption, chat_id=None):
     except Exception:
         logger.exception("Telegram photo sending failed.")
         return False
-# TELEGRAM SENDING
+
+
 def send_telegram_message(
     message,
     chat_id=None,
@@ -905,7 +900,27 @@ def run_intraday_scan(source="automatic"):
             source=source,
         )
 
-        telegram_sent = send_telegram_message(message)
+        telegram_sent = False
+
+        try:
+            report_image = create_intraday_report_image(
+                result,
+                source=source,
+            )
+
+            telegram_sent = send_telegram_photo(
+                report_image,
+                caption=(
+                    "INTRADAY INTELLIGENCE | "
+                    f"{result.get('timestamp', 'N/A')}"
+                ),
+            )
+
+        except Exception:
+            logger.exception("Image report generation failed.")
+
+        if not telegram_sent:
+            telegram_sent = send_telegram_message(message)
 
         return {
             "success": True,
