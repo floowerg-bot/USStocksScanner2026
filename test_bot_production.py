@@ -8,6 +8,74 @@ os.environ["DISABLE_STARTUP_FOR_TESTS"] = "1"
 import bot
 
 
+class FakeRecommendationDatabase:
+    def __init__(self):
+        self.records = []
+
+    def connect(self):
+        return FakeRecommendationConnection(self)
+
+
+class FakeRecommendationConnection:
+    def __init__(self, database):
+        self.database = database
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def cursor(self):
+        return FakeRecommendationCursor(self.database)
+
+
+class FakeRecommendationCursor:
+    def __init__(self, database):
+        self.database = database
+        self.result = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def execute(self, query, params=None):
+        sql = " ".join(query.split())
+        params = params or ()
+
+        if "pg_advisory_xact_lock" in sql:
+            return
+
+        if sql.startswith("SELECT record_data FROM recommendations"):
+            symbol = params[0]
+            matches = [
+                row["record_data"]
+                for row in self.database.records
+                if row["symbol"] == symbol and row["status"] == "ACTIVE"
+            ]
+            self.result = (matches[-1],) if matches else None
+            return
+
+        if sql.startswith("INSERT INTO recommendations"):
+            record_id, symbol, status, payload = params
+            record = payload.obj if hasattr(payload, "obj") else payload
+            self.database.records.append({
+                "id": record_id,
+                "symbol": symbol,
+                "status": status,
+                "record_data": dict(record),
+            })
+            self.result = None
+            return
+
+        raise AssertionError(f"Unexpected SQL: {sql}")
+
+    def fetchone(self):
+        return self.result
+
+
 class ProductionScannerTests(unittest.TestCase):
     def test_production_analysis_uses_shared_data_provider(self):
         dates = pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=90)
@@ -29,11 +97,8 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertIn("entry_allowed", result)
 
     def test_production_recommendation_creation_persists_only_strong_buy_halal(self):
-        saved = []
-        with (
-            patch.object(bot, "load_recommendations", return_value=[]),
-            patch.object(bot, "save_recommendation", side_effect=lambda record: saved.append(record)),
-        ):
+        database = FakeRecommendationDatabase()
+        with patch.object(bot, "db_connect", side_effect=database.connect):
             record, status = bot.create_recommendation({
                 "symbol": "AAPL",
                 "price": 100.0,
@@ -46,7 +111,38 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertEqual(status, "CREATED")
         self.assertEqual(record["target_price"], 110.0)
         self.assertEqual(record["stop_price"], 95.0)
-        self.assertEqual(len(saved), 1)
+        self.assertEqual(len(database.records), 1)
+
+    def test_production_creation_blocks_duplicate_active_symbol_atomically(self):
+        database = FakeRecommendationDatabase()
+        existing = {
+            "id": "existing-aapl",
+            "symbol": "AAPL",
+            "status": "ACTIVE",
+            "entry_price": 90.0,
+            "target_price": 99.0,
+            "stop_price": 85.5,
+        }
+        database.records.append({
+            "id": "existing-aapl",
+            "symbol": "AAPL",
+            "status": "ACTIVE",
+            "record_data": existing,
+        })
+
+        with patch.object(bot, "db_connect", side_effect=database.connect):
+            record, status = bot.create_recommendation({
+                "symbol": "AAPL",
+                "price": 100.0,
+                "signal": "STRONG BUY",
+                "sharia": "HALAL",
+                "score": 88,
+                "markets": ["NASDAQ-100"],
+            })
+
+        self.assertEqual(status, "ALREADY_ACTIVE")
+        self.assertEqual(record["id"], "existing-aapl")
+        self.assertEqual(len(database.records), 1)
 
     def _run_production_outcome(self, high, low, expected_status):
         today = pd.Timestamp.now(tz=bot.NY).date()
@@ -90,15 +186,28 @@ class ProductionScannerTests(unittest.TestCase):
 
         self.assertTrue(saved)
         self.assertEqual(saved[-1]["status"], expected_status)
+        return saved[-1]
 
-    def test_production_lifecycle_marks_target_hit(self):
-        self._run_production_outcome(111.0, 99.0, "TARGET_HIT")
+    def test_production_lifecycle_marks_target_hit_and_closes_duration(self):
+        record = self._run_production_outcome(111.0, 99.0, "TARGET_HIT")
+        self.assertEqual(record["days_remaining"], 0)
+        self.assertEqual(record["result_price"], 110.0)
+        self.assertTrue(record.get("closed_at"))
+        self.assertTrue(record.get("result_date"))
 
-    def test_production_lifecycle_marks_stop_hit(self):
-        self._run_production_outcome(103.0, 94.0, "STOP_HIT")
+    def test_production_lifecycle_marks_stop_hit_and_closes_duration(self):
+        record = self._run_production_outcome(103.0, 94.0, "STOP_HIT")
+        self.assertEqual(record["days_remaining"], 0)
+        self.assertEqual(record["result_price"], 95.0)
+        self.assertTrue(record.get("closed_at"))
+        self.assertTrue(record.get("result_date"))
 
     def test_production_lifecycle_marks_same_day_double_touch_ambiguous(self):
-        self._run_production_outcome(111.0, 94.0, "AMBIGUOUS")
+        record = self._run_production_outcome(111.0, 94.0, "AMBIGUOUS")
+        self.assertEqual(record["days_remaining"], 0)
+        self.assertEqual(record["result"], "AMBIGUOUS")
+        self.assertTrue(record.get("closed_at"))
+        self.assertTrue(record.get("result_date"))
 
     def test_incomplete_universe_scan_does_not_issue_recommendations(self):
         universe = {symbol: ["NASDAQ-100"] for symbol in ["AAA", "BBB", "CCC", "DDD", "EEE"]}
