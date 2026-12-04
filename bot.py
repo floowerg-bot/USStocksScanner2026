@@ -1462,9 +1462,9 @@ def extend_recommendation(symbol):
         return False, "تم تمديد هذه التوصية مسبقاً."
 
     try:
-                df = download_history(
-                    symbol, period="3mo", interval="1d", auto_adjust=True
-                )
+        df = download_history(
+            symbol, period="3mo", interval="1d", auto_adjust=True
+        )
 
         df = normalize_data(df)
 
