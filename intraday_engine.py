@@ -364,6 +364,20 @@ def get_intraday_session_state(
         activity_count = result.get("activity_count", 0)
         page_count = result.get("page_count", 0)
         activity_types = result.get("activity_type_counts", {})
+        output["cash_flow_activity_count"] = (
+            activity_count
+            if isinstance(activity_count, int)
+            and not isinstance(activity_count, bool)
+            and activity_count >= 0
+            else 0
+        )
+        output["cash_flow_page_count"] = (
+            page_count
+            if isinstance(page_count, int)
+            and not isinstance(page_count, bool)
+            and page_count >= 0
+            else 0
+        )
         activity_summary = (
             ", ".join(
                 f"{key}:{value}"
