@@ -692,13 +692,12 @@ SUPPORTED_NON_CASH_ACTIVITY_TYPES = {
 
 def get_verified_net_cash_flows(baseline_captured_at, now=None):
     """
-    Reconcile cash movements from Alpaca's non-trade activities.
+    Reconcile all non-trade account activity since the session baseline.
 
-    A zero cash-flow total is accepted only after the complete
-    activity window has been retrieved successfully. Unknown or
-    securities/crypto transfer activity blocks verification.
+    Returns partial diagnostic counts on any reconciliation failure.
     This function performs GET requests only.
     """
+
     if not isinstance(baseline_captured_at, str):
         raise ValueError("Session baseline timestamp is unavailable")
 
@@ -728,14 +727,34 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
     activity_type_counts = {}
     previous_page_token = None
 
+    def failure(reason, error_type="CashFlowReconciliationError"):
+        return {
+            "verified": False,
+            "net_cash_flows": None,
+            "activity_count": activity_count,
+            "page_count": page_count,
+            "activity_type_counts": dict(activity_type_counts),
+            "error_type": error_type,
+            "reason": str(reason)[:1000],
+        }
+
     while True:
-        payload = _get(
-            f"{ALPACA_BASE_URL}/account/activities",
-            params=params,
-        )
+        try:
+            payload = _get(
+                f"{ALPACA_BASE_URL}/account/activities",
+                params=params,
+            )
+        except Exception as exc:
+            return failure(
+                f"{type(exc).__name__}: {str(exc)[:700]}",
+                type(exc).__name__,
+            )
 
         if not isinstance(payload, list):
-            raise ValueError("Unexpected Alpaca account activities response")
+            return failure(
+                "Unexpected Alpaca account activities response",
+                "InvalidActivitiesResponse",
+            )
 
         if not payload:
             break
@@ -744,45 +763,57 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
 
         for activity in payload:
             if not isinstance(activity, dict):
-                raise ValueError("Invalid account activity record")
+                return failure(
+                    "Invalid account activity record",
+                    "InvalidActivityRecord",
+                )
 
             activity_type = str(
                 activity.get("activity_type", "")
             ).strip().upper()
 
-            activity_type_counts[activity_type or "UNKNOWN"] = (
-                activity_type_counts.get(activity_type or "UNKNOWN", 0) + 1
+            activity_type = activity_type or "UNKNOWN"
+            activity_type_counts[activity_type] = (
+                activity_type_counts.get(activity_type, 0) + 1
             )
+            activity_count += 1
 
             if activity_type in CASH_FLOW_ACTIVITY_TYPES:
                 raw_amount = activity.get("net_amount")
 
                 if not _finite_number(raw_amount):
-                    raise ValueError(
-                        f"{activity_type} activity has no valid net_amount"
+                    return failure(
+                        f"{activity_type} activity has no valid net_amount",
+                        "InvalidCashFlowAmount",
                     )
 
                 amount = float(raw_amount)
 
                 if activity_type == "CSD" and amount < 0:
-                    raise ValueError("Cash deposit has an invalid negative amount")
+                    return failure(
+                        "Cash deposit has an invalid negative amount",
+                        "InvalidCashDepositAmount",
+                    )
 
                 if activity_type == "CSW" and amount > 0:
-                    raise ValueError("Cash withdrawal has an invalid positive amount")
+                    return failure(
+                        "Cash withdrawal has an invalid positive amount",
+                        "InvalidCashWithdrawalAmount",
+                    )
 
                 net_cash_flows += amount
 
             elif activity_type in UNSUPPORTED_TRANSFER_ACTIVITY_TYPES:
-                raise ValueError(
-                    f"{activity_type} asset transfer requires manual reconciliation"
+                return failure(
+                    f"{activity_type} asset transfer requires manual reconciliation",
+                    "UnsupportedAssetTransfer",
                 )
 
             elif activity_type not in SUPPORTED_NON_CASH_ACTIVITY_TYPES:
-                raise ValueError(
-                    f"Unrecognized account activity type: {activity_type or 'missing'}"
+                return failure(
+                    f"Unrecognized account activity type: {activity_type}",
+                    "UnknownActivityType",
                 )
-
-            activity_count += 1
 
         if len(payload) < 100:
             break
@@ -790,16 +821,25 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
         page_token = payload[-1].get("id")
 
         if not page_token or page_token == previous_page_token:
-            raise ValueError("Alpaca activity pagination could not be verified")
+            return failure(
+                "Alpaca activity pagination could not be verified",
+                "PaginationVerificationError",
+            )
 
         if page_count >= 50:
-            raise ValueError("Cash-flow activity history exceeded the safe page limit")
+            return failure(
+                "Cash-flow activity history exceeded the safe page limit",
+                "ActivityPageLimitExceeded",
+            )
 
         previous_page_token = page_token
         params["page_token"] = page_token
 
     if not math.isfinite(net_cash_flows):
-        raise ValueError("Calculated net cash flows are invalid")
+        return failure(
+            "Calculated net cash flows are invalid",
+            "InvalidNetCashFlowTotal",
+        )
 
     return {
         "verified": True,
@@ -807,6 +847,7 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
         "activity_count": activity_count,
         "page_count": page_count,
         "activity_type_counts": activity_type_counts,
+        "error_type": None,
         "reason": (
             "Cash flows reconciled from Alpaca account activities"
             if activity_count
