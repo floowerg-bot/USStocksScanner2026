@@ -61,6 +61,7 @@ class SwingAnalyticsTests(unittest.TestCase):
         self.assertEqual(result["trading_sessions_elapsed"], 4)
         self.assertEqual(result["trading_sessions_remaining"], 2)
         self.assertEqual(result["validity_state"], "VALID")
+        self.assertEqual(result["extension_sessions_available"], 0)
 
     def test_after_six_sessions_requires_review_without_auto_extension(self):
         result = calculate_validity("2026-12-01T10:11:08Z", as_of="2026-12-11")
