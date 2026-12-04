@@ -448,8 +448,8 @@ def handle_telegram_message(message):
                 {
                     "symbol": "MSFT", "signal": "BUY",
                     "status": "STOP_HIT", "entry_price": 420.00,
-                    "last_price": 418.00, "target_price": 428.00,
-                    "stop_loss": 415.00,
+                    "last_price": 418.00, "highest_price": 421.00,
+                    "target_price": 428.00, "stop_loss": 415.00,
                 },
             ]
             photo = create_intraday_daily_report_image(
@@ -1557,12 +1557,37 @@ def create_intraday_daily_report_image(
         parsed = number(value)
         return f"${parsed:,.2f}" if parsed is not None else "N/A"
 
-    def performance(row):
+    def current_performance(row):
         entry = number(row.get("entry_price"))
         last = number(row.get("last_price"))
         if entry is None or entry <= 0 or last is None:
             return None
         return ((last / entry) - 1.0) * 100.0
+
+    def realized_performance(row):
+        status = str(row.get("status") or "").upper()
+        if status not in ("TARGET_HIT", "STOP_HIT"):
+            return None
+        stored = number(row.get("realized_return_pct"))
+        if stored is not None:
+            return stored
+        entry = number(row.get("entry_price"))
+        exit_value = number(row.get("exit_price"))
+        if exit_value is None:
+            exit_value = number(
+                row.get("target_price") if status == "TARGET_HIT"
+                else row.get("stop_loss")
+            )
+        if entry is None or entry <= 0 or exit_value is None:
+            return None
+        return ((exit_value / entry) - 1.0) * 100.0
+
+    def sort_performance(row):
+        return (
+            realized_performance(row)
+            if realized_performance(row) is not None
+            else current_performance(row)
+        )
 
     def status_label(status):
         return {
@@ -1584,13 +1609,13 @@ def create_intraday_daily_report_image(
     for signal in grouped:
         grouped[signal].sort(
             key=lambda row: (
-                performance(row) is not None,
-                performance(row) if performance(row) is not None else float("-inf"),
+                sort_performance(row) is not None,
+                sort_performance(row) if sort_performance(row) is not None else float("-inf"),
             ),
             reverse=True,
         )
 
-    row_height = 120
+    row_height = 142
     section_header_height = 62
     detail_height = sum(
         section_header_height + max(1, len(grouped[signal])) * row_height + 16
@@ -1665,12 +1690,17 @@ def create_intraday_daily_report_image(
 
                 symbol = str(row.get("symbol") or "N/A").upper()[:12]
                 status = str(row.get("status") or "N/A").upper()
-                change = performance(row)
-                if change is None:
+                current_change = current_performance(row)
+                realized_change = realized_performance(row)
+                display_change = (
+                    realized_change if realized_change is not None
+                    else current_change
+                )
+                if display_change is None:
                     change_text, change_color = "N/A", muted
                 else:
-                    change_text = f"{change:+.2f}%"
-                    change_color = green if change > 0 else red if change < 0 else muted
+                    change_text = f"{display_change:+.2f}%"
+                    change_color = green if display_change > 0 else red if display_change < 0 else muted
 
                 if status == "TARGET_HIT":
                     status_color = green
@@ -1694,8 +1724,17 @@ def create_intraday_daily_report_image(
                     f"Target {price(row.get('target_price'))}   "
                     f"Stop {price(row.get('stop_loss'))}"
                 )
+                current_text = (
+                    f"Current {current_change:+.2f}%"
+                    if current_change is not None else "Current N/A"
+                )
+                realized_text = (
+                    f"Realized {realized_change:+.2f}%"
+                    if realized_change is not None else "Realized —"
+                )
                 txt(70, row_y + 43, prices_line_1, muted, small_font)
                 txt(70, row_y + 70, prices_line_2, muted, small_font)
+                txt(70, row_y + 97, f"{current_text}   |   {realized_text}", ink, small_font)
 
         y += section_height + gap
 
@@ -1715,8 +1754,8 @@ def create_intraday_daily_report_image(
     y += 190 + gap
 
     card(y, 72)
-    txt(66, y + 10, "Performance = last recorded price vs entry price.", muted, small_font)
-    txt(66, y + 39, "N/A = price unavailable  |  READ_ONLY  |  NO ORDERS SUBMITTED", muted, small_font)
+    txt(66, y + 10, "Current = last recorded price vs entry. Realized = target/stop trigger level vs entry.", muted, small_font)
+    txt(66, y + 39, "Modeled outcome; not an executed fill. N/A = unavailable  |  READ_ONLY  |  NO ORDERS", muted, small_font)
 
     output = io.BytesIO()
     image.save(output, format="PNG", optimize=True)
