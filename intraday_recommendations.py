@@ -20,7 +20,7 @@ import json
 import logging
 import math
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 import intraday_state as state
@@ -551,6 +551,158 @@ def get_intraday_recommendations(
 # ==========================================================
 # SUMMARY
 # ==========================================================
+
+def refresh_intraday_recommendation_performance(
+    session_date=None,
+    now=None,
+):
+    """
+    Refresh today's recommendation extremes and first target/stop event.
+
+    Uses Alpaca market-data GET requests only. If target and stop are both
+    touched in the same one-minute candle, the event is reported as ambiguous
+    and the row remains ACTIVE rather than guessing the event order.
+    """
+    from intraday_engine import get_stock_bars
+
+    if session_date is None:
+        session_date = datetime.now(NY).date()
+    if not isinstance(session_date, date):
+        raise ValueError("Invalid session date")
+
+    if now is None:
+        now = datetime.now(NY)
+    if not isinstance(now, datetime) or now.tzinfo is None:
+        raise ValueError("now must be a timezone-aware datetime")
+    now_utc = now.astimezone(timezone.utc)
+
+    rows = get_intraday_recommendations(
+        session_date=session_date,
+        limit=1000,
+    )
+    account_scope = _account_scope()
+
+    updated = 0
+    ambiguous_ids = []
+    errors = []
+
+    for row in rows:
+        if row["status"] != "ACTIVE":
+            continue
+
+        symbol = str(row["symbol"]).upper()
+        signal_at = row["signal_at"]
+        if not isinstance(signal_at, datetime) or signal_at.tzinfo is None:
+            errors.append({"id": row["id"], "symbol": symbol, "reason": "Invalid signal timestamp"})
+            continue
+
+        try:
+            bars = get_stock_bars(
+                symbol,
+                "1Min",
+                limit=1000,
+                start=signal_at.astimezone(timezone.utc).isoformat(),
+                end=now_utc.isoformat(),
+            )
+            if bars is None or bars.empty:
+                continue
+
+            bars = bars.loc[bars.index >= signal_at.astimezone(timezone.utc)]
+            if bars.empty:
+                continue
+
+            entry = float(row["entry_price"])
+            target = float(row["target_price"])
+            stop = float(row["stop_loss"])
+
+            previous_high = (
+                float(row["highest_price"])
+                if row["highest_price"] is not None else entry
+            )
+            previous_low = (
+                float(row["lowest_price"])
+                if row["lowest_price"] is not None else entry
+            )
+
+            highest = max(previous_high, float(bars["High"].max()))
+            lowest = min(previous_low, float(bars["Low"].min()))
+            last_price = float(bars["Close"].iloc[-1])
+
+            new_status = "ACTIVE"
+            target_hit_at = None
+            stop_hit_at = None
+            ambiguous = False
+
+            for timestamp, candle in bars.iterrows():
+                candle_high = float(candle["High"])
+                candle_low = float(candle["Low"])
+                hit_target = candle_high >= target
+                hit_stop = candle_low <= stop
+
+                if hit_target and hit_stop:
+                    ambiguous = True
+                    break
+                if hit_target:
+                    new_status = "TARGET_HIT"
+                    target_hit_at = timestamp.to_pydatetime()
+                    break
+                if hit_stop:
+                    new_status = "STOP_HIT"
+                    stop_hit_at = timestamp.to_pydatetime()
+                    break
+
+            if ambiguous:
+                ambiguous_ids.append(int(row["id"]))
+
+            with state._connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE intraday_recommendations
+                        SET highest_price = %s,
+                            lowest_price = %s,
+                            last_price = %s,
+                            status = %s,
+                            target_hit_at = %s,
+                            stop_hit_at = %s,
+                            updated_at = NOW()
+                        WHERE id = %s
+                          AND account_scope = %s
+                          AND status = 'ACTIVE'
+                        """,
+                        (
+                            highest,
+                            lowest,
+                            last_price,
+                            new_status,
+                            target_hit_at,
+                            stop_hit_at,
+                            row["id"],
+                            account_scope,
+                        ),
+                    )
+
+            updated += 1
+
+        except Exception as exc:
+            logger.exception(
+                "Intraday performance refresh failed for %s",
+                symbol,
+            )
+            errors.append({
+                "id": row["id"],
+                "symbol": symbol,
+                "reason": str(exc)[:200],
+            })
+
+    return {
+        "session_date": session_date.isoformat(),
+        "records_found": len(rows),
+        "records_updated": updated,
+        "ambiguous_ids": ambiguous_ids,
+        "errors": errors,
+    }
+
 
 def get_intraday_recommendation_summary(
     session_date=None,
