@@ -254,5 +254,79 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertEqual(recommendations, [])
 
 
+    def test_role_resolution_protects_owner_and_admin(self):
+        with patch.object(bot, "TELEGRAM_OWNER_ID", "111"):
+            bot.admin_chat_ids[:] = ["222"]
+            self.assertEqual(bot.role_of("111"), "OWNER")
+            self.assertEqual(bot.role_of("222"), "ADMIN")
+            self.assertEqual(bot.role_of("333"), "USER")
+
+    def test_owner_cannot_be_added_or_removed_as_admin(self):
+        with patch.object(bot, "TELEGRAM_OWNER_ID", "111"), patch.object(bot, "save_json"):
+            bot.admin_chat_ids[:] = []
+            self.assertFalse(bot.add_admin("111"))
+            self.assertFalse(bot.remove_admin("111"))
+            self.assertEqual(bot.role_of("111"), "OWNER")
+
+    def test_admin_list_can_be_added_and_removed(self):
+        with patch.object(bot, "TELEGRAM_OWNER_ID", "111"), patch.object(bot, "save_json"):
+            bot.admin_chat_ids[:] = []
+            self.assertTrue(bot.add_admin("222"))
+            self.assertEqual(bot.role_of("222"), "ADMIN")
+            self.assertTrue(bot.remove_admin("222"))
+            self.assertEqual(bot.role_of("222"), "USER")
+
+    def test_swing_daily_image_is_generated_without_database_writes(self):
+        summary = {
+            "total": 1, "active": 1, "target_hit": 0,
+            "stop_hit": 0, "expired": 0, "ambiguous": 0,
+            "success_rate": 0.0,
+        }
+        records = [{
+            "symbol": "AAPL", "signal": "STRONG BUY",
+            "status": "ACTIVE", "entry_price": 100.0,
+            "current_price": 102.0, "highest_price": 103.0,
+            "target_price": 110.0, "stop_price": 95.0,
+            "days_remaining": 4,
+        }]
+        photo = bot.create_swing_daily_report_image(records, summary, "2026-12-05")
+        self.assertEqual(photo.read(8), b"\\x89PNG\\r\\n\\x1a\\n")
+
+    def test_testphoto_is_denied_to_ordinary_users(self):
+        with (
+            patch.object(bot, "TELEGRAM_OWNER_ID", "111"),
+            patch.object(bot, "admin_chat_ids", []),
+            patch.object(bot, "send_message") as send,
+            patch.object(bot, "send_telegram_photo") as send_photo,
+        ):
+            bot.handle_update({
+                "message": {
+                    "chat": {"id": 333},
+                    "text": "/testphoto",
+                }
+            })
+        send.assert_called_once()
+        self.assertIn("متاح للمالك والمدير", send.call_args[0][1])
+        send_photo.assert_not_called()
+
+    def test_testphoto_uses_sample_data_for_admin(self):
+        with (
+            patch.object(bot, "TELEGRAM_OWNER_ID", "111"),
+            patch.object(bot, "admin_chat_ids", ["222"]),
+            patch.object(bot, "create_swing_daily_report_image", return_value=__import__("io").BytesIO(b"png")) as create_image,
+            patch.object(bot, "send_telegram_photo", return_value=True) as send_photo,
+            patch.object(bot, "load_recommendations", side_effect=AssertionError("sample command must not read records")),
+            patch.object(bot, "send_message"),
+        ):
+            bot.handle_update({
+                "message": {
+                    "chat": {"id": 222},
+                    "text": "/testphoto",
+                }
+            })
+        create_image.assert_called_once()
+        send_photo.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
