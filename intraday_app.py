@@ -243,18 +243,18 @@ def format_intraday_recommendation_history(limit=12):
             "Unable to read Intraday recommendation history from Neon."
         )
         return (
-            "📚 سجل التوصيات | Recommendation History\\n\\n"
-            "تعذر قراءة السجل من قاعدة بيانات Intraday حالياً.\\n"
+            "📚 سجل التوصيات | Recommendation History\n\n"
+            "تعذر قراءة السجل من قاعدة بيانات Intraday حالياً.\n"
             "Could not read Intraday history from Neon. "
             "Please check the service logs."
         )
 
     if not rows:
         return (
-            "📚 سجل التوصيات | Recommendation History\\n"
-            "━━━━━━━━━━━━━━━━\\n"
-            "لا توجد توصيات BUY محفوظة حتى الآن.\\n"
-            "No BUY or STRONG BUY recommendations have been stored yet.\\n\\n"
+            "📚 سجل التوصيات | Recommendation History\n"
+            "━━━━━━━━━━━━━━━━\n"
+            "لا توجد توصيات BUY محفوظة حتى الآن.\n"
+            "No BUY or STRONG BUY recommendations have been stored yet.\n\n"
             "يتم حفظ التوصيات المؤهلة فقط بعد الفحص المجدول أو اليدوي."
         )
 
@@ -350,7 +350,7 @@ def format_intraday_recommendation_history(limit=12):
         "No trading orders are submitted.",
     ])
 
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def handle_telegram_message(message):
