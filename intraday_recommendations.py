@@ -782,19 +782,32 @@ def get_intraday_recommendation_rolling_summary(
               AND session_date <= %s
             ORDER BY session_date DESC
             LIMIT %s
+        ),
+        session_meta AS (
+            SELECT
+                COUNT(*) AS sessions_count,
+                MIN(session_date) AS from_date,
+                MAX(session_date) AS to_date
+            FROM recent_sessions
         )
         SELECT
             r.signal,
             r.status,
             COUNT(*) AS total,
-            MIN(r.session_date) AS from_date,
-            MAX(r.session_date) AS to_date,
-            COUNT(DISTINCT r.session_date) AS sessions_count
+            m.from_date,
+            m.to_date,
+            m.sessions_count
         FROM intraday_recommendations r
         INNER JOIN recent_sessions s
             ON s.session_date = r.session_date
+        CROSS JOIN session_meta m
         WHERE r.account_scope = %s
-        GROUP BY r.signal, r.status
+        GROUP BY
+            r.signal,
+            r.status,
+            m.from_date,
+            m.to_date,
+            m.sessions_count
     """
 
     result = {
