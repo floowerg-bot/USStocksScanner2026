@@ -13,6 +13,12 @@ class FakeDatabase:
 
 
 class FakeCursor:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
     def __init__(self, database):
         self.database = database
         self.result = None
