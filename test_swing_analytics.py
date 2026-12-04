@@ -34,7 +34,7 @@ class SwingAnalyticsTests(unittest.TestCase):
 
     def test_bars_before_signal_are_excluded(self):
         index = pd.DatetimeIndex([
-            "2026-12-03 04:00:00-05:00",
+            "2026-12-03 02:00:00-05:00",
             "2026-12-03 09:30:00-05:00",
         ])
         bars = pd.DataFrame({
