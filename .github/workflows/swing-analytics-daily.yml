@@ -1,4 +1,5 @@
 name: Swing Analytics Daily Report
+# The analytics branch calculates each signal's remaining XNYS trading sessions.
 
 on:
   schedule:
