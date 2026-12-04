@@ -157,7 +157,7 @@ def calculate_validity(created_at, as_of=None):
         elapsed = len(sessions)
 
     base_remaining = max(6 - elapsed, 0)
-    extension_remaining = max(10 - max(elapsed, 6), 0)
+    extension_remaining = max(10 - elapsed, 0) if elapsed >= 6 else 0
 
     if elapsed == 0:
         state = "NOT_STARTED"
@@ -281,7 +281,12 @@ def run_report():
                 interval,
                 stop_price=record["stop"],
             )
-            result.update(calculate_validity(record["created_at"]))
+            validity = calculate_validity(record["created_at"])
+            if record["status"] != "ACTIVE":
+                validity["trading_sessions_remaining"] = 0
+                validity["extension_sessions_available"] = 0
+                validity["validity_state"] = "CLOSED"
+            result.update(validity)
             result["saved_current_price"] = record["saved_current_price"]
             output.append(result)
             LOG.info("SWING_ANALYTICS_ROW %s", json.dumps(result, ensure_ascii=False))
