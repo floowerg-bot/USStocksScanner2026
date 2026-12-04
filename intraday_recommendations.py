@@ -638,6 +638,56 @@ def get_intraday_recommendation_summary(
 # OUTCOME TRACKING
 # ==========================================================
 
+def backfill_missing_intraday_outcome_metrics():
+    """
+    Backfill modeled trigger prices/returns for already-resolved records.
+
+    TARGET_HIT uses the recorded target_price; STOP_HIT uses stop_loss.
+    These are strategy trigger levels, not broker execution fills.
+    The update is deterministic and idempotent; it never changes status.
+    """
+    account_scope = _account_scope()
+    sql = """
+        UPDATE intraday_recommendations
+        SET exit_price = COALESCE(
+                exit_price,
+                CASE
+                    WHEN status = 'TARGET_HIT' THEN target_price
+                    WHEN status = 'STOP_HIT' THEN stop_loss
+                END
+            ),
+            realized_return_pct = COALESCE(
+                realized_return_pct,
+                (
+                    COALESCE(
+                        exit_price,
+                        CASE
+                            WHEN status = 'TARGET_HIT' THEN target_price
+                            WHEN status = 'STOP_HIT' THEN stop_loss
+                        END
+                    ) / NULLIF(entry_price, 0) - 1
+                ) * 100
+            ),
+            updated_at = NOW()
+        WHERE account_scope = %s
+          AND status IN ('TARGET_HIT', 'STOP_HIT')
+          AND entry_price > 0
+          AND (
+              exit_price IS NULL
+              OR realized_return_pct IS NULL
+          )
+    """
+
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, (account_scope,))
+            return {
+                "success": True,
+                "backfilled": max(0, int(cur.rowcount or 0)),
+            }
+
+
+
 def update_intraday_recommendation_outcomes(
     bars_by_symbol,
     expire_symbols=None,
