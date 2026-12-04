@@ -288,6 +288,7 @@ def get_intraday_session_state(
         "daily_pnl_risk_usable": False,
         "daily_pnl_message": "Daily P/L unavailable",
         "daily_pnl_source": "NEON",
+        "cash_flows_verified": False,
         "cash_flow_verification_saved": False,
         "cash_flow_verification_checked_at": None,
         "cash_flow_activity_count": 0,
@@ -2332,6 +2333,9 @@ def scan_watchlist(
         ),
         "daily_pnl_verified": (
             session_state["daily_pnl_verified"]
+        ),
+        "cash_flows_verified": (
+            session_state["cash_flows_verified"]
         ),
         "daily_pnl_risk_usable": (
             session_state["daily_pnl_risk_usable"]
