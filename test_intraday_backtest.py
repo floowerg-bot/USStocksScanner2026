@@ -1,3 +1,4 @@
+
 """Unit tests for the standalone Intraday Precision historical backtester."""
 
 import unittest
@@ -37,9 +38,13 @@ class BacktestHelpersTests(unittest.TestCase):
             "2026-12-04T21:00:00Z",
         ], utc=True)
         frame = pd.DataFrame(
-            {"Open": [1, 2, 3, 4], "High": [1, 2, 3, 4],
-             "Low": [1, 2, 3, 4], "Close": [1, 2, 3, 4],
-             "Volume": [1, 1, 1, 1]},
+            {
+                "Open": [1, 2, 3, 4],
+                "High": [1, 2, 3, 4],
+                "Low": [1, 2, 3, 4],
+                "Close": [1, 2, 3, 4],
+                "Volume": [1, 1, 1, 1],
+            },
             index=index,
         )
         result = bt._regular_session_only(frame)
@@ -47,7 +52,13 @@ class BacktestHelpersTests(unittest.TestCase):
 
     def test_regular_session_requires_timezone_aware_index(self):
         frame = pd.DataFrame(
-            {"Open": [1], "High": [1], "Low": [1], "Close": [1], "Volume": [1]},
+            {
+                "Open": [1],
+                "High": [1],
+                "Low": [1],
+                "Close": [1],
+                "Volume": [1],
+            },
             index=pd.DatetimeIndex(["2026-12-04 09:30"]),
         )
         with self.assertRaises(ValueError):
@@ -57,12 +68,18 @@ class BacktestHelpersTests(unittest.TestCase):
         pieces = []
         for day in ("2026-12-03", "2026-12-04"):
             idx = pd.date_range(
-                f"{day} 14:30:00+00:00", periods=10, freq="min"
+                f"{day} 14:30:00+00:00",
+                periods=10,
+                freq="min",
             )
             pieces.append(pd.DataFrame(
-                {"Open": range(100, 110), "High": range(101, 111),
-                 "Low": range(99, 109), "Close": range(100, 110),
-                 "Volume": [10] * 10},
+                {
+                    "Open": range(100, 110),
+                    "High": range(101, 111),
+                    "Low": range(99, 109),
+                    "Close": range(100, 110),
+                    "Volume": [10] * 10,
+                },
                 index=idx,
             ))
         frame = pd.concat(pieces)
@@ -91,20 +108,21 @@ class BacktestExecutionTests(unittest.TestCase):
         )
         self.t0 = pd.Timestamp("2026-12-04T14:30:00Z")
         self.t1 = self.t0 + pd.Timedelta(minutes=1)
+        self.t2 = self.t0 + pd.Timedelta(minutes=2)
 
     def make_signal_frame(self, entry_high=101, entry_low=99):
         return pd.DataFrame(
             {
-                "Open": [100.0, 100.0],
-                "High": [100.5, float(entry_high)],
-                "Low": [99.5, float(entry_low)],
-                "Close": [100.0, 100.0],
-                "Volume": [1000, 1000],
-                "SIGNAL": ["BUY", ""],
-                "SETUP": ["ORB", ""],
-                "SIGNAL_ATR": [1.0, float("nan")],
+                "Open": [100.0, 100.0, 100.0],
+                "High": [100.5, float(entry_high), 100.5],
+                "Low": [99.5, float(entry_low), 99.5],
+                "Close": [100.0, 100.0, 100.0],
+                "Volume": [1000, 1000, 1000],
+                "SIGNAL": ["BUY", "", ""],
+                "SETUP": ["ORB", "", ""],
+                "SIGNAL_ATR": [1.0, float("nan"), float("nan")],
             },
-            index=pd.DatetimeIndex([self.t0, self.t1]),
+            index=pd.DatetimeIndex([self.t0, self.t1, self.t2]),
         )
 
     def run_with_frame(self, frame, policy="hold"):
@@ -121,7 +139,8 @@ class BacktestExecutionTests(unittest.TestCase):
 
     def test_same_entry_bar_touching_stop_and_target_uses_stop_first(self):
         report = self.run_with_frame(
-            self.make_signal_frame(entry_high=104, entry_low=97), "hold"
+            self.make_signal_frame(entry_high=104, entry_low=97),
+            "hold",
         )
         self.assertEqual(len(report["trades"]), 1)
         self.assertEqual(
@@ -143,6 +162,10 @@ class BacktestExecutionTests(unittest.TestCase):
             "SESSION_CLOSE_USER_POLICY",
         )
         self.assertEqual(report["open_positions"], [])
+        self.assertEqual(
+            report["trades"][0]["exit_time"],
+            (self.t2 + pd.Timedelta(minutes=1)).isoformat(),
+        )
 
     def test_invalid_session_policy_is_rejected(self):
         frame = self.make_signal_frame()
