@@ -57,6 +57,7 @@ from intraday_recommendations import (
     get_intraday_recommendation_rolling_summary,
     get_intraday_recommendations,
     update_intraday_recommendation_outcomes,
+    backfill_missing_intraday_outcome_metrics,
 )
 
 
@@ -1289,15 +1290,31 @@ def run_intraday_scan(source="automatic"):
 # ==========================================================
 
 def monitor_intraday_recommendation_outcomes(expire_at_close=False):
-    """Check active recommendations against closed Alpaca IEX 1-minute bars."""
+    """Check active recommendations and repair missing modeled outcome metrics."""
     now = datetime.now(NEW_YORK)
+    backfill_result = {"success": False, "backfilled": 0}
+    try:
+        backfill_result = backfill_missing_intraday_outcome_metrics()
+        if backfill_result.get("backfilled", 0):
+            logger.info(
+                "Backfilled %s resolved Intraday recommendation outcome metrics.",
+                backfill_result["backfilled"],
+            )
+    except Exception:
+        logger.exception("Unable to backfill resolved Intraday outcome metrics.")
+
     active = get_intraday_recommendations(
         status="ACTIVE",
         session_date=now.date(),
         limit=1000,
     )
     if not active:
-        return {"success": True, "checked_symbols": [], "outcomes": {}}
+        return {
+            "success": True,
+            "checked_symbols": [],
+            "outcomes": {},
+            "metrics_backfill": backfill_result,
+        }
 
     grouped = {}
     for row in active:
@@ -1370,6 +1387,7 @@ def monitor_intraday_recommendation_outcomes(expire_at_close=False):
         "success": True,
         "checked_symbols": checked_symbols,
         "outcomes": outcomes,
+        "metrics_backfill": backfill_result,
     }
 
 
