@@ -459,7 +459,11 @@ def get_intraday_session_state(
             verified=False,
             reason=failure_reason,
             result=cash_flow_result,
-            error_type="InvalidVerificationResponse",
+            error_type=(
+                cash_flow_result.get("error_type", "InvalidVerificationResponse")
+                if isinstance(cash_flow_result, dict)
+                else "InvalidVerificationResponse"
+            ),
         )
         output["daily_pnl_message"] = (
             str(failure_reason)
