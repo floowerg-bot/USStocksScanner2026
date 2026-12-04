@@ -2660,8 +2660,8 @@ def send_daily_performance_report():
         target = float(record.get("target_price") or 0)
         stop = float(record.get("stop_price") or 0)
         current = float(record.get("current_price") or 0)
-        highest = record.get("highest_price")
-        lowest = record.get("lowest_price")
+        highest = record.get("highest_price") or record.get("result_high")
+        lowest = record.get("lowest_price") or record.get("result_low")
         result_pct = float(record.get("profit_loss_pct") or 0)
 
         max_gain = (
