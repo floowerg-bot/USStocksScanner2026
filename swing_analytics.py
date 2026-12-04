@@ -260,9 +260,18 @@ def run_report():
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(ok)
+        csv_text = stream.getvalue()
         print("\nSWING_ANALYTICS_CSV_BEGIN")
-        print(stream.getvalue().rstrip())
+        print(csv_text.rstrip())
         print("SWING_ANALYTICS_CSV_END")
+
+        # Persist a timestamped report for GitHub Actions artifact upload.
+        os.makedirs("reports", exist_ok=True)
+        report_stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        report_path = os.path.join("reports", f"swing-analytics-{report_stamp}.csv")
+        with open(report_path, "w", newline="", encoding="utf-8") as report_file:
+            report_file.write(csv_text)
+        LOG.info("SWING_ANALYTICS_CSV_SAVED %s", report_path)
 
     # A partial data failure must be visible as a failed job, not a false success.
     if len(ok) != len(records):
