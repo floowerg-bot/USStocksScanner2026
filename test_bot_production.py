@@ -290,7 +290,7 @@ class ProductionScannerTests(unittest.TestCase):
             "days_remaining": 4,
         }]
         photo = bot.create_swing_daily_report_image(records, summary, "2026-12-05")
-        self.assertEqual(photo.read(8), b"\\x89PNG\\r\\n\\x1a\\n")
+        self.assertEqual(photo.read(8), bytes([137, 80, 78, 71, 13, 10, 26, 10]))
 
     def test_testphoto_is_denied_to_ordinary_users(self):
         with (
