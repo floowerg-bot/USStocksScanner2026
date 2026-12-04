@@ -269,7 +269,7 @@ def save_recommendation(record):
 
 
 def create_recommendation(data):
-    symbol = str(data.get("symbol", "")).upper()
+    symbol = str(data.get("symbol", "")).upper().strip()
 
     if not symbol:
         return None, "INVALID_SYMBOL"
@@ -285,49 +285,79 @@ def create_recommendation(data):
     if price <= 0:
         return None, "INVALID_PRICE"
 
-    with database_lock:
+    now = datetime.now(timezone.utc).isoformat()
+    market_session = datetime.now(NY).date().isoformat()
 
-        for old in load_recommendations():
-            if old["symbol"] == symbol and old["status"] == "ACTIVE":
-                return old, "ALREADY_ACTIVE"
+    r = normalize_record({
+        "id": str(uuid.uuid4()),
+        "symbol": symbol,
+        "signal": "STRONG BUY",
+        "markets": data.get("markets", []),
+        "sharia": "HALAL",
+        "score": data.get("score", 0),
+        "entry_price": price,
+        "target_price": round(price * 1.10, 2),
+        "stop_price": round(price * 0.95, 2),
+        "price": price,
+        "current_price": price,
+        "status": "ACTIVE",
+        "created_at": now,
+        "updated_at": now,
+        "validity_days": DEFAULT_VALIDITY_DAYS,
+        "valid_trading_days": DEFAULT_VALIDITY_DAYS,
+        "max_validity_days": MAX_VALIDITY_DAYS,
+        "trading_days_elapsed": 0,
+        "days_remaining": DEFAULT_VALIDITY_DAYS,
+        "entry_session": market_session,
+        "last_checked_session": market_session,
+        "alert_flags": {}
+    })
 
-        now = datetime.now(timezone.utc).isoformat()
+    # The transaction-scoped advisory lock prevents duplicate ACTIVE
+    # recommendations even when multiple Render worker processes scan
+    # the same symbol concurrently.
+    with database_lock, db_connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT pg_advisory_xact_lock(
+                hashtext('recommendations_active_symbol'),
+                hashtext(%s)
+            )
+            """,
+            (symbol,)
+        )
 
-        r = normalize_record({
-            "id": str(uuid.uuid4()),
-            "symbol": symbol,
-            "signal": "STRONG BUY",
-            "markets": data.get("markets", []),
-            "sharia": "HALAL",
-            "score": data.get("score", 0),
+        cur.execute(
+            """
+            SELECT record_data
+            FROM recommendations
+            WHERE symbol = %s
+              AND status = 'ACTIVE'
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (symbol,)
+        )
 
-            "entry_price": price,
-            "target_price": round(price * 1.10, 2),
-            "stop_price": round(price * 0.95, 2),
+        existing = cur.fetchone()
+        if existing:
+            existing_data = existing[0]
+            if isinstance(existing_data, str):
+                existing_data = json.loads(existing_data)
+            if isinstance(existing_data, dict):
+                return normalize_record(existing_data), "ALREADY_ACTIVE"
 
-            "price": price,
-            "current_price": price,
+        cur.execute(
+            """
+            INSERT INTO recommendations
+                (id, symbol, status, record_data)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (r["id"], symbol, "ACTIVE", Jsonb(r))
+        )
 
-            "status": "ACTIVE",
-            "created_at": now,
-            "updated_at": now,
-
-            "validity_days": 6,
-            "valid_trading_days": 6,
-            "max_validity_days": 10,
-
-            "trading_days_elapsed": 0,
-            "days_remaining": 6,
-
-            "entry_session": datetime.now(NY).date().isoformat(),
-            "last_checked_session": datetime.now(NY).date().isoformat(),
-
-            "alert_flags": {}
-        })
-
-        save_recommendation(r)
-
-        return r, "CREATED"
+    logger.info("Recommendation created: %s", symbol)
+    return r, "CREATED"
 
 
 def _observed_date(day):
@@ -1323,6 +1353,12 @@ def update_recommendation_prices():
 
                         record["status"] = "AMBIGUOUS"
                         record["result"] = "AMBIGUOUS"
+                        record["closed_at"] = datetime.now(timezone.utc).isoformat()
+                        record["result_date"] = day_text
+                        record["result_price"] = close
+                        record["result_high"] = high
+                        record["result_low"] = low
+                        record["days_remaining"] = 0
 
                         send_once(
                             record,
@@ -1339,6 +1375,12 @@ def update_recommendation_prices():
 
                         record["status"] = "TARGET_HIT"
                         record["result"] = "WIN"
+                        record["closed_at"] = datetime.now(timezone.utc).isoformat()
+                        record["result_date"] = day_text
+                        record["result_price"] = target
+                        record["result_high"] = high
+                        record["result_low"] = low
+                        record["days_remaining"] = 0
                         record["current_price"] = target
                         record["price"] = target
                         record["profit_loss_pct"] = round(
@@ -1362,6 +1404,12 @@ def update_recommendation_prices():
 
                         record["status"] = "STOP_HIT"
                         record["result"] = "LOSS"
+                        record["closed_at"] = datetime.now(timezone.utc).isoformat()
+                        record["result_date"] = day_text
+                        record["result_price"] = stop
+                        record["result_high"] = high
+                        record["result_low"] = low
+                        record["days_remaining"] = 0
                         record["current_price"] = stop
                         record["price"] = stop
                         record["profit_loss_pct"] = round(
@@ -1411,10 +1459,14 @@ def update_recommendation_prices():
                     )
                 )
 
-                record["days_remaining"] = max(
-                    0,
-                    validity - elapsed
-                )
+                if record["status"] == "ACTIVE":
+                    record["days_remaining"] = max(
+                        0,
+                        validity - elapsed
+                    )
+                else:
+                    # Closed recommendations have no remaining validity.
+                    record["days_remaining"] = 0
 
                 if (
                     record["status"] == "ACTIVE"
@@ -1423,6 +1475,12 @@ def update_recommendation_prices():
 
                     record["status"] = "EXPIRED"
                     record["result"] = "EXPIRED"
+                    record["closed_at"] = datetime.now(timezone.utc).isoformat()
+                    record["result_date"] = today
+                    record["result_price"] = float(
+                        record.get("current_price", record.get("price", entry))
+                    )
+                    record["days_remaining"] = 0
 
                     send_once(
                         record,
