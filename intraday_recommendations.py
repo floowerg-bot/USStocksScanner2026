@@ -751,3 +751,87 @@ def update_intraday_recommendation_outcomes(
                             updated["EXPIRED"] += 1
 
     return {"success": True, **updated}
+
+
+def get_intraday_recommendation_rolling_summary(
+    trading_days,
+    through_date=None,
+):
+    """Aggregate outcomes across the most recent distinct trading sessions."""
+    if (
+        isinstance(trading_days, bool)
+        or not isinstance(trading_days, int)
+        or trading_days < 1
+        or trading_days > 60
+    ):
+        raise ValueError("trading_days must be between 1 and 60")
+
+    if through_date is None:
+        through_date = datetime.now(NY).date()
+    if not isinstance(through_date, date):
+        raise ValueError("Invalid through_date")
+
+    account_scope = _account_scope()
+    sql = """
+        WITH recent_sessions AS (
+            SELECT DISTINCT session_date
+            FROM intraday_recommendations
+            WHERE account_scope = %s
+              AND session_date <= %s
+            ORDER BY session_date DESC
+            LIMIT %s
+        )
+        SELECT
+            r.signal,
+            r.status,
+            COUNT(*) AS total,
+            MIN(r.session_date) AS from_date,
+            MAX(r.session_date) AS to_date,
+            COUNT(DISTINCT r.session_date) AS sessions_count
+        FROM intraday_recommendations r
+        INNER JOIN recent_sessions s
+            ON s.session_date = r.session_date
+        WHERE r.account_scope = %s
+        GROUP BY r.signal, r.status
+    """
+
+    result = {
+        "trading_days_requested": trading_days,
+        "sessions_count": 0,
+        "from_date": None,
+        "to_date": None,
+        "BUY": {"total": 0, "ACTIVE": 0, "TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0},
+        "STRONG BUY": {"total": 0, "ACTIVE": 0, "TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0},
+    }
+
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql,
+                (account_scope, through_date, trading_days, account_scope),
+            )
+            rows = cur.fetchall()
+
+    for row in rows:
+        signal = row["signal"]
+        status = row["status"]
+        if signal not in result:
+            continue
+        count = int(row["total"])
+        result[signal]["total"] += count
+        if status in result[signal]:
+            result[signal][status] += count
+        result["sessions_count"] = max(
+            result["sessions_count"],
+            int(row["sessions_count"]),
+        )
+        if result["from_date"] is None or row["from_date"] < result["from_date"]:
+            result["from_date"] = row["from_date"]
+        if result["to_date"] is None or row["to_date"] > result["to_date"]:
+            result["to_date"] = row["to_date"]
+
+    for key in ("from_date", "to_date"):
+        if result[key] is not None:
+            result[key] = result[key].isoformat()
+
+    return result
