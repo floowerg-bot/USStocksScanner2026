@@ -92,7 +92,7 @@ class FakeCursor:
                 if row["account_scope"] == account_scope
             ]
 
-        elif normalized.startswith("SELECT signal, status, COUNT(*)"):
+        elif normalized.startswith("SELECT signal, status, COUNT(*)") or normalized.startswith("WITH recent_sessions AS"):
             self.database.current_row = (
                 self.database.summary_rows
             )
@@ -549,6 +549,48 @@ class TestIntradayRecommendationOutcomes(unittest.TestCase):
         )
 
         self.assertEqual(result["EXPIRED"], 1)
+
+
+
+class TestIntradayRollingSummary(unittest.TestCase):
+
+    def setUp(self):
+        self.database = FakeDatabase()
+        self.db_patch = patch.object(
+            recommendations.state,
+            "_connect",
+            return_value=self.database,
+        )
+        self.scope_patch = patch.object(
+            recommendations.state,
+            "_account_scope",
+            return_value="TEST_INTRADAY_ACCOUNT",
+        )
+        self.db_patch.start()
+        self.scope_patch.start()
+        self.addCleanup(self.db_patch.stop)
+        self.addCleanup(self.scope_patch.stop)
+
+    def test_rolling_summary_uses_distinct_sessions_metadata(self):
+        self.database.summary_rows = [{
+            "signal": "BUY",
+            "status": "TARGET_HIT",
+            "total": 3,
+            "from_date": date(2026, 11, 27),
+            "to_date": date(2026, 12, 4),
+            "sessions_count": 5,
+        }]
+
+        result = recommendations.get_intraday_recommendation_rolling_summary(
+            5,
+            through_date=date(2026, 12, 4),
+        )
+
+        self.assertEqual(result["sessions_count"], 5)
+        self.assertEqual(result["from_date"], "2026-11-27")
+        self.assertEqual(result["to_date"], "2026-12-04")
+        self.assertEqual(result["BUY"]["TARGET_HIT"], 3)
+        self.assertEqual(result["BUY"]["total"], 3)
 
 
 
