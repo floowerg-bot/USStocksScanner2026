@@ -964,6 +964,7 @@ def _trade_metrics(
             3,
         ),
     }
+    
 def _portfolio_equity_for_entries(
     timestamp: pd.Timestamp,
     cash: float,
