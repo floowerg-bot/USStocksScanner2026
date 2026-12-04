@@ -40,7 +40,10 @@ def _flatten_columns(frame):
     return frame
 
 
-def summarize_bars(symbol, created_at, entry_price, target_price, status, bars, interval):
+def summarize_bars(
+    symbol, created_at, entry_price, target_price, status, bars, interval,
+    stop_price=None,
+):
     if bars is None or bars.empty:
         return {
             "symbol": symbol,
@@ -98,6 +101,9 @@ def summarize_bars(symbol, created_at, entry_price, target_price, status, bars, 
 
     entry = float(entry_price)
     target = float(target_price)
+    stop = float(stop_price) if stop_price is not None else None
+    target_touched = max_high >= target
+    stop_touched = min_low <= stop if stop is not None else None
 
     return {
         "symbol": symbol,
@@ -106,6 +112,7 @@ def summarize_bars(symbol, created_at, entry_price, target_price, status, bars, 
         "interval": interval,
         "entry": round(entry, 4),
         "target": round(target, 4),
+        "stop_price": round(stop, 4) if stop is not None else None,
         "highest_price": round(max_high, 4),
         "highest_time_ny": high_time.isoformat(),
         "max_gain_pct": round((max_high / entry - 1) * 100, 2),
@@ -115,8 +122,10 @@ def summarize_bars(symbol, created_at, entry_price, target_price, status, bars, 
         "latest_bar_close": round(last_close, 4),
         "latest_bar_time_ny": close.index[-1].isoformat(),
         "latest_return_pct": round((last_close / entry - 1) * 100, 2),
-        "target_touched_by_high": max_high >= target,
-        "active_but_target_touched": status == "ACTIVE" and max_high >= target,
+        "target_touched_by_high": target_touched,
+        "active_but_target_touched": status == "ACTIVE" and target_touched,
+        "stop_touched_by_low": stop_touched,
+        "active_but_stop_touched": status == "ACTIVE" and stop_touched is True,
     }
 
 
@@ -173,6 +182,7 @@ def load_recommendations():
                     created_at,
                     record_data->>'entry_price' AS entry_price,
                     record_data->>'target_price' AS target_price,
+                    record_data->>'stop_price' AS stop_price,
                     record_data->>'current_price' AS saved_current_price
                 FROM public.recommendations
                 ORDER BY created_at ASC
@@ -180,9 +190,11 @@ def load_recommendations():
             rows = cur.fetchall()
 
     records = []
-    for symbol, status, created_at, entry, target, saved_current in rows:
-        if not entry or not target:
-            LOG.warning("Skipping %s: missing entry/target in Neon record.", symbol)
+    for symbol, status, created_at, entry, target, stop, saved_current in rows:
+        if not entry or not target or not stop:
+            LOG.warning(
+                "Skipping %s: missing entry/target/stop in Neon record.", symbol
+            )
             continue
         records.append({
             "symbol": str(symbol).upper(),
@@ -190,6 +202,7 @@ def load_recommendations():
             "created_at": created_at,
             "entry": float(entry),
             "target": float(target),
+            "stop": float(stop),
             "saved_current_price": float(saved_current) if saved_current else None,
         })
     return records
@@ -198,7 +211,7 @@ def load_recommendations():
 def run_report():
     records = load_recommendations()
     if not records:
-        raise RuntimeError("No Swing recommendations were found in Neon.")
+        raise RuntimeError("No complete Swing recommendations were found in Neon.")
 
     now_ny = datetime.now(NY)
     end_date = (now_ny.date() + timedelta(days=1)).isoformat()
@@ -220,6 +233,7 @@ def run_report():
                 record["status"],
                 bars,
                 interval,
+                stop_price=record["stop"],
             )
             result["saved_current_price"] = record["saved_current_price"]
             output.append(result)
@@ -242,18 +256,23 @@ def run_report():
         "symbols_with_market_data": len(ok),
         "symbols_without_market_data": len(records) - len(ok),
         "target_touched": sum(bool(row.get("target_touched_by_high")) for row in ok),
+        "stop_touched": sum(bool(row.get("stop_touched_by_low")) for row in ok),
         "active_but_target_touched": [
             row["symbol"] for row in ok if row.get("active_but_target_touched")
+        ],
+        "active_but_stop_touched": [
+            row["symbol"] for row in ok if row.get("active_but_stop_touched")
         ],
     }, ensure_ascii=False))
 
     if ok:
         fields = [
             "symbol", "status", "data_status", "interval", "entry", "target",
-            "highest_price", "highest_time_ny", "max_gain_pct",
+            "stop_price", "highest_price", "highest_time_ny", "max_gain_pct",
             "lowest_price", "lowest_time_ny", "max_drawdown_pct",
             "latest_bar_close", "latest_bar_time_ny", "latest_return_pct",
             "target_touched_by_high", "active_but_target_touched",
+            "stop_touched_by_low", "active_but_stop_touched",
             "saved_current_price",
         ]
         stream = io.StringIO()
