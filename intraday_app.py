@@ -1696,7 +1696,7 @@ def health():
         "telegram_webhook_registered": TELEGRAM_WEBHOOK_REGISTERED,
         "telegram_menu_enabled": True,
         "market_timezone": "America/New_York",
-        "scan_schedule": "Weekdays, every 5 minutes, 09:30-16:00",
+        "scan_schedule": "Weekdays, every 5 minutes, 09:30-16:00; daily report 16:15 New York",
     })
 
 
@@ -1794,13 +1794,13 @@ def start_scheduler():
             misfire_grace_time=120,
         )
 
-        # DAILY OUTCOME REPORT: 16:10 NEW YORK TIME
+        # DAILY OUTCOME REPORT: 16:15 NEW YORK TIME
         new_scheduler.add_job(
             send_intraday_daily_report,
             CronTrigger(
                 day_of_week="mon-fri",
                 hour=16,
-                minute=10,
+                minute=15,
                 timezone=NEW_YORK,
             ),
             id="intraday_daily_performance_report",
