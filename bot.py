@@ -2347,9 +2347,12 @@ def main_menu_keyboard(chat_id):
                 {"text": "📋 Recommendations"}
             ],
             [
-                {"text": "📊 Performance"},
-                {"text": "📈 Bot Status"}
+                {"text": "📊 Performance"}
             ],
+        ] + (
+            [[{"text": "📈 Bot Status"}]]
+            if is_admin(chat_id) else []
+        ) + [
             [
                 {"text": "🌐 العربية"}
             ]
@@ -2367,9 +2370,12 @@ def main_menu_keyboard(chat_id):
                 {"text": "📋 سجل التوصيات"}
             ],
             [
-                {"text": "📊 أداء التوصيات"},
-                {"text": "📈 حالة البوت"}
+                {"text": "📊 أداء التوصيات"}
             ],
+        ] + (
+            [[{"text": "📈 حالة البوت"}]]
+            if is_admin(chat_id) else []
+        ) + [
             [
                 {"text": "🌐 English"}
             ]
