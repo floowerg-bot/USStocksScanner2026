@@ -444,10 +444,20 @@ def get_intraday_session_state(
         failure_reason = (
             f"{type(exc).__name__}: {str(exc)[:700]}"
         )
+        failure_details = {
+            "activity_count": getattr(exc, "activity_count", 0),
+            "page_count": getattr(exc, "page_count", 0),
+            "activity_type_counts": getattr(
+                exc,
+                "activity_type_counts",
+                {},
+            ),
+        }
         audit_saved = persist_cash_flow_audit(
             verified=False,
             reason=failure_reason,
-            error_type=type(exc).__name__,
+            result=failure_details,
+            error_type=getattr(exc, "error_type", type(exc).__name__),
         )
         output["daily_pnl_message"] = (
             f"Cash-flow verification failed: {failure_reason}"
@@ -708,6 +718,24 @@ SUPPORTED_NON_CASH_ACTIVITY_TYPES = {
     "SSO", "SSP", "SUB", "VOF", "WH",
 }
 
+class CashFlowVerificationError(ValueError):
+    """Fail-closed reconciliation error carrying partial audit diagnostics."""
+
+    def __init__(
+        self,
+        message,
+        activity_count=0,
+        page_count=0,
+        activity_type_counts=None,
+        error_type="CashFlowReconciliationError",
+    ):
+        super().__init__(message)
+        self.activity_count = activity_count
+        self.page_count = page_count
+        self.activity_type_counts = dict(activity_type_counts or {})
+        self.error_type = error_type
+
+
 def get_verified_net_cash_flows(baseline_captured_at, now=None):
     """
     Reconcile all non-trade account activity since the session baseline.
@@ -746,15 +774,13 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
     previous_page_token = None
 
     def failure(reason, error_type="CashFlowReconciliationError"):
-        return {
-            "verified": False,
-            "net_cash_flows": None,
-            "activity_count": activity_count,
-            "page_count": page_count,
-            "activity_type_counts": dict(activity_type_counts),
-            "error_type": error_type,
-            "reason": str(reason)[:1000],
-        }
+        raise CashFlowVerificationError(
+            str(reason)[:1000],
+            activity_count=activity_count,
+            page_count=page_count,
+            activity_type_counts=activity_type_counts,
+            error_type=error_type,
+        )
 
     while True:
         try:
@@ -763,10 +789,13 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
                 params=params,
             )
         except Exception as exc:
-            return failure(
+            raise CashFlowVerificationError(
                 f"{type(exc).__name__}: {str(exc)[:700]}",
-                type(exc).__name__,
-            )
+                activity_count=activity_count,
+                page_count=page_count,
+                activity_type_counts=activity_type_counts,
+                error_type=type(exc).__name__,
+            ) from exc
 
         if not isinstance(payload, list):
             return failure(
