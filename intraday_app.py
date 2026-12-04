@@ -53,6 +53,7 @@ from intraday_recommendations import (
     save_intraday_recommendations,
     get_intraday_recommendations,
     get_intraday_recommendation_summary,
+    get_intraday_recommendation_rolling_summary,
     update_intraday_recommendation_outcomes,
 )
 
@@ -1164,7 +1165,11 @@ def run_intraday_scan(source="automatic"):
 def monitor_intraday_recommendation_outcomes(expire_at_close=False):
     """Check active recommendations against closed Alpaca IEX 1-minute bars."""
     now = datetime.now(NEW_YORK)
-    active = get_intraday_recommendations(status="ACTIVE", limit=1000)
+    active = get_intraday_recommendations(
+        status="ACTIVE",
+        session_date=now.date(),
+        limit=1000,
+    )
     if not active:
         return {"success": True, "checked_symbols": [], "outcomes": {}}
 
@@ -1209,7 +1214,8 @@ def monitor_intraday_recommendation_outcomes(expire_at_close=False):
                     })
 
             bars_by_symbol[symbol] = bars
-            checked_symbols.append(symbol)
+            if bars:
+                checked_symbols.append(symbol)
 
         except Exception:
             logger.exception(
@@ -1220,6 +1226,7 @@ def monitor_intraday_recommendation_outcomes(expire_at_close=False):
     outcomes = update_intraday_recommendation_outcomes(
         bars_by_symbol,
         expire_symbols=(checked_symbols if expire_at_close else []),
+        session_date=now.date(),
     )
 
     logger.info(
@@ -1381,6 +1388,38 @@ def send_intraday_daily_report():
     session_date = now.date()
     summary = get_intraday_recommendation_summary(session_date)
     message = _daily_report_summary_text(summary)
+
+    rolling_sections = [
+        "",
+        "━━━━━━━━━━━━━━━━━━━━",
+        "📆 ROLLING PERFORMANCE",
+    ]
+    for period in (5, 10, 20):
+        rolling = get_intraday_recommendation_rolling_summary(
+            period,
+            through_date=session_date,
+        )
+        targets = sum(
+            int(rolling.get(signal, {}).get("TARGET_HIT", 0))
+            for signal in ("BUY", "STRONG BUY")
+        )
+        stops = sum(
+            int(rolling.get(signal, {}).get("STOP_HIT", 0))
+            for signal in ("BUY", "STRONG BUY")
+        )
+        total = sum(
+            int(rolling.get(signal, {}).get("total", 0))
+            for signal in ("BUY", "STRONG BUY")
+        )
+        resolved = targets + stops
+        rate = f"{targets / resolved * 100:.1f}%" if resolved else "N/A"
+        rolling_sections.append(
+            f"Last {period} trading days "
+            f"({rolling.get('sessions_count', 0)} sessions): "
+            f"{total} recs | Targets {targets} | Stops {stops} | Success {rate}"
+        )
+
+    message += "\\n" + "\\n".join(rolling_sections)
 
     photo_sent = False
     try:
