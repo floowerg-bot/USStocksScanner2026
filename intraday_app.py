@@ -1496,9 +1496,9 @@ def _daily_report_summary_text(summary):
 def create_intraday_daily_report_image(summary, finalized=True):
     """Render the outcome report in the same dark card style as scan reports."""
     width, margin, gap = 1200, 38, 20
-    background, panel = "#101827", "#1D2A3B"
-    white, muted, blue = "#F4F7FB", "#B8C5D6", "#65C8FF"
-    green, red, yellow = "#45D483", "#FF7777", "#F5C451"
+    background, panel = "#FFFFFF", "#F3F6FA"
+    white, muted, blue = "#17212F", "#667085", "#1677C8"
+    green, red, yellow = "#168A50", "#D64545", "#B7791F"
 
     def font(size, bold=False):
         candidates = (
