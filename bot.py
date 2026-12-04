@@ -2790,4 +2790,5 @@ def startup():
     )
 
 
-startup()
+if os.getenv("DISABLE_STARTUP_FOR_TESTS") != "1":
+    startup()
