@@ -83,6 +83,11 @@ scan_lock = threading.Lock()
 scheduler = None
 scheduler_lock = threading.Lock()
 
+TELEGRAM_WEBHOOK_REGISTERED = False
+TELEGRAM_WEBHOOK_URL = (
+    "https://intraday-engine.onrender.com/telegram/webhook"
+)
+
 
 # ==========================================================
 # TELEGRAM MENU
@@ -801,6 +806,70 @@ def telegram_webhook():
 
 
 # ==========================================================
+# TELEGRAM WEBHOOK REGISTRATION
+# ==========================================================
+
+def register_telegram_webhook():
+
+    global TELEGRAM_WEBHOOK_REGISTERED
+
+    TELEGRAM_WEBHOOK_REGISTERED = False
+
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_WEBHOOK_SECRET:
+        logger.warning(
+            "Telegram webhook registration skipped: required configuration is missing."
+        )
+        return False
+
+    allowed_secret_chars = (
+        "abcdefghijklmnopqrstuvwxyz"
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        "0123456789_-"
+    )
+
+    if (
+        len(TELEGRAM_WEBHOOK_SECRET) > 256
+        or not all(
+            char in allowed_secret_chars
+            for char in TELEGRAM_WEBHOOK_SECRET
+        )
+    ):
+        logger.error(
+            "Telegram webhook registration skipped: webhook secret format is invalid."
+        )
+        return False
+
+    try:
+        response = requests.post(
+            f"{TELEGRAM_API}/setWebhook",
+            json={
+                "url": TELEGRAM_WEBHOOK_URL,
+                "allowed_updates": ["message"],
+                "drop_pending_updates": False,
+                "secret_token": TELEGRAM_WEBHOOK_SECRET,
+            },
+            timeout=20,
+        )
+
+        response.raise_for_status()
+        result = response.json()
+
+        if result.get("ok") is True and result.get("result") is True:
+            TELEGRAM_WEBHOOK_REGISTERED = True
+            logger.info("Telegram webhook registered successfully.")
+            return True
+
+        logger.error(
+            "Telegram webhook registration was rejected by Telegram."
+        )
+        return False
+
+    except Exception:
+        logger.exception("Telegram webhook registration failed.")
+        return False
+
+
+# ==========================================================
 # PROTECTED MANUAL SCAN ENDPOINT
 # ==========================================================
 
@@ -893,7 +962,7 @@ def health():
 
     return jsonify({
         "service": "Intraday",
-        "version": "1.5",
+        "version": "1.6",
         "status": "running",
         "execution_mode": "READ_ONLY",
         "orders_submitted": 0,
@@ -902,8 +971,9 @@ def health():
             scheduler is not None and scheduler.running
         ),
         "telegram_webhook_configured": bool(
-            TELEGRAM_WEBHOOK_SECRET
+            TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET
         ),
+        "telegram_webhook_registered": TELEGRAM_WEBHOOK_REGISTERED,
         "telegram_menu_enabled": True,
         "market_timezone": "America/New_York",
         "scan_schedule": "Weekdays, every 5 minutes, 09:30-16:00",
@@ -1043,6 +1113,8 @@ except Exception:
         "Scanning can continue, but recommendation storage is unavailable."
     )
 
+
+register_telegram_webhook()
 
 if ENABLE_SCHEDULER:
     start_scheduler()
