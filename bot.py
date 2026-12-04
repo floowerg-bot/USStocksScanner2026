@@ -1729,6 +1729,27 @@ def scan_market():
         for message in check_open_positions(by_symbol):
             broadcast(message)
 
+        # Fail closed on materially incomplete market data: do not create
+        # fresh recommendations from a partial universe scan.
+        coverage = (
+            len(results) / len(universe)
+            if universe else 0.0
+        )
+        if coverage < 0.80:
+            report = (
+                "⚠️ فحص السوق غير مكتمل - لم يتم إصدار توصيات جديدة.\n\n"
+                f"الأسهم المطلوبة: {len(universe)}\n"
+                f"الأسهم التي تم تحليلها: {len(results)}\n"
+                f"التحميلات الفاشلة: {failed}\n"
+                f"نسبة اكتمال البيانات: {coverage * 100:.1f}%\n\n"
+                "سيتم استئناف إصدار التوصيات عند توفر بيانات كافية."
+            )
+            logger.warning(
+                "Market scan skipped: data coverage %.1f%% (%s/%s)",
+                coverage * 100, len(results), len(universe)
+            )
+            return report, []
+
         strong = [
             x for x in results
             if x["signal"] == "STRONG BUY"
