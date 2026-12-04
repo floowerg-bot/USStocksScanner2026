@@ -54,6 +54,7 @@ from intraday_state import (
     record_session_start,
     get_session_start,
     calculate_daily_pnl,
+    record_cash_flow_verification,
 )
 
 logger = logging.getLogger(__name__)
@@ -344,32 +345,150 @@ def get_intraday_session_state(
     output["state_message"] = "Session baseline loaded from Neon"
 
     # Verify every non-trade account activity since the exact
-    # pre-market baseline. Missing or unknown activity data
-    # keeps P/L informational and blocks risk authorization.
+    # pre-market baseline. Persist every attempt so a later audit can
+    # distinguish transient Alpaca failures from unsupported activity.
+    baseline_captured_at = baseline.get("captured_at")
+
+    def persist_cash_flow_audit(
+        verified,
+        reason,
+        result=None,
+        error_type=None,
+    ):
+        result = result if isinstance(result, dict) else {}
+        activity_count = result.get("activity_count", 0)
+        page_count = result.get("page_count", 0)
+        activity_types = result.get("activity_type_counts", {})
+        activity_summary = (
+            ", ".join(
+                f"{key}:{value}"
+                for key, value in sorted(activity_types.items())
+            )
+            if isinstance(activity_types, dict) and activity_types
+            else None
+        )
+
+        try:
+            audit = record_cash_flow_verification(
+                baseline_captured_at=baseline_captured_at,
+                session_date=now.date(),
+                checked_at=now.astimezone(UTC),
+                verified=verified,
+                net_cash_flows=(
+                    result.get("net_cash_flows")
+                    if verified
+                    else None
+                ),
+                activity_count=(
+                    activity_count
+                    if isinstance(activity_count, int)
+                    and not isinstance(activity_count, bool)
+                    and activity_count >= 0
+                    else 0
+                ),
+                page_count=(
+                    page_count
+                    if isinstance(page_count, int)
+                    and not isinstance(page_count, bool)
+                    and page_count >= 0
+                    else 0
+                ),
+                source="alpaca_account_activities",
+                activity_types_summary=activity_summary,
+                reason=reason,
+                error_type=error_type,
+            )
+            output["cash_flow_verification_saved"] = bool(
+                isinstance(audit, dict) and audit.get("saved")
+            )
+            output["cash_flow_verification_checked_at"] = (
+                audit.get("checked_at")
+                if isinstance(audit, dict)
+                else None
+            )
+            return output["cash_flow_verification_saved"]
+        except Exception:
+            logger.exception(
+                "Unable to persist cash-flow verification audit"
+            )
+            output["cash_flow_verification_saved"] = False
+            return False
+
     try:
         cash_flow_result = get_verified_net_cash_flows(
-            baseline_captured_at=baseline.get("captured_at"),
+            baseline_captured_at=baseline_captured_at,
             now=now,
         )
 
     except Exception as exc:
         logger.exception("Alpaca cash-flow verification failed")
+        failure_reason = (
+            f"{type(exc).__name__}: {str(exc)[:700]}"
+        )
+        audit_saved = persist_cash_flow_audit(
+            verified=False,
+            reason=failure_reason,
+            error_type=type(exc).__name__,
+        )
         output["daily_pnl_message"] = (
-            f"Cash-flow verification failed: {exc}"
+            f"Cash-flow verification failed: {failure_reason}"
+            if audit_saved
+            else "Cash-flow verification failed and its audit could not be saved"
         )
         return output
 
-    if not isinstance(cash_flow_result, dict) or not cash_flow_result.get("verified"):
-        output["daily_pnl_message"] = (
-            cash_flow_result.get("reason", "Cash flows could not be verified")
+    if (
+        not isinstance(cash_flow_result, dict)
+        or not cash_flow_result.get("verified")
+        or not _finite_number(cash_flow_result.get("net_cash_flows"))
+    ):
+        failure_reason = (
+            cash_flow_result.get(
+                "reason",
+                "Cash flows could not be verified",
+            )
             if isinstance(cash_flow_result, dict)
             else "Invalid cash-flow verification response"
+        )
+        audit_saved = persist_cash_flow_audit(
+            verified=False,
+            reason=failure_reason,
+            result=cash_flow_result,
+            error_type="InvalidVerificationResponse",
+        )
+        output["daily_pnl_message"] = (
+            str(failure_reason)
+            if audit_saved
+            else "Cash flows could not be verified and audit could not be saved"
+        )
+        return output
+
+    success_reason = cash_flow_result.get(
+        "reason",
+        "Cash flows reconciled from Alpaca account activities",
+    )
+    audit_saved = persist_cash_flow_audit(
+        verified=True,
+        reason=success_reason,
+        result=cash_flow_result,
+    )
+
+    # Risk remains fail-closed unless the verification evidence itself
+    # has been durably recorded in Neon.
+    if not audit_saved:
+        output["daily_pnl_message"] = (
+            "Cash flows verified but audit persistence failed; risk authorization blocked"
         )
         return output
 
     output["net_cash_flows"] = cash_flow_result["net_cash_flows"]
     output["cash_flows_verified"] = True
-    output["cash_flow_activity_count"] = cash_flow_result["activity_count"]
+    output["cash_flow_activity_count"] = cash_flow_result.get(
+        "activity_count", 0
+    )
+    output["cash_flow_page_count"] = cash_flow_result.get(
+        "page_count", 0
+    )
 
     try:
         pnl_result = calculate_daily_pnl(
