@@ -1500,6 +1500,41 @@ def create_intraday_daily_report_image(summary, finalized=True):
     return output
 
 
+def _send_intraday_report_text(message, max_chars=3800):
+    """Send long reports as complete Telegram messages without truncating details."""
+    chunks = []
+    current = ""
+
+    for line in str(message).splitlines(keepends=True):
+        remaining = line
+        while remaining:
+            available = max_chars - len(current)
+            if available <= 0:
+                chunks.append(current)
+                current = ""
+                available = max_chars
+
+            piece = remaining[:available]
+            current += piece
+            remaining = remaining[len(piece):]
+
+            if len(current) >= max_chars:
+                chunks.append(current)
+                current = ""
+
+    if current:
+        chunks.append(current)
+
+    if not chunks:
+        chunks = [""]
+
+    results = []
+    for chunk in chunks:
+        results.append(send_telegram_message(chunk))
+
+    return all(results)
+
+
 def send_intraday_daily_report():
     """Finalize today's checked outcomes and send the daily Telegram report."""
     now = datetime.now(NEW_YORK)
@@ -1566,7 +1601,7 @@ def send_intraday_daily_report():
     except Exception:
         logger.exception("Daily performance image generation failed.")
 
-    message_sent = send_telegram_message(message)
+    message_sent = _send_intraday_report_text(message)
     result = {
         "success": bool(photo_sent or message_sent),
         "photo_sent": photo_sent,
