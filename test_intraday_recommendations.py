@@ -38,6 +38,7 @@ class FakeCursor:
         self.database = database
         self.last_query = ""
         self.last_params = ()
+        self.rowcount = 0
 
     def __enter__(self):
         return self
@@ -50,6 +51,7 @@ class FakeCursor:
         self.last_params = params or ()
 
         normalized = " ".join(query.split())
+        self.rowcount = 0
 
         if normalized.startswith("INSERT INTO intraday_recommendations"):
             (
@@ -94,6 +96,8 @@ class FakeCursor:
             self.database.current_row = (
                 self.database.summary_rows
             )
+        elif normalized.startswith("UPDATE intraday_recommendations"):
+            self.rowcount = 1
 
     def fetchone(self):
         return self.database.current_row
@@ -470,6 +474,82 @@ class TestIntradayRecommendations(unittest.TestCase):
                 [],
                 scan_timestamp=naive,
             )
+
+
+class TestIntradayRecommendationOutcomes(unittest.TestCase):
+
+    def setUp(self):
+        self.database = FakeDatabase()
+        self.db_patch = patch.object(
+            recommendations.state,
+            "_connect",
+            return_value=self.database,
+        )
+        self.scope_patch = patch.object(
+            recommendations.state,
+            "_account_scope",
+            return_value="TEST_INTRADAY_ACCOUNT",
+        )
+        self.db_patch.start()
+        self.scope_patch.start()
+        self.addCleanup(self.db_patch.stop)
+        self.addCleanup(self.scope_patch.stop)
+
+        self.signal_at = datetime.fromisoformat(
+            "2026-12-03T11:00:00-05:00"
+        )
+        self.row = {
+            "id": 77,
+            "symbol": "AAPL",
+            "signal_at": self.signal_at,
+            "target_price": 255.0,
+            "stop_loss": 247.5,
+            "highest_price": 250.0,
+            "lowest_price": 250.0,
+            "last_price": 250.0,
+        }
+
+    @patch.object(recommendations, "get_intraday_recommendations")
+    def test_target_hit_is_recorded(self, mock_get):
+        mock_get.return_value = [self.row]
+        result = recommendations.update_intraday_recommendation_outcomes({
+            "AAPL": [{
+                "timestamp": datetime.fromisoformat("2026-12-03T11:01:00-05:00"),
+                "high": 256.0,
+                "low": 249.0,
+                "close": 255.5,
+            }]
+        }, session_date=date(2026, 12, 3))
+
+        self.assertEqual(result["TARGET_HIT"], 1)
+        self.assertEqual(result["STOP_HIT"], 0)
+
+    @patch.object(recommendations, "get_intraday_recommendations")
+    def test_stop_wins_if_both_levels_hit_in_same_minute(self, mock_get):
+        mock_get.return_value = [self.row]
+        result = recommendations.update_intraday_recommendation_outcomes({
+            "AAPL": [{
+                "timestamp": datetime.fromisoformat("2026-12-03T11:01:00-05:00"),
+                "high": 256.0,
+                "low": 247.0,
+                "close": 250.0,
+            }]
+        })
+
+        self.assertEqual(result["STOP_HIT"], 1)
+        self.assertEqual(result["TARGET_HIT"], 0)
+
+    @patch.object(recommendations, "get_intraday_recommendations")
+    def test_expire_only_symbols_that_were_successfully_checked(self, mock_get):
+        mock_get.return_value = [self.row]
+        result = recommendations.update_intraday_recommendation_outcomes(
+            {"AAPL": []},
+            expire_symbols=["AAPL"],
+            session_date=date(2026, 12, 3),
+        )
+
+        self.assertEqual(result["EXPIRED"], 1)
+
 
 
 if __name__ == "__main__":
