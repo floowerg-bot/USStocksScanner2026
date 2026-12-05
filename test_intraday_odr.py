@@ -35,6 +35,27 @@ class ODRTests(unittest.TestCase):
         self.assertGreaterEqual(odr.MIN_HISTORY_BARS,30000)
         self.assertGreaterEqual(odr.MIN_HISTORY_SPAN_DAYS,150)
 
+    def test_history_coverage_handles_numpy_date_array(self):
+        idx = pd.DatetimeIndex([
+            "2026-06-01T13:30:00Z",
+            "2026-06-02T13:30:00Z",
+        ])
+        frame = pd.DataFrame({
+            "Open": [100.0, 101.0], "High": [101.0, 102.0],
+            "Low": [99.0, 100.0], "Close": [100.5, 101.5],
+            "Volume": [1000, 1200],
+        }, index=idx)
+        with patch("intraday_odr.fetch_alpaca_bars", return_value=(frame, {"pages": 1, "bars": 2})), \\
+             patch.object(odr, "MIN_HISTORY_SESSIONS", 2), \\
+             patch.object(odr, "MIN_HISTORY_BARS", 2), \\
+             patch.object(odr, "MIN_HISTORY_SPAN_DAYS", 0):
+            result, diag = odr.fetch_alpaca_1m_history(
+                "AAPL", now=pd.Timestamp("2026-06-03T16:00:00", tz=NY).to_pydatetime(), days=3
+            )
+        self.assertEqual(len(result), 2)
+        self.assertEqual(diag["sessions_found"], 2)
+        self.assertTrue(diag["coverage_complete"])
+
     def test_no_lookahead_backtest_does_not_invent_trade(self):
         p=[100,99.7,99.4,99.1,98.9,98.7,98.6,98.5,98.4,98.3,98.2,98.1,98,97.9,97.8,97.7,97.6,97.5,97.4,97.3,97.2,97.1,97]
         self.assertEqual(odr.backtest_odr_symbol("TEST",make_bars(p))["trades"],[])
