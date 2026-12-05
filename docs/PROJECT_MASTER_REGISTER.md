@@ -1,15 +1,15 @@
 # السجل الرئيسي للمشاريع والمهام
-**الإصدار:** 2.5  
+**الإصدار:** 2.6  
 **آخر تحديث:** 2026-12-06  
 **المرجع الإجرائي:** [دليل تشغيل وتطوير المشاريع](PROJECT_OPERATING_MANUAL.md)
 
-> هذا فهرس مركزي. الجدول التراكمي الأحدث لجميع مهام Intraday وSwing والمهام المشتركة هو [Master Task Register V28](MASTER_TASK_REGISTER_V28.md). تبقى V27 وV26 وV25 وV24 وV23 وV22 وV21 وV20 وV19 وV18 وV17 وV16 وV15 وV14 وV13 محفوظة كإصدارات تاريخية دون تعديل. تفاصيل القرارات الفنية الخاصة بكل بوت تبقى في سجله المستقل. الحالات التشغيلية يجب إعادة التحقق منها قبل التصرف.
+> هذا فهرس مركزي. الجدول التراكمي الأحدث لجميع مهام Intraday وSwing والمهام المشتركة هو [Master Task Register V29](MASTER_TASK_REGISTER_V29.md). تبقى V28 وV27 وV26 وV25 وV24 وV23 وV22 وV21 وV20 وV19 وV18 وV17 وV16 وV15 وV14 وV13 محفوظة كإصدارات تاريخية دون تعديل. تفاصيل القرارات الفنية الخاصة بكل بوت تبقى في سجله المستقل. الحالات التشغيلية يجب إعادة التحقق منها قبل التصرف.
 
 ## خريطة السجلات
 
 | المرجع | الملف | الغرض |
 |---|---|---|
-| الجدول الرئيسي التراكمي الحالي | [MASTER_TASK_REGISTER_V28.md](MASTER_TASK_REGISTER_V28.md) | أحدث جدول موحد، مع توثيق نتائج بحث مؤشرات AAPL V1–V4 |
+| الجدول الرئيسي التراكمي الحالي | [MASTER_TASK_REGISTER_V29.md](MASTER_TASK_REGISTER_V29.md) | أحدث جدول موحد، مع تدقيق صيغ مؤشرات AAPL V5 ونتائج المقارنة المرجعية |\n| أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V28.md](MASTER_TASK_REGISTER_V28.md) | نسخة V28 محفوظة دون تعديل، وتتضمن نتائج V4 |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V27.md](MASTER_TASK_REGISTER_V27.md) | سجل V27 مع نتائج V3 المؤكدة |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V23.md](MASTER_TASK_REGISTER_V23.md) | نسخة V23 محفوظة دون تعديل |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V22.md](MASTER_TASK_REGISTER_V22.md) | نسخة V22 محفوظة دون تعديل |
@@ -21,7 +21,7 @@
 | أرشيف الجدول الأقدم | [MASTER_TASK_REGISTER_V16.md](MASTER_TASK_REGISTER_V16.md) | نسخة V16 محفوظة دون تعديل |
 | أرشيف الجدول التاريخي | [MASTER_TASK_REGISTER_V14.md](MASTER_TASK_REGISTER_V14.md) | نسخة تاريخية محفوظة دون تعديل |
 | أرشيف الجدول الأقدم | [MASTER_TASK_REGISTER_V13.md](MASTER_TASK_REGISTER_V13.md) | نسخة تاريخية محفوظة دون تعديل |
-| دليل التشغيل | [PROJECT_OPERATING_MANUAL.md](PROJECT_OPERATING_MANUAL.md) | قواعد العمل والاختبار والنشر والاستئناف |
+| تدقيق مؤشرات AAPL V5 | [AAPL_INDICATOR_AUDIT_V5.md](intraday/AAPL_INDICATOR_AUDIT_V5.md) | مطابقة TA-Lib 0.8.4، اختبارات الحالات الحدية، ومقارنة V4/V5 |\n| بروتوكول تدقيق AAPL V5 | [AAPL_INDICATOR_AUDIT_V5_PROTOCOL.md](intraday/AAPL_INDICATOR_AUDIT_V5_PROTOCOL.md) | منهجية التدقيق والمرجعيات والاختبارات |\n| دليل التشغيل | [PROJECT_OPERATING_MANUAL.md](PROJECT_OPERATING_MANUAL.md) | قواعد العمل والاختبار والنشر والاستئناف |
 | فهرس الهندسة | [ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md) | خرائط البنية والاعتماديات وتدفق البيانات ونقاط الفشل |
 | هندسة Intraday | [INTRADAY_ENGINEERING_ARCHITECTURE.md](intraday/INTRADAY_ENGINEERING_ARCHITECTURE.md) | بنية محرك Intraday وتكاملاته |
 | هندسة ODR | [ODR_ENGINEERING_ARCHITECTURE.md](intraday/ODR_ENGINEERING_ARCHITECTURE.md) | حدود التحقق والبنية الموثقة لوحدة ODR |
@@ -44,7 +44,7 @@
 ## سجل تغييرات السجل الرئيسي
 - 2.3 — 2026-12-05: اعتماد V23 وتحديث المهمة IN-024 إلى IN-PROGRESS بعد تنفيذ المرحلة الاستكشافية الأولى لمؤشرات AAPL SIP؛ ربط تقرير النتائج التفصيلي.
 - 2.4 — 2026-12-05: اعتماد V24 وتوثيق المرحلة الثانية من مؤشرات AAPL واختبار عدم التداخل وBootstrap اليومي؛ IN-024 مستمرة دون اعتماد إشارة.
-- 2.5 — 2026-12-06: اعتماد V28، توثيق V3 وV4 بنتائج تشغيل مؤكدة، وإبقاء IN-024 مفتوحة دون اعتماد أي إشارة إنتاجية.
+- 2.5 — 2026-12-06: اعتماد V28، توثيق V3 وV4 بنتائج تشغيل مؤكدة، وإبقاء IN-024 مفتوحة دون اعتماد أي إشارة إنتاجية.\n- 2.6 — 2026-12-06: اعتماد V29، إغلاق IN-027 بعد نجاح 10 اختبارات ومطابقة TA-Lib 0.8.4، وربط تقرير V5 مع إبقاء IN-024 مفتوحة للتحقق المستقبلي.
 - 1.0 — 2026-12-05: إنشاء السجل المركزي وروابط السجلات المنفصلة.
 - 1.1 — 2026-12-05: ربط الجدول التراكمي الكامل V13 وإضافة قاعدة الرجوع إلى السجلات الثلاثة عند بدء كل مهمة.
 - 1.2 — 2026-12-05: إضافة فهرس وثلاث وثائق هندسية مستقلة لـIntraday وODR وSwing وربطها بالمستودع.
