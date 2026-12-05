@@ -32,7 +32,7 @@ class TaskRegistryTests(unittest.TestCase):
         )
         params = self.cursor.execute.call_args.args[1]
         self.assertIn('"total_trades": 9', params[1])
-        self.assertNotIn("trades", params[1])
+        self.assertNotIn('"trades"', params[1])
 
     def test_finish_task_rejects_running_status(self):
         with self.assertRaises(ValueError):
