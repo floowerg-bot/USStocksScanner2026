@@ -251,7 +251,7 @@ def main() -> None:
             indicator_delta_rows.append({
                 "timeframe": timeframe, "indicator": name,
                 "compared_values": int(both.sum()),
-                "changed_values_gt_1e_10": int((abs_delta > 1e-10).sum()),
+                "changed_values_gt_1e_7": int((abs_delta > 1e-7).sum()),
                 "nan_mask_mismatches": int((old_valid != new_valid).sum()),
                 "max_abs_delta": float(abs_delta.max()) if len(abs_delta) else np.nan,
                 "mean_abs_delta": float(abs_delta.mean()) if len(abs_delta) else np.nan,
@@ -292,7 +292,7 @@ def main() -> None:
         "",
         "## V4-to-V5 comparison",
         *[f"- **{k}:** {v}" for k, v in signal_summary.items()],
-        "- Per-indicator numerical differences are recorded in `aapl_v4_v5_indicator_comparison.csv`; per-signal performance changes are in `aapl_v4_v5_signal_comparison.csv`.",
+        "- Per-indicator numerical differences are recorded in `aapl_v4_v5_indicator_comparison.csv` using an absolute tolerance of 1e-7 to avoid counting insignificant floating-point noise; per-signal performance changes are in `aapl_v4_v5_signal_comparison.csv`.",
         "",
         "## Evaluation method",
         "- Same fixed signal definitions and holding horizons as V4: 1m 5/15/30m; derived 5m 15/30/60m. Entry next bar open; exit horizon close; cross-session events excluded.",
