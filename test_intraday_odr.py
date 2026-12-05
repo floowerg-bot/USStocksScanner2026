@@ -57,6 +57,17 @@ class ODRTests(unittest.TestCase):
         p=[100,99.7,99.4,99.1,98.9,98.7,98.6,98.5,98.4,98.3,98.2,98.1,98,97.9,97.8,97.7,97.6,97.5,97.4,97.3,97.2,97.1,97]
         self.assertEqual(odr.backtest_odr_symbol("TEST",make_bars(p))["trades"],[])
 
+    def test_six_month_backtest_reports_progress_for_each_symbol(self):
+        progress=[]
+        frame=make_bars([100+i*.01 for i in range(25)])
+        coverage={"coverage_complete":True,"symbol":"TEST","sessions_found":150}
+        with patch("intraday_odr.fetch_alpaca_1m_history", return_value=(frame,coverage)), patch("intraday_odr.backtest_odr_symbol", return_value={"symbol":"TEST","trades":[],"sessions":1,"bars":25}):
+            result=odr.run_odr_six_month_backtest(["AAA","BBB"], progress_callback=progress.append)
+        self.assertEqual([item["completed"] for item in progress],[1,2])
+        self.assertEqual([item["current_symbol"] for item in progress],["AAA","BBB"])
+        self.assertTrue(all(item["coverage_ok"] for item in progress))
+        self.assertEqual(result["symbols_backtested"],2)
+
     def test_watch_state_detects_stabilized_opening_dip(self):
         p=[100,99.95,99.90,99.85,99.80,99.75,99.70,99.65,99.60,99.55,
            99.40,99.45,99.50,99.55,99.60,99.65,99.70,99.72,99.74,99.76,
