@@ -165,7 +165,7 @@ def _fees_per_share(fees: dict) -> float:
     return fees["commission_per_share_usd"] + fees["other_fee_per_share_usd"]
 
 
-def simulate_portfolio(candidates: pd.DataFrame, fees: dict) -> tuple[pd.DataFrame, dict]:
+def simulate_portfolio(candidates: pd.DataFrame, fees: dict, quotes: pd.DataFrame | None = None) -> tuple[pd.DataFrame, dict]:
     valid = candidates[candidates.status.eq("QUOTE_VALID")].sort_values("entry_decision_ts")
     cash = STARTING_CASH
     available_at = pd.Timestamp.min.tz_localize("UTC")
@@ -185,6 +185,14 @@ def simulate_portfolio(candidates: pd.DataFrame, fees: dict) -> tuple[pd.DataFra
         net_pnl = exit_notional - exit_fees - buy_cost
         cash += net_pnl
         net_bps = net_pnl / entry_notional * 10_000
+        if quotes is not None:
+            holding_quotes = quotes[
+                quotes["ts"].between(row.entry_quote_ts, row.exit_quote_ts, inclusive="both")
+            ]
+            for quote in holding_quotes.itertuples(index=False):
+                marked_exit = shares * float(quote.bid)
+                estimated_exit_fees = shares * per_share_fee + marked_exit * fees["sell_notional_fee_rate"]
+                equity_points.append(cash - net_pnl - buy_cost + marked_exit - estimated_exit_fees)
         trades.append({
             **row.to_dict(), "shares": shares, "entry_notional_usd": entry_notional,
             "entry_fees_usd": entry_fees, "exit_notional_usd": exit_notional,
@@ -205,21 +213,36 @@ def simulate_portfolio(candidates: pd.DataFrame, fees: dict) -> tuple[pd.DataFra
         "max_drawdown_pct": round(float(drawdowns.min() * 100), 6),
         "skipped_due_to_overlap_or_funding": int(len(valid) - len(ledger)),
         "exposure_minutes": int(len(ledger) * HOLD_MINUTES),
+        "equity_marks": int(len(equity_points)),
     }
     return ledger, summary
 
 
 def bootstrap_net_expectancy(ledger: pd.DataFrame) -> dict:
     if ledger.empty:
-        return {"mean_net_bps": None, "ci95_low": None, "ci95_high": None, "p_one_sided": None}
-    daily = ledger.groupby("session_date")["net_bps"].mean().to_numpy(float)
+        return {
+            "mean_net_bps": None, "median_net_bps": None, "win_rate_pct": None,
+            "profit_factor": None, "worst_trade_net_bps": None,
+            "worst_session_mean_net_bps": None, "ci95_low": None,
+            "ci95_high": None, "p_one_sided": None, "active_sessions": 0,
+        }
+    daily_series = ledger.groupby("session_date")["net_bps"].mean()
+    daily = daily_series.to_numpy(float)
     observed = float(daily.mean())
     rng = np.random.default_rng(BOOTSTRAP_SEED)
     draws = rng.choice(daily, size=(BOOTSTRAP_REPS, len(daily)), replace=True).mean(axis=1)
     centered = draws - observed
     p_value = (int(np.count_nonzero(centered >= observed)) + 1) / (BOOTSTRAP_REPS + 1)
+    values = ledger["net_bps"].to_numpy(float)
+    gains = float(values[values > 0].sum())
+    losses = float(-values[values < 0].sum())
     return {
         "mean_net_bps": observed,
+        "median_net_bps": float(np.median(values)),
+        "win_rate_pct": float((values > 0).mean() * 100),
+        "profit_factor": float(gains / losses) if losses > 0 else None,
+        "worst_trade_net_bps": float(values.min()),
+        "worst_session_mean_net_bps": float(daily_series.min()),
         "ci95_low": float(np.quantile(draws, 0.025)),
         "ci95_high": float(np.quantile(draws, 0.975)),
         "p_one_sided": float(p_value),
@@ -230,7 +253,7 @@ def bootstrap_net_expectancy(ledger: pd.DataFrame) -> dict:
 def run_holdout(bars_path: str, manifest_path: str, quotes_path: str, fees_path: str, output_dir: str) -> dict:
     bars, quotes, fees = load_and_validate_inputs(bars_path, manifest_path, quotes_path, fees_path)
     candidates = build_trade_candidates(bars, quotes, fees)
-    ledger, portfolio = simulate_portfolio(candidates, fees)
+    ledger, portfolio = simulate_portfolio(candidates, fees, quotes)
     stats = bootstrap_net_expectancy(ledger)
     sessions = int(bars["session_date"].nunique())
     trades = int(len(ledger))
