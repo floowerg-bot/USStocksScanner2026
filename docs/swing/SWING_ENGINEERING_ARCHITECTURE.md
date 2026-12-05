@@ -1,9 +1,9 @@
 # Swing Scanner — Engineering Architecture
-**Version:** 1.2  
+**Version:** 1.3  
 **Updated:** 2026-12-05  
 **Project:** US Stocks Scanner V10  
 **Inspected production branch:** `swing-production`  
-**Production source snapshot:** `2c6359492aa0051d8bcab9b9f63f39d1bc45bdf3` (PR #15 merge; source files re-read from `swing-production`)
+**Production source snapshot:** `262a3ce688d18fa6b6c0472e15511169595472cc` (PR #18 merge; scheduler fix from PR #17 included; Render deployment verified Live)
 
 ## 1. Scope and safety
 
@@ -93,7 +93,7 @@ The production `bot.py` source does not import `recommendations.py`. Do not chan
 - Scheduler markers are persisted to Neon through `save_json`. A failed state write rolls back the in-memory completion marker rather than recording a false success.
 - PR #17 was merged to `swing-production` at `3883471c9a1c0bf0be08a82ebde2c5762f0fc518`. CI run `47555501028` passed 57 tests; follow-up PR #18 added fail-closed AAOIFI tests and CI run `47555627937` passed 58 tests.
 - Regression tests cover false/busy scan retry, task exception retry, state-save failure, per-chat report retry behavior, failed alert delivery, and partial recommendation-update failure.
-- **Operational gate:** the merged branch and CI are verified, but Render deployment status and an actual scheduled Telegram delivery remain unverified until the intended Render workspace is confirmed and post-deploy checks are completed.
+- **Operational verification (2026-12-05):** user confirmed Render workspace My Workspace. Deployment `dep-dca5o3463mjs73a92omg` for commit `262a3ce688d18fa6b6c0472e15511169595472cc` reached `live`. Startup logs confirm Neon initialization (17 recommendations), 16 positions synchronized, webhook already configured, scheduler started, Gunicorn listening on port 10000, and health HTTP 200. Actual scheduled Telegram delivery remains unverified.
 - The scheduler thread and Python locks remain process-local. Confirm Gunicorn worker count and single-scheduler ownership before scaling beyond the current deployment configuration.
 
 ## 7. Verified safeguards
@@ -109,7 +109,7 @@ The production `bot.py` source does not import `recommendations.py`. Do not chan
 
 ## 8. Test strategy and verified CI
 
-The production workflow on the inspected PR #15 merge commit ran:
+The production workflow on the PR #15 baseline ran:
 - GitHub Actions run `47550972388`, job `tests`, conclusion `success`.
 - Dependency installation, production module compilation and automated tests all completed successfully.
 
@@ -124,13 +124,13 @@ Interpret test evidence carefully:
 - `test_recommendations.py` covers a separate module not imported by production `bot.py`; it must not be used as evidence that production lifecycle logic is covered.
 - Add regression tests for scheduler failure/busy-lock semantics before changing scheduler completion behavior.
 - Add focused tests for AAOIFI fail-closed filtering and the 80% coverage boundary if those paths change.
-- No test was run in this architecture-document update.
+- PR #17 scheduler regression CI run `47555501028` passed 57 tests; PR #18 AAOIFI fail-closed CI run `47555627937` passed 58 tests. The latest Render deploy is Live. No new test was run in this architecture-document update.
 
 ## 9. Open risks and safe correction order
 
 1. Correct the scheduler so a failed/skipped watchlist scan is not recorded as a successful daily run; define retry/idempotency behavior for each daily task and test it.
 2. Confirm the actual Gunicorn worker count and ensure the scheduler cannot run once per worker if scaling changes.
-3. Verify scheduled watchlist alert delivery in Telegram after the scheduler fix.
+3. Verify scheduled watchlist alert delivery in Telegram after the scheduler fix; scheduler startup is confirmed but real scheduled delivery remains pending.
 4. Verify the recommendation-history Telegram display and AAOIFI filtering using controlled, read-only or test data.
 5. Decide whether `recommendations.py` and `test_recommendations.py` should be retained as isolated legacy assets, retired, or explicitly migrated. Do not silently merge the two lifecycle implementations.
 6. Review the current `get_completed_data()` boundary: during market hours it drops the current daily candle only when `len(df) > 60`; confirm whether a 60-row frame can include an incomplete current-day candle and add a regression test if needed.
@@ -151,3 +151,4 @@ No strategy threshold, live trading, database schema, credential, Render configu
 - 1.0 — 2026-12-05: Initial architecture map based on the source snapshot.
 - 1.1 — 2026-12-05: Corrected production boundaries after re-reading `swing-production`: recommendation lifecycle is in `bot.py`, `recommendations.py` is not imported by production, mapped `market_data.py` and active tests, and recorded the scheduler completion-state defect and regression-test gap.
 - 1.2 — 2026-12-05: Updated scheduler design to match merged PR #17: independent completion markers, retry semantics, per-chat report delivery markers, and post-deploy verification gate.
+- 1.3 — 2026-12-05: Recorded Render deployment `dep-dca5o3463mjs73a92omg` Live on commit `262a3ce`; startup, Neon synchronization, webhook configuration, scheduler start, Gunicorn listener and HTTP 200 health checks verified. Real scheduled Telegram delivery remains open.
