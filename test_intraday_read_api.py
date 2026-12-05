@@ -15,7 +15,7 @@ class TestIntradayReadOnlyOdrApi(unittest.TestCase):
     def setUp(self):
         self.client = app_module.app.test_client()
         self.secret_patch = patch.object(
-            app_module, "INTRADAY_SHARED_SECRET", "test-only-secret"
+            app_module, "INTRADAY_READ_API_SECRET", "test-only-secret"
         )
         self.secret_patch.start()
         self.jobs_patch = patch.dict(
@@ -32,6 +32,14 @@ class TestIntradayReadOnlyOdrApi(unittest.TestCase):
 
     def test_jobs_endpoint_rejects_missing_secret(self):
         response = self.client.get("/api/v1/intraday/odr/jobs")
+        self.assertEqual(response.status_code, 401)
+
+    def test_read_api_does_not_accept_existing_shared_secret(self):
+        with patch.object(app_module, "INTRADAY_SHARED_SECRET", "write-secret"):
+            response = self.client.get(
+                "/api/v1/intraday/odr/jobs",
+                headers={"X-Intraday-Secret": "write-secret"},
+            )
         self.assertEqual(response.status_code, 401)
 
     def test_openapi_contract_is_available_without_secret(self):
