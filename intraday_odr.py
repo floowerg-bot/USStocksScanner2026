@@ -625,6 +625,47 @@ def get_odr_backtest_symbol(job_id, symbol):
     return None if not row else {"status":row[0],"coverage":row[1],"result":row[2],"updated_at":row[3]}
 
 
+def _merge_odr_exit_variant_summaries(per_symbol_results):
+    names = (
+        "baseline", "target_1r", "target_1_25r", "target_1_5r",
+        "stop_1_25x", "stop_1_5x",
+        "time_exit_15m", "time_exit_30m", "time_exit_45m",
+    )
+    merged = {}
+    for name in names:
+        parts = [x.get("exit_variant_analysis", {}).get(name, {}) for x in per_symbol_results]
+        trades = sum(int(x.get("trades", 0)) for x in parts)
+        resolved = sum(int(x.get("targets", 0)) + int(x.get("stops", 0)) for x in parts)
+        targets = sum(int(x.get("targets", 0)) for x in parts)
+        def weighted(field, weight_field):
+            values = [(float(x[field]), int(x.get(weight_field, 0))) for x in parts
+                      if x.get(field) is not None and int(x.get(weight_field, 0)) > 0]
+            denom = sum(w for _, w in values)
+            return round(sum(v * w for v, w in values) / denom, 5) if denom else None
+        merged[name] = {
+            "trades": trades,
+            "targets": targets,
+            "stops": sum(int(x.get("stops", 0)) for x in parts),
+            "time_exits": sum(int(x.get("time_exits", 0)) for x in parts),
+            "expired": sum(int(x.get("expired", 0)) for x in parts),
+            "resolved_win_rate_pct": round(targets / resolved * 100, 3) if resolved else None,
+            "average_net_return_pct": weighted("average_net_return_pct", "trades"),
+            "expectancy_resolved_pct": weighted("expectancy_resolved_pct", "targets") if False else None,
+            "average_mfe_pct": weighted("average_mfe_pct", "trades"),
+            "average_bars_held": weighted("average_bars_held", "trades"),
+        }
+        expectancy_parts = [
+            (x.get("expectancy_resolved_pct"), int(x.get("targets", 0)) + int(x.get("stops", 0)))
+            for x in parts if x.get("expectancy_resolved_pct") is not None
+            and int(x.get("targets", 0)) + int(x.get("stops", 0)) > 0
+        ]
+        denom = sum(w for _, w in expectancy_parts)
+        merged[name]["expectancy_resolved_pct"] = (
+            round(sum(float(v) * w for v, w in expectancy_parts) / denom, 5) if denom else None
+        )
+    return merged
+
+
 def run_odr_six_month_backtest(symbols, now=None, progress_callback=None, feed=None):
     """Run the unchanged ODR simulation with an explicitly selectable historical feed."""
     selected_feed = _resolve_feed(feed)
@@ -729,6 +770,7 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None, feed=N
         "average_mae_pct":round(sum(mae)/len(mae),5) if mae else None,
         "average_time_to_target_minutes":round(sum(target_times)/len(target_times),2) if target_times else None,
         "confidence_breakdown":confidence,
+        "exit_variant_analysis":_merge_odr_exit_variant_summaries(per),
         "slippage_bps_per_side":SLIPPAGE_BPS,
         "fee_bps_per_side":FEE_BPS,
         "trades":trades,"per_symbol":per,
