@@ -57,6 +57,7 @@ from intraday_odr import (
     monitor_odr_outcomes,
     get_odr_observations,
     run_odr_six_month_backtest,
+    save_odr_backtest_symbol,
 )
 from intraday_state import initialize_intraday_state
 from intraday_recommendations import (
@@ -491,6 +492,9 @@ def handle_telegram_message(message):
             f"السهم الحالي/الأخير: {current}\n"
             f"تغطية مكتملة: {progress.get('coverage_ok_count', 0)}\n"
             f"فجوات/أخطاء: {progress.get('coverage_gap_count', 0)}\n"
+            f"المرحلة: {progress.get('phase', 'N/A')}\n"
+            f"صفحة البيانات: {progress.get('page', '-')} | الصفحات المستلمة: {progress.get('pages_received', 0)}\n"
+            f"الشموع المستلمة: {progress.get('bars_received', 0)}\n"
             f"آخر تحديث: {job.get('updated_at', 'N/A')}\n"
             f"Job: {job_id}",
             chat_id=chat_id,
@@ -2251,22 +2255,45 @@ def odr_history():
 def _run_odr_backtest_job(job_id, symbols):
     def on_progress(update):
         now_text = datetime.now(NEW_YORK).isoformat()
+        event = update.get("event", "symbol_complete")
+        if event == "symbol_complete":
+            try:
+                save_odr_backtest_symbol(
+                    job_id, update["current_symbol"],
+                    "completed" if update.get("coverage_ok") else "coverage_gap",
+                    coverage=update.get("coverage"), result=update.get("result"),
+                )
+            except Exception:
+                logger.exception("ODR per-symbol persistence failed job=%s symbol=%s",
+                                 job_id, update.get("current_symbol"))
         with ODR_BACKTEST_LOCK:
             job = ODR_BACKTEST_JOBS.get(job_id)
             if job is None:
                 return
             progress = dict(job.get("progress", {}))
-            progress["completed"] = update["completed"]
-            progress["total"] = update["total"]
-            progress["current_symbol"] = update["current_symbol"]
-            progress["coverage_ok_count"] = progress.get("coverage_ok_count", 0) + int(update["coverage_ok"])
-            progress["coverage_gap_count"] = progress.get("coverage_gap_count", 0) + int(not update["coverage_ok"])
-            progress["trades_found"] = progress.get("trades_found", 0) + update["symbol_trades"]
-            progress["last_error"] = update.get("error")
+            progress["completed"] = update.get("completed", progress.get("completed", 0))
+            progress["total"] = update.get("total", progress.get("total", len(job.get("symbols", []))))
+            progress["current_symbol"] = update.get("current_symbol", progress.get("current_symbol"))
+            progress["phase"] = update.get("phase", progress.get("phase", "starting"))
+            progress["page"] = update.get("page", progress.get("page"))
+            progress["pages_received"] = update.get("pages_received", progress.get("pages_received", 0))
+            progress["bars_received"] = update.get("bars_received", progress.get("bars_received", 0))
+            progress["last_page_seconds"] = update.get("elapsed_seconds", progress.get("last_page_seconds"))
+            if event == "symbol_complete":
+                progress["coverage_ok_count"] = progress.get("coverage_ok_count", 0) + int(update.get("coverage_ok", False))
+                progress["coverage_gap_count"] = progress.get("coverage_gap_count", 0) + int(not update.get("coverage_ok", False))
+                progress["trades_found"] = progress.get("trades_found", 0) + int(update.get("symbol_trades", 0))
+                progress["last_error"] = update.get("error")
+                progress["phase"] = "symbol_complete"
             job["progress"] = progress
             job["updated_at"] = now_text
-        if update["completed"] == 1 or update["completed"] % 5 == 0 or update["completed"] == update["total"]:
-            logger.info("ODR job %s progress: %s/%s (%s)", job_id, update["completed"], update["total"], update["current_symbol"])
+        logger.info("ODR activity job=%s event=%s symbol=%s page=%s pages=%s bars=%s",
+                    job_id, event, update.get("current_symbol"), update.get("page"),
+                    update.get("pages_received"), update.get("bars_received"))
+        if event == "symbol_complete" and (
+            update.get("completed") == 1 or update.get("completed") % 5 == 0
+            or update.get("completed") == update.get("total")
+        ):
             send_telegram_message(
                 f"⏳ ODR progress: {update['completed']}/{update['total']} stocks\n"
                 f"Current: {update['current_symbol']}\n"
@@ -2274,7 +2301,6 @@ def _run_odr_backtest_job(job_id, symbols):
                 f"Job: {job_id}",
                 chat_id=TELEGRAM_CHAT_ID,
             )
-
     try:
         result = run_odr_six_month_backtest(symbols, progress_callback=on_progress)
         status = "completed" if result.get("success") else "completed_with_coverage_gaps"
