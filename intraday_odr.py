@@ -1,0 +1,376 @@
+"""Independent ODR Opening Dip Reversal engine. Long-only, READ_ONLY, separate storage."""
+import json, logging, math, os, time
+from datetime import datetime, timedelta, time as dt_time
+from zoneinfo import ZoneInfo
+import pandas as pd
+import requests
+
+log = logging.getLogger(__name__)
+NY = ZoneInfo("America/New_York")
+UTC = ZoneInfo("UTC")
+TABLE = "intraday_odr_observations"
+DATA_URL = os.getenv("ALPACA_DATA_URL", "https://data.alpaca.markets").rstrip("/")
+FEED = os.getenv("ALPACA_DATA_FEED", "iex").strip().lower()
+PAGE_LIMIT = 10000
+MAX_PAGES = 20
+HISTORY_DAYS = 183
+MIN_HISTORY_SESSIONS = 90
+MIN_HISTORY_BARS = 20000
+
+
+def _ny(value=None):
+    value = value or datetime.now(NY)
+    if not isinstance(value, datetime) or value.tzinfo is None:
+        raise ValueError("Timezone-aware datetime required")
+    return value.astimezone(NY)
+
+
+def _headers():
+    key, secret = os.getenv("ALPACA_API_KEY"), os.getenv("ALPACA_SECRET_KEY")
+    if not key or not secret:
+        raise RuntimeError("Missing Alpaca API credentials")
+    return {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret, "Accept": "application/json"}
+
+
+def _frame(bars):
+    if not bars:
+        return pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
+    df = pd.DataFrame(bars).rename(columns={"o":"Open","h":"High","l":"Low","c":"Close","v":"Volume","t":"Timestamp"})
+    required = ["Open","High","Low","Close","Volume","Timestamp"]
+    if not all(c in df.columns for c in required):
+        raise ValueError("Unexpected Alpaca bar schema")
+    df["Timestamp"] = pd.to_datetime(df["Timestamp"], utc=True, errors="coerce")
+    for c in required[:-1]:
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    df = df.dropna(subset=required)
+    df = df[(df.Open > 0) & (df.High >= df.Low) & (df.High >= df.Open) &
+            (df.High >= df.Close) & (df.Low <= df.Open) & (df.Low <= df.Close) & (df.Volume >= 0)]
+    if df.empty:
+        return pd.DataFrame(columns=required[:-1])
+    return df.sort_values("Timestamp").drop_duplicates("Timestamp", keep="last").set_index("Timestamp")[required[:-1]].sort_index()
+
+
+def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_PAGES):
+    """Paginated historical 1-minute bars; fails closed on pagination gaps."""
+    symbol = str(symbol).strip().upper()
+    if not symbol or not symbol.replace(".", "").replace("-", "").isalnum():
+        raise ValueError("Invalid symbol")
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    if start.tzinfo is None or end.tzinfo is None or start >= end:
+        raise ValueError("Timezone-aware start/end with start < end required")
+    if not 1 <= int(page_limit) <= PAGE_LIMIT:
+        raise ValueError("page_limit must be 1..10000")
+    params = {"timeframe":"1Min","start":start.tz_convert("UTC").isoformat().replace("+00:00","Z"),
+              "end":end.tz_convert("UTC").isoformat().replace("+00:00","Z"),
+              "limit":int(page_limit),"feed":FEED,"adjustment":"raw","sort":"asc"}
+    url = f"{DATA_URL}/v2/stocks/{symbol}/bars"
+    bars, tokens, pages = [], set(), 0
+    while True:
+        response = requests.get(url, headers=_headers(), params=params, timeout=30)
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("bars", []), list):
+            raise ValueError("Invalid Alpaca historical response")
+        bars.extend(payload.get("bars") or [])
+        pages += 1
+        token = payload.get("next_page_token")
+        if not token:
+            break
+        if token in tokens:
+            raise RuntimeError("Repeated Alpaca page token")
+        if pages >= max_pages:
+            raise RuntimeError("Historical pagination safety limit exceeded")
+        tokens.add(token)
+        params["page_token"] = token
+        time.sleep(0.02)
+    df = _frame(bars)
+    if not df.empty:
+        df = df[(df.index >= start.tz_convert("UTC")) & (df.index < end.tz_convert("UTC"))]
+    return df, {"symbol":symbol,"feed":FEED,"pages":pages,"bars":len(df),
+                "first_bar":df.index[0].isoformat() if len(df) else None,
+                "last_bar":df.index[-1].isoformat() if len(df) else None}
+
+
+def fetch_alpaca_1m_history(symbol, now=None, days=HISTORY_DAYS):
+    end = pd.Timestamp(_ny(now))
+    start = end - pd.Timedelta(days=int(days))
+    df, diag = fetch_alpaca_bars(symbol, start, end)
+    if not df.empty:
+        ny = df.index.tz_convert(NY)
+        mins = ny.hour * 60 + ny.minute
+        df = df.loc[(mins >= 570) & (mins < 960)]
+    sessions = int(df.index.tz_convert(NY).date.nunique()) if len(df) else 0
+    diag.update({"calendar_days_requested":int(days),"sessions_found":sessions,
+                 "coverage_complete":sessions >= MIN_HISTORY_SESSIONS and len(df) >= MIN_HISTORY_BARS,
+                 "minimum_sessions_required":MIN_HISTORY_SESSIONS,"minimum_bars_required":MIN_HISTORY_BARS})
+    return df, diag
+
+
+def _clean(data, now=None, history=False):
+    if not isinstance(data, pd.DataFrame) or data.empty:
+        return None
+    cols = ["Open","High","Low","Close","Volume"]
+    if not all(c in data.columns for c in cols) or not isinstance(data.index, pd.DatetimeIndex) or data.index.tz is None:
+        return None
+    df = data[cols].copy()
+    df.index = df.index.tz_convert("UTC")
+    for c in cols:
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    df = df.dropna()
+    df = df[(df.Open > 0) & (df.High >= df.Low) & (df.High >= df.Open) &
+            (df.High >= df.Close) & (df.Low <= df.Open) & (df.Low <= df.Close) & (df.Volume >= 0)]
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    if df.empty:
+        return None
+    ny = df.index.tz_convert(NY)
+    mins = ny.hour * 60 + ny.minute
+    mask = (mins >= 570) & (mins < 960)
+    if not history:
+        mask = mask & (ny.date == ny[-1].date())
+    df = df.loc[mask]
+    if now is not None and not history:
+        cutoff = pd.Timestamp(_ny(now)).tz_convert("UTC") - pd.Timedelta(minutes=1)
+        df = df.loc[df.index <= cutoff]
+    return df if len(df) else None
+
+
+def _atr(df, n=14):
+    prev = df.Close.shift()
+    tr = pd.concat([df.High-df.Low,(df.High-prev).abs(),(df.Low-prev).abs()],axis=1).max(axis=1)
+    return tr.ewm(alpha=1/n,min_periods=n,adjust=False).mean()
+
+
+def _rsi(s, n=14):
+    d=s.diff()
+    up=d.clip(lower=0).ewm(alpha=1/n,min_periods=n,adjust=False).mean()
+    dn=(-d.clip(upper=0)).ewm(alpha=1/n,min_periods=n,adjust=False).mean()
+    rs=up/dn.replace(0,float("nan"))
+    out=100-(100/(1+rs))
+    return out.mask((dn==0)&(up>0),100).mask((up==0)&(dn>0),0)
+
+
+def _higher_low(df, from_idx):
+    pivots=[]
+    for i in range(max(1,from_idx+1),len(df)-1):
+        if df.Low.iloc[i] <= df.Low.iloc[i-1] and df.Low.iloc[i] < df.Low.iloc[i+1]:
+            pivots.append(float(df.Low.iloc[i]))
+    return (len(pivots)>=2 and pivots[-1]>pivots[-2], pivots[-1] if pivots else None)
+
+
+def _ifvg(df):
+    for i in range(max(2,len(df)-30),len(df)):
+        lo, hi = float(df.High.iloc[i]), float(df.Low.iloc[i-2])
+        if lo < hi and float(df.Close.iloc[-1]) > hi and float(df.Close.iloc[-2]) <= hi:
+            return True, {"lower":lo,"upper":hi}
+    return False, None
+
+
+def analyze_odr(data, now=None):
+    """WATCH after a real opening dip; CONFIRMED only after reversal structure + VWAP + breakout."""
+    df=_clean(data,now)
+    if df is None or len(df)<15:
+        return {"status":"NO_SETUP","reason":"Insufficient closed 1m candles","order_submitted":False,"execution_mode":"READ_ONLY"}
+    ny=df.index.tz_convert(NY)
+    if (ny[-1]-ny[0]).total_seconds()<600:
+        return {"status":"NO_SETUP","reason":"First ten minutes are observation only","order_submitted":False,"execution_mode":"READ_ONLY"}
+    op=float(df.Open.iloc[0]); li=int(df.Low.values.argmin()); opening_low=float(df.Low.iloc[li])
+    dip=(op-opening_low)/op
+    if dip<0.0035:
+        return {"status":"NO_SETUP","reason":"Opening dip below 0.35%","dip_pct":round(dip*100,4),"order_submitted":False,"execution_mode":"READ_ONLY"}
+    atrs=_atr(df); rsis=_rsi(df.Close)
+    atr=float(atrs.iloc[-1]) if pd.notna(atrs.iloc[-1]) else None
+    if atr is None or not math.isfinite(atr) or atr<=0:
+        return {"status":"NO_SETUP","reason":"ATR unavailable","order_submitted":False,"execution_mode":"READ_ONLY"}
+    close=float(df.Close.iloc[-1]); bars_after=len(df)-li-1
+    recovery=close>=opening_low+0.5*atr
+    no_new_low=float(df.Low.tail(3).min())>opening_low
+    higher, pivot=_higher_low(df,li)
+    typical=(df.High+df.Low+df.Close)/3
+    vol=float(df.Volume.sum())
+    vwap=float((typical*df.Volume).sum()/vol) if vol>0 else None
+    vwap_reclaim=bool(vwap and close>vwap and float(df.Close.iloc[-2])<=vwap)
+    swing=float(df.High.iloc[-6:-1].max())
+    breakout=close>swing
+    rnow=float(rsis.iloc[-1]) if pd.notna(rsis.iloc[-1]) else None
+    rprev=float(rsis.iloc[-2]) if pd.notna(rsis.iloc[-2]) else None
+    momentum=bool(rnow is not None and rprev is not None and rnow>rprev and close>float(df.Close.iloc[-2]))
+    five=df.resample("5min",label="left",closed="left").agg({"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum"}).dropna()
+    e9=five.Close.ewm(span=9,adjust=False).mean()
+    e20=five.Close.ewm(span=20,adjust=False).mean()
+    trend=bool(len(five)>=3 and e9.iloc[-1]>e20.iloc[-1])
+    ifvg,zone=_ifvg(df)
+    recent=df.tail(5); down=float(recent.loc[recent.Close<recent.Open,"Volume"].sum())
+    total=float(recent.Volume.sum())
+    absorption_proxy=bool(total>0 and down/total>=.55 and no_new_low and recovery)
+    watch=bars_after>=3 and recovery and no_new_low
+    score=(15 if dip>=.005 else 10)+(20 if higher else 0)+(20 if vwap and close>vwap else 0)+(20 if breakout else 0)+(10 if momentum else 0)+(10 if trend else 0)+(5 if ifvg else 0)
+    status="WATCH" if watch else "NO_SETUP"
+    reason="Opening dip stabilised; waiting for confirmed reversal"
+    entry=stop=target=rr=None
+    if watch and higher and vwap and close>vwap and breakout and momentum and score>=70:
+        entry=close
+        reversal_low=min(pivot if pivot is not None else opening_low,float(df.Low.tail(3).min()))
+        stop=reversal_low-.25*atr
+        candidates=[x for x in (op,swing) if x>entry]
+        target=min(candidates) if candidates else None
+        if stop>0 and target and entry>stop:
+            rr=(target-entry)/(entry-stop)
+            if rr>=1.5:
+                status="CONFIRMED"; reason="Higher low + VWAP reclaim + swing breakout + improving momentum"
+            else:
+                entry=stop=target=rr=None
+                reason="Structure present but reward/risk below 1.5:1"
+    return {"status":status,"reason":reason,"timestamp":df.index[-1].isoformat(),
+        "opening_price":round(op,6),"opening_low":round(opening_low,6),"dip_pct":round(dip*100,4),
+        "bars_after_low":bars_after,"higher_low":bool(higher),"latest_pivot_low":pivot,
+        "last_price":round(close,6),"vwap":round(vwap,6) if vwap else None,
+        "vwap_reclaimed":bool(vwap and close>vwap),"swing_high":round(swing,6),"breakout":bool(breakout),
+        "rsi":round(rnow,3) if rnow is not None else None,"momentum_up":momentum,
+        "trend_bullish_5m":trend,"atr":round(atr,6),"ifvg_reclaimed":ifvg,"ifvg_zone":zone,
+        "seller_absorption_estimate":absorption_proxy,
+        "seller_absorption_note":"Price/volume proxy only; hidden liquidity and order-book absorption are not directly observed",
+        "score":score,"entry_price":round(entry,6) if entry else None,
+        "stop_loss":round(stop,6) if stop else None,"target_price":round(target,6) if target else None,
+        "risk_reward":round(rr,3) if rr else None,"direction":"BUY" if status=="CONFIRMED" else "NONE",
+        "order_submitted":False,"execution_candidate":False,"execution_mode":"READ_ONLY"}
+
+
+def initialize_odr_storage():
+    import intraday_state as state
+    sqls=[
+    """CREATE TABLE IF NOT EXISTS intraday_odr_observations(
+    id BIGSERIAL PRIMARY KEY,account_scope TEXT NOT NULL,session_date DATE NOT NULL,symbol TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN('WATCH','CONFIRMED','TARGET_HIT','STOP_HIT','EXPIRED')),
+    observed_at TIMESTAMPTZ NOT NULL,opening_price NUMERIC(20,6),opening_low NUMERIC(20,6),
+    last_price NUMERIC(20,6),dip_pct NUMERIC(12,6),entry_price NUMERIC(20,6),
+    target_price NUMERIC(20,6),stop_loss NUMERIC(20,6),highest_price NUMERIC(20,6),
+    lowest_price NUMERIC(20,6),exit_price NUMERIC(20,6),realized_return_pct NUMERIC(12,6),
+    metrics JSONB NOT NULL DEFAULT '{}'::jsonb,alert_sent_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(account_scope,session_date,symbol),
+    CHECK(entry_price IS NULL OR stop_loss<entry_price),
+    CHECK(entry_price IS NULL OR target_price>entry_price))""",
+    "CREATE INDEX IF NOT EXISTS idx_odr_session ON intraday_odr_observations(account_scope,session_date,status)",
+    "CREATE INDEX IF NOT EXISTS idx_odr_status ON intraday_odr_observations(account_scope,status,observed_at)"]
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            for sql in sqls: cur.execute(sql)
+    return {"success":True,"table":TABLE}
+
+
+def save_odr_observation(symbol, obs, now=None):
+    import intraday_state as state
+    now=_ny(now); status=obs.get("status")
+    if status not in ("WATCH","CONFIRMED"): return {"saved":False,"alert_required":False}
+    symbol=str(symbol).strip().upper()
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT status FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND symbol=%s",(state._account_scope(),now.date(),symbol))
+            row=cur.fetchone(); alert=status=="CONFIRMED" and (not row or row[0]!="CONFIRMED")
+            cur.execute("""INSERT INTO intraday_odr_observations(account_scope,session_date,symbol,status,observed_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,highest_price,lowest_price,metrics)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+            ON CONFLICT(account_scope,session_date,symbol) DO UPDATE SET
+            status=CASE WHEN intraday_odr_observations.status IN('TARGET_HIT','STOP_HIT','EXPIRED') THEN intraday_odr_observations.status WHEN EXCLUDED.status='CONFIRMED' THEN 'CONFIRMED' ELSE intraday_odr_observations.status END,
+            observed_at=EXCLUDED.observed_at,opening_price=EXCLUDED.opening_price,
+            opening_low=LEAST(COALESCE(intraday_odr_observations.opening_low,EXCLUDED.opening_low),EXCLUDED.opening_low),
+            last_price=EXCLUDED.last_price,dip_pct=EXCLUDED.dip_pct,
+            entry_price=COALESCE(intraday_odr_observations.entry_price,EXCLUDED.entry_price),
+            target_price=COALESCE(intraday_odr_observations.target_price,EXCLUDED.target_price),
+            stop_loss=COALESCE(intraday_odr_observations.stop_loss,EXCLUDED.stop_loss),
+            highest_price=GREATEST(COALESCE(intraday_odr_observations.highest_price,EXCLUDED.highest_price),EXCLUDED.highest_price),
+            lowest_price=LEAST(COALESCE(intraday_odr_observations.lowest_price,EXCLUDED.lowest_price),EXCLUDED.lowest_price),
+            metrics=EXCLUDED.metrics,updated_at=NOW()""",
+            (state._account_scope(),now.date(),symbol,status,now,obs.get("opening_price"),obs.get("opening_low"),obs.get("last_price"),obs.get("dip_pct"),obs.get("entry_price"),obs.get("target_price"),obs.get("stop_loss"),obs.get("last_price"),obs.get("last_price"),json.dumps(obs,default=str)))
+            if alert:
+                cur.execute("UPDATE intraday_odr_observations SET alert_sent_at=%s WHERE account_scope=%s AND session_date=%s AND symbol=%s",(now,state._account_scope(),now.date(),symbol))
+    return {"saved":True,"alert_required":alert,"status":status}
+
+
+def scan_odr_market(symbols, now=None):
+    now=_ny(now)
+    if now.weekday()>=5 or not (dt_time(9,40)<=now.time()<dt_time(16,0)):
+        return {"success":True,"skipped":True,"reason":"Outside ODR window","scanned":0,"watch":0,"confirmed":0,"alerts":[]}
+    symbols=list(dict.fromkeys(str(s).strip().upper() for s in symbols if s))[:30]
+    start=datetime.combine(now.date(),dt_time(9,30),tzinfo=NY)
+    results,alerts,errors=[],[],[]
+    for symbol in symbols:
+        try:
+            frame,_=fetch_alpaca_bars(symbol,start,now,page_limit=1000,max_pages=2)
+            if len(frame): frame=frame.loc[frame.index+pd.Timedelta(minutes=1)<=pd.Timestamp(now).tz_convert("UTC")]
+            obs=analyze_odr(frame,now=now); obs["symbol"]=symbol; obs["data_bars"]=len(frame)
+            if obs["status"] in ("WATCH","CONFIRMED"):
+                saved=save_odr_observation(symbol,obs,now)
+                if saved.get("alert_required"): alerts.append(obs)
+            results.append(obs)
+        except Exception as exc:
+            log.exception("ODR scan failed for %s",symbol); errors.append({"symbol":symbol,"error":str(exc)[:300]})
+    return {"success":not errors or bool(results),"skipped":False,"scanned":len(results)+len(errors),
+            "watch":sum(x["status"]=="WATCH" for x in results),"confirmed":sum(x["status"]=="CONFIRMED" for x in results),
+            "alerts":alerts,"results":results,"errors":errors,"feed":FEED,"execution_mode":"READ_ONLY","orders_submitted":0}
+
+
+def format_odr_alert(obs):
+    title="🟢 ODR — CONFIRMED REVERSAL" if obs.get("status")=="CONFIRMED" else "🟡 ODR — WATCH"
+    lines=[title,"━━━━━━━━━━━━━━━━━━━━","Symbol: "+str(obs.get("symbol","N/A")),
+      "Opening: "+str(obs.get("opening_price")),"Opening low: "+str(obs.get("opening_low")),
+      "Last: "+str(obs.get("last_price")),"Drop from open: "+str(obs.get("dip_pct"))+"%",
+      "VWAP: "+str(obs.get("vwap")),"Score: "+str(obs.get("score"))+"/100"]
+    if obs.get("status")=="CONFIRMED":
+        lines += ["Entry (analytical): "+str(obs.get("entry_price")),"Target (analytical): "+str(obs.get("target_price")),
+                  "Stop (analytical): "+str(obs.get("stop_loss")),"Risk/Reward: "+str(obs.get("risk_reward"))+":1"]
+    else: lines.append("Waiting for higher-low + VWAP reclaim + swing-high break.")
+    lines += ["ODR is separate | Long-only | READ_ONLY","No orders submitted; hidden/institutional liquidity is not directly observed."]
+    return "\n".join(lines)
+
+
+def backtest_odr_symbol(symbol, frame):
+    df=_clean(frame,history=True)
+    if df is None: return {"symbol":symbol,"trades":[],"sessions":0,"bars":0}
+    ny=df.index.tz_convert(NY); temp=df.copy(); temp["_session"]=ny.date
+    trades=[]
+    for day_date,day in temp.groupby("_session",sort=True):
+        day=day.drop(columns=["_session"])
+        if len(day)<20: continue
+        sig=None; sig_i=None
+        for i in range(15,len(day)-1):
+            candidate=analyze_odr(day.iloc[:i+1])
+            if candidate.get("status")=="CONFIRMED": sig=candidate; sig_i=i; break
+        if sig is None: continue
+        entry=float(sig["entry_price"]); stop=float(sig["stop_loss"]); target=float(sig["target_price"])
+        status="EXPIRED"; exit_price=float(day.Close.iloc[-1]); exit_i=len(day)-1
+        for j in range(sig_i+1,len(day)):
+            bar=day.iloc[j]
+            if float(bar.Low)<=stop: status,exit_price,exit_i="STOP_HIT",stop,j; break
+            if float(bar.High)>=target: status,exit_price,exit_i="TARGET_HIT",target,j; break
+        trades.append({"symbol":symbol,"session_date":str(day_date),"signal_at":day.index[sig_i].isoformat(),
+          "entry":entry,"target":target,"stop":stop,"exit":exit_price,"status":status,
+          "return_pct":round((exit_price/entry-1)*100,5),"bars_held":exit_i-sig_i,"score":sig.get("score")})
+    return {"symbol":symbol,"trades":trades,"sessions":int(temp["_session"].nunique()),"bars":len(df)}
+
+
+def run_odr_six_month_backtest(symbols, now=None):
+    now=_ny(now); symbols=list(dict.fromkeys(str(s).strip().upper() for s in symbols if s))[:30]
+    per,errors=[],[]
+    for symbol in symbols:
+        try:
+            frame,coverage=fetch_alpaca_1m_history(symbol,now,HISTORY_DAYS)
+            if not coverage["coverage_complete"]: errors.append(coverage); continue
+            result=backtest_odr_symbol(symbol,frame); result["coverage"]=coverage; per.append(result)
+        except Exception as exc:
+            log.exception("ODR backtest failed for %s",symbol); errors.append({"symbol":symbol,"error":str(exc)[:400]})
+    trades=[t for x in per for t in x["trades"]]
+    resolved=[t for t in trades if t["status"] in ("TARGET_HIT","STOP_HIT")]
+    wins=[t for t in resolved if t["status"]=="TARGET_HIT"]
+    returns=[t["return_pct"] for t in trades]
+    return {"success":bool(per) and not errors,"period_days":HISTORY_DAYS,"feed":FEED,
+      "symbols_requested":len(symbols),"symbols_backtested":len(per),"coverage_errors":errors,
+      "total_trades":len(trades),"resolved_trades":len(resolved),"target_hits":len(wins),
+      "stop_hits":len(resolved)-len(wins),"expired":sum(t["status"]=="EXPIRED" for t in trades),
+      "win_rate_pct":round(len(wins)/len(resolved)*100,3) if resolved else None,
+      "average_return_pct":round(sum(returns)/len(returns),5) if returns else None,
+      "expectancy_pct_per_trade":round(sum(t["return_pct"] for t in resolved)/len(resolved),5) if resolved else None,
+      "trades":trades,"per_symbol":per,
+      "methodology":{"lookahead":False,"same_bar_target_stop":"STOP_HIT precedence",
+      "entry":"Signal close reference; evaluation starts on next 1m bar",
+      "slippage_fees":"Not included; gross results only"},
+      "execution_mode":"READ_ONLY","orders_submitted":0}
