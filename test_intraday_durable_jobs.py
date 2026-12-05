@@ -11,9 +11,9 @@ SPEC.loader.exec_module(jobs)
 
 class DurableJobsTests(unittest.TestCase):
     def test_project_namespace_is_isolated(self):
-        self.assertTrue(jobs.TABLE.startswith("__EXPECTED_PREFIX__"))
-        self.assertTrue(jobs.EVENTS_TABLE.startswith("__EXPECTED_PREFIX__"))
-        self.assertTrue(jobs.OUTBOX_TABLE.startswith("__EXPECTED_PREFIX__"))
+        self.assertTrue(jobs.TABLE.startswith("intraday_"))
+        self.assertTrue(jobs.EVENTS_TABLE.startswith("intraday_"))
+        self.assertTrue(jobs.OUTBOX_TABLE.startswith("intraday_"))
 
     def test_schema_has_leases_idempotency_and_skip_locked(self):
         schema = "\n".join(jobs.SCHEMA_STATEMENTS).lower()
