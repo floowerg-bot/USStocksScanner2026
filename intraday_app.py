@@ -60,6 +60,7 @@ from intraday_odr import (
     save_odr_backtest_symbol,
 )
 from intraday_state import initialize_intraday_state
+from intraday_tasks import initialize_task_store, create_task, update_task_progress, finish_task
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
@@ -458,6 +459,14 @@ def handle_telegram_message(message):
                     "coverage_ok_count": 0, "coverage_gap_count": 0,
                 },
             }
+        try:
+            create_task(job_id, "Intraday", "ODR_SIX_MONTH_BACKTEST", symbols, feed=feed)
+        except Exception:
+            logger.exception("Unable to persist ODR task before starting job=%s", job_id)
+            with ODR_BACKTEST_LOCK:
+                ODR_BACKTEST_JOBS.pop(job_id, None)
+            send_telegram_message("❌ لم يبدأ الاختبار: تعذر تسجيل المهمة في Neon.", chat_id=chat_id)
+            return
         worker = threading.Thread(
             target=_run_odr_backtest_job,
             args=(job_id, symbols, feed),
@@ -470,7 +479,7 @@ def handle_telegram_message(message):
             f"عدد الأسهم: {len(symbols)}\n"
             f"Feed: {feed.upper()}\n"
             f"Job: {job_id}\n"
-            "سأرسل لك النتائج هنا عند الانتهاء. لا توجد أوامر تداول.",
+            "📊 سيتم حفظ النتائج في قاعدة بيانات Neon، وسيصلك كود مرجعي للمهمة.\\n📩 أرسل الكود إلى ChatGPT لاسترجاع التقرير الكامل وتحليل النتائج.\\n🔒 محاكاة تاريخية فقط — لا توجد أوامر تداول فعلية.",
             chat_id=chat_id,
         )
         return
@@ -2308,18 +2317,20 @@ def _run_odr_backtest_job(job_id, symbols, feed):
                 progress["phase"] = "symbol_complete"
             job["progress"] = progress
             job["updated_at"] = now_text
+        try:
+            update_task_progress(job_id, progress, status="running")
+        except Exception:
+            logger.exception("ODR task progress persistence failed job=%s", job_id)
         logger.info("ODR activity job=%s event=%s symbol=%s page=%s pages=%s bars=%s",
                     job_id, event, update.get("current_symbol"), update.get("page"),
                     update.get("pages_received"), update.get("bars_received"))
-        if event == "symbol_complete" and (
-            update.get("completed") == 1 or update.get("completed") % 5 == 0
-            or update.get("completed") == update.get("total")
-        ):
+        if event == "symbol_complete":
             send_telegram_message(
-                f"⏳ ODR progress: {update['completed']}/{update['total']} stocks\n"
-                f"Current: {update['current_symbol']}\n"
-                f"Coverage OK: {progress['coverage_ok_count']} | Gaps: {progress['coverage_gap_count']}\n"
-                f"Job: {job_id}",
+                f"⏳ ODR — {update['completed']}/{update['total']}\\n"
+                f"السهم: {update['current_symbol']}\\n"
+                f"التغطية: {'مكتملة' if update.get('coverage_ok') else 'غير مكتملة'}\\n"
+                f"الصفقات المسجلة: {update.get('symbol_trades', 0)}\\n"
+                f"المرجع: {job_id}",
                 chat_id=TELEGRAM_CHAT_ID,
             )
     try:
@@ -2331,6 +2342,7 @@ def _run_odr_backtest_job(job_id, symbols, feed):
                 **previous, "status": status, "result": result,
                 "updated_at": datetime.now(NEW_YORK).isoformat(),
             }
+        finish_task(job_id, status, result=result)
         win_rate = result.get("win_rate_pct")
         expectancy = result.get("expectancy_pct_per_trade")
         average = result.get("average_return_pct")
@@ -2368,7 +2380,17 @@ def _run_odr_backtest_job(job_id, symbols, feed):
             lines.append("Coverage notes:")
             for item in result["coverage_errors"][:3]:
                 lines.append(str(item.get("symbol", "N/A")) + ": " + str(item.get("error", "Insufficient six-month coverage")))
-        send_telegram_message("\n".join(lines), chat_id=TELEGRAM_CHAT_ID)
+        send_telegram_message(
+            "✅ اكتمل اختبار ODR التاريخي.\\n"
+            f"الحالة: {status}\\n"
+            f"الأسهم: {result.get('symbols_backtested')}/{result.get('symbols_requested')}\\n"
+            f"الصفقات: {result.get('total_trades')} | نسبة النجاح: {win_rate if win_rate is not None else 'N/A'}%\\n"
+            f"Expectancy: {expectancy if expectancy is not None else 'N/A'}%\\n"
+            f"المرجع: {job_id}\\n"
+            "أرسل الرقم المرجعي إلى ChatGPT لاسترجاع التقرير التفصيلي وتحليله.\\n"
+            "🔒 محاكاة فقط — لا توجد أوامر تداول.",
+            chat_id=TELEGRAM_CHAT_ID,
+        )
     except Exception as exc:
         logger.exception("ODR six-month backtest job failed.")
         with ODR_BACKTEST_LOCK:
@@ -2377,8 +2399,13 @@ def _run_odr_backtest_job(job_id, symbols, feed):
                 **previous, "status": "failed", "error": str(exc)[:500],
                 "updated_at": datetime.now(NEW_YORK).isoformat(),
             }
+        try:
+            finish_task(job_id, "failed", error=str(exc)[:500])
+        except Exception:
+            logger.exception("ODR failed task status could not be persisted job=%s", job_id)
         send_telegram_message(
-            "❌ تعذر إكمال اختبار ODR. راجع سجل Render.\n" + str(exc)[:300],
+            "❌ تعذر إكمال اختبار ODR.\\n"
+            f"الحالة: failed\\nالمرجع: {job_id}",
             chat_id=TELEGRAM_CHAT_ID,
         )
 
@@ -2659,6 +2686,12 @@ try:
 except Exception:
     logger.exception("Intraday state initialization failed.")
 
+
+try:
+    task_store_result = initialize_task_store()
+    logger.info("Task store initialization: %s", task_store_result)
+except Exception:
+    logger.exception("Task store initialization failed.")
 
 try:
     odr_storage_result = initialize_odr_storage()
