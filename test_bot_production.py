@@ -113,6 +113,20 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertEqual(record["stop_price"], 95.0)
         self.assertEqual(len(database.records), 1)
 
+    def test_production_recommendation_creation_rejects_non_halal_statuses(self):
+        for status in ("HARAM", "UNKNOWN", "NOT_CHECKED"):
+            with self.subTest(sharia=status):
+                record, result = bot.create_recommendation({
+                    "symbol": "AAPL",
+                    "price": 100.0,
+                    "signal": "STRONG BUY",
+                    "sharia": status,
+                    "score": 88,
+                    "markets": ["NASDAQ-100"],
+                })
+                self.assertIsNone(record)
+                self.assertEqual(result, "SHARIA_NOT_ELIGIBLE")
+
     def test_production_creation_blocks_duplicate_active_symbol_atomically(self):
         database = FakeRecommendationDatabase()
         existing = {
