@@ -78,6 +78,12 @@ class DurableJobsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             jobs._assert_no_sensitive_keys({"DATABASE_URL": "postgres://example"}, "result")
 
+    def test_notification_retry_limits_are_bounded(self):
+        with self.assertRaises(ValueError):
+            jobs.mark_notification_failed(None, "id", "lease", "error", max_attempts=0)
+        with self.assertRaises(ValueError):
+            jobs.mark_notification_failed(None, "id", "lease", "error", retry_delay_seconds=90000)
+
 
 if __name__ == "__main__":
     unittest.main()
