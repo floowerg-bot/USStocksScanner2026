@@ -30,12 +30,14 @@ class TaskRegistryTests(unittest.TestCase):
             "ref-1", "completed",
             result={"total_trades": 9, "win_rate_pct": 20,
                     "exit_variant_analysis": {"baseline": {"average_net_return_pct": -0.1}},
+                    "symbol_persistence_errors": [{"symbol": "AAPL", "error": "database unavailable"}],
                     "trades": [{"x": 1}]},
         )
         params = self.cursor.execute.call_args.args[1]
         self.assertIn('"total_trades": 9', params[1])
         self.assertNotIn('"trades"', params[1])
         self.assertIn('"exit_variant_analysis"', params[1])
+        self.assertIn('"symbol_persistence_errors"', params[1])
 
     def test_finish_task_rejects_running_status(self):
         with self.assertRaises(ValueError):
