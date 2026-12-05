@@ -2275,9 +2275,14 @@ def _run_odr_backtest_job(job_id, symbols):
             progress["total"] = update.get("total", progress.get("total", len(job.get("symbols", []))))
             progress["current_symbol"] = update.get("current_symbol", progress.get("current_symbol"))
             progress["phase"] = update.get("phase", progress.get("phase", "starting"))
-            progress["page"] = update.get("page", progress.get("page"))
-            progress["pages_received"] = update.get("pages_received", progress.get("pages_received", 0))
-            progress["bars_received"] = update.get("bars_received", progress.get("bars_received", 0))
+            if event == "symbol_started":
+                progress["page"] = 0
+                progress["pages_received"] = 0
+                progress["bars_received"] = 0
+            else:
+                progress["page"] = update.get("page", progress.get("page"))
+                progress["pages_received"] = update.get("pages_received", progress.get("pages_received", 0))
+                progress["bars_received"] = update.get("bars_received", progress.get("bars_received", 0))
             progress["last_page_seconds"] = update.get("elapsed_seconds", progress.get("last_page_seconds"))
             if event == "symbol_complete":
                 progress["coverage_ok_count"] = progress.get("coverage_ok_count", 0) + int(update.get("coverage_ok", False))
