@@ -1,6 +1,6 @@
 # AAPL Indicator Research V4 — protocol and source notes
 
-**Status:** research implementation and local unit tests prepared; GitHub Actions execution pending.  
+**Status:** DONE-VERIFIED — GitHub Actions run 47570158667 completed successfully; 4 unit tests passed; artifact 15953478770 verified. Results are summarized in [AAPL_INDICATOR_RESEARCH_V4.md](AAPL_INDICATOR_RESEARCH_V4.md).  
 **Scope:** AAPL only; source is the existing SIP 1-minute RTH archive in Swing Neon research schema.  
 **Safety:** database transaction forced read-only; no Intraday production, ODR engine, Render service, or trading configuration changes.
 
