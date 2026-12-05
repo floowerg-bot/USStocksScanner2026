@@ -473,22 +473,44 @@ def backtest_odr_symbol(symbol, frame):
             "sessions":int(temp["_session"].nunique()),"bars":len(df)}
 
 
-def run_odr_six_month_backtest(symbols, now=None):
+def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
+    """Run the unchanged ODR simulation and optionally report per-symbol progress."""
     now=_ny(now)
     symbols=list(dict.fromkeys(str(s).strip().upper() for s in symbols if s))[:30]
     per,errors=[],[]
-    for symbol in symbols:
+    total=len(symbols)
+    for index,symbol in enumerate(symbols, start=1):
+        symbol_error=None
+        coverage_ok=False
+        symbol_trades=0
         try:
             frame,coverage=fetch_alpaca_1m_history(symbol,now,HISTORY_DAYS)
-            if not coverage["coverage_complete"]:
+            coverage_ok=bool(coverage.get("coverage_complete"))
+            if not coverage_ok:
                 errors.append(coverage)
-                continue
-            result=backtest_odr_symbol(symbol,frame)
-            result["coverage"]=coverage
-            per.append(result)
+                symbol_error=coverage.get("error") or "Insufficient six-month coverage"
+            else:
+                result=backtest_odr_symbol(symbol,frame)
+                result["coverage"]=coverage
+                per.append(result)
+                symbol_trades=len(result.get("trades",[]))
         except Exception as exc:
             log.exception("ODR backtest failed for %s",symbol)
-            errors.append({"symbol":symbol,"error":str(exc)[:400]})
+            symbol_error=str(exc)[:400]
+            errors.append({"symbol":symbol,"error":symbol_error})
+        finally:
+            progress={
+                "completed":index,"total":total,"current_symbol":symbol,
+                "coverage_ok":coverage_ok,"symbol_trades":symbol_trades,
+                "error":symbol_error,
+            }
+            log.info("ODR backtest progress %s/%s symbol=%s coverage_ok=%s trades=%s error=%s",
+                     index,total,symbol,coverage_ok,symbol_trades,symbol_error or "-")
+            if progress_callback:
+                try:
+                    progress_callback(progress)
+                except Exception:
+                    log.exception("ODR backtest progress callback failed for %s",symbol)
     trades=[t for x in per for t in x["trades"]]
     resolved=[t for t in trades if t["status"] in ("TARGET_HIT","STOP_HIT")]
     wins=[t for t in resolved if t["status"]=="TARGET_HIT"]
