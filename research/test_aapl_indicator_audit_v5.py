@@ -62,7 +62,7 @@ class V5AuditTests(unittest.TestCase):
 
     def test_cmf_matches_independent_hand_calculation_and_flat_ranges(self):
         x = self.sample(days=2, bars=45)
-        x.loc[5, ["high", "low", "close"]] = [101.0, 101.0, 101.0]
+        x.loc[5, ["open", "high", "low", "close"]] = [101.0, 101.0, 101.0, 101.0]
         out = add_indicators(x)
         h, l, c, v = (x[k].to_numpy(float) for k in ("high", "low", "close", "volume"))
         spread = h - l
@@ -109,7 +109,7 @@ class V5AuditTests(unittest.TestCase):
         expected = pd.Series(h).rolling(20, min_periods=20).max().shift(1)
         np.testing.assert_allclose(out["donchian_high20"], expected, rtol=0, atol=1e-12, equal_nan=True)
         # A bar cannot raise its own threshold and suppress its own breakout.
-        self.assertTrue(np.isnan(out.loc[20, "donchian_high20"]) is False)
+        self.assertFalse(np.isnan(out.loc[20, "donchian_high20"]))
 
     def test_orb_is_unavailable_until_first_30_bars_complete(self):
         x = self.sample(days=2, bars=45)
