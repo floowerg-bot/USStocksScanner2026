@@ -30,6 +30,85 @@ class TestIntradayReadOnlyOdrApi(unittest.TestCase):
     def headers(self):
         return {"X-Intraday-Secret": "test-only-secret"}
 
+    def mcp_headers(self):
+        return {"Authorization": "Bearer test-only-secret"}
+
+    def test_mcp_rejects_missing_or_old_shared_secret(self):
+        missing = self.client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        self.assertEqual(missing.status_code, 401)
+
+        with patch.object(app_module, "INTRADAY_SHARED_SECRET", "write-secret"):
+            old_key = self.client.post(
+                "/mcp",
+                headers={"Authorization": "Bearer write-secret"},
+                json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            )
+        self.assertEqual(old_key.status_code, 401)
+
+    def test_mcp_initialize_and_tools_list_are_read_only(self):
+        initialized = self.client.post(
+            "/mcp",
+            headers=self.mcp_headers(),
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+        )
+        self.assertEqual(initialized.status_code, 200)
+        self.assertEqual(
+            initialized.get_json()["result"]["serverInfo"]["name"],
+            "intraday-odr-readonly",
+        )
+
+        listed = self.client.post(
+            "/mcp",
+            headers=self.mcp_headers(),
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        )
+        self.assertEqual(listed.status_code, 200)
+        tools = listed.get_json()["result"]["tools"]
+        names = {tool["name"] for tool in tools}
+        self.assertEqual(len(names), 4)
+        self.assertIn("get_odr_backtest_job", names)
+        self.assertIn("get_odr_backtest_symbol_result", names)
+        self.assertFalse(any("start" in name or "trade" in name for name in names))
+
+    def test_mcp_tool_call_returns_structured_read_only_result(self):
+        payload = {
+            "success": True,
+            "job_id": "c" * 32,
+            "execution_mode": "READ_ONLY",
+            "orders_submitted": 0,
+        }
+        with patch.object(
+            app_module,
+            "_odr_mcp_call_read_view",
+            return_value=(payload, 200),
+        ):
+            response = self.client.post(
+                "/mcp",
+                headers=self.mcp_headers(),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "get_odr_backtest_job",
+                        "arguments": {"job_id": "c" * 32},
+                    },
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        result = response.get_json()["result"]
+        self.assertFalse(result["isError"])
+        self.assertEqual(
+            result["structuredContent"]["execution_mode"], "READ_ONLY"
+        )
+        self.assertEqual(
+            result["structuredContent"]["orders_submitted"], 0
+        )
+
     def test_jobs_endpoint_rejects_missing_secret(self):
         response = self.client.get("/api/v1/intraday/odr/jobs")
         self.assertEqual(response.status_code, 401)
