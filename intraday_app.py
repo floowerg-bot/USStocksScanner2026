@@ -2747,6 +2747,263 @@ def odr_api_get_job_symbol(job_id, symbol):
         }), 500
 
 
+
+# ==========================================================
+# READ-ONLY MCP SERVER (CHATGPT CUSTOM CONNECTOR)
+# ==========================================================
+
+ODR_MCP_TOOLS = [
+    {
+        "name": "list_odr_backtest_jobs",
+        "description": "List recent ODR backtests and their current progress. Read-only; does not start a backtest.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50}
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_odr_backtest_job",
+        "description": "Read the status, progress, and persisted symbol summaries for one ODR backtest.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "pattern": "^[a-fA-F0-9]{32}$"}
+            },
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_odr_backtest_symbols",
+        "description": "List persisted ODR results and coverage summaries for each symbol in a backtest.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "pattern": "^[a-fA-F0-9]{32}$"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 30},
+                "offset": {"type": "integer", "minimum": 0, "maximum": 1000},
+            },
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_odr_backtest_symbol_result",
+        "description": "Read the full persisted historical simulation and trades for one symbol in an ODR backtest.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "pattern": "^[a-fA-F0-9]{32}$"},
+                "symbol": {"type": "string", "minLength": 1, "maxLength": 16},
+            },
+            "required": ["job_id", "symbol"],
+            "additionalProperties": False,
+        },
+    },
+]
+
+
+def _odr_mcp_auth_error():
+    """Require a dedicated bearer token; never accept the action-capable shared secret."""
+    if not INTRADAY_READ_API_SECRET:
+        return jsonify({
+            "error": "Read-only MCP credential is not configured."
+        }), 503
+
+    authorization = request.headers.get("Authorization", "")
+    prefix = "Bearer "
+    supplied = (
+        authorization[len(prefix):].strip()
+        if authorization.startswith(prefix)
+        else ""
+    )
+    if not hmac.compare_digest(supplied, INTRADAY_READ_API_SECRET):
+        return jsonify({"error": "Unauthorized."}), 401
+
+    return None
+
+
+def _odr_mcp_call_read_view(view, path, args):
+    """Reuse the tested GET-only REST views without exposing write routes."""
+    query = {}
+    if view is odr_api_list_jobs:
+        query = {"limit": str(args.get("limit", 20))}
+        view_args = ()
+    elif view is odr_api_get_job:
+        view_args = (args["job_id"],)
+    elif view is odr_api_list_job_symbols:
+        query = {
+            "limit": str(args.get("limit", 30)),
+            "offset": str(args.get("offset", 0)),
+        }
+        view_args = (args["job_id"],)
+    else:
+        view_args = (args["job_id"], args["symbol"])
+
+    with app.test_request_context(
+        path,
+        method="GET",
+        query_string=query,
+        headers={"X-Intraday-Secret": INTRADAY_READ_API_SECRET},
+    ):
+        response_value = view(*view_args)
+        if isinstance(response_value, tuple):
+            response, status_code = response_value
+        else:
+            response, status_code = response_value, 200
+        payload = response.get_json(silent=True)
+        if payload is None:
+            payload = {"success": False, "error": "Unexpected API response."}
+        return payload, status_code
+
+
+@app.route("/mcp", methods=["POST"])
+def intraday_readonly_mcp():
+    """Stateless Streamable HTTP MCP endpoint exposing only ODR read tools."""
+    auth_error = _odr_mcp_auth_error()
+    if auth_error:
+        return auth_error
+
+    message = request.get_json(silent=True)
+    if not isinstance(message, dict):
+        return jsonify({
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32700, "message": "Invalid JSON-RPC request."},
+        }), 400
+
+    request_id = message.get("id")
+    method = message.get("method")
+
+    if method == "notifications/initialized":
+        return "", 202
+
+    if method == "initialize":
+        return jsonify({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {
+                    "tools": {"listChanged": False}
+                },
+                "serverInfo": {
+                    "name": "intraday-odr-readonly",
+                    "version": "1.0.0",
+                },
+                "instructions": (
+                    "This server exposes historical ODR backtest data only. "
+                    "All tools are read-only. It cannot start scans, start backtests, "
+                    "change settings, or submit trading orders."
+                ),
+            },
+        }), 200
+
+    if method == "ping":
+        return jsonify({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {},
+        }), 200
+
+    if method == "tools/list":
+        return jsonify({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {"tools": ODR_MCP_TOOLS},
+        }), 200
+
+    if method != "tools/call":
+        return jsonify({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": -32601, "message": "Method not found."},
+        }), 200
+
+    params = message.get("params") or {}
+    tool_name = params.get("name")
+    arguments = params.get("arguments") or {}
+    if not isinstance(arguments, dict):
+        arguments = {}
+
+    dispatch = {
+        "list_odr_backtest_jobs": (
+            odr_api_list_jobs,
+            "/api/v1/intraday/odr/jobs",
+            set(),
+        ),
+        "get_odr_backtest_job": (
+            odr_api_get_job,
+            "/api/v1/intraday/odr/jobs/{job_id}",
+            {"job_id"},
+        ),
+        "list_odr_backtest_symbols": (
+            odr_api_list_job_symbols,
+            "/api/v1/intraday/odr/jobs/{job_id}/symbols",
+            {"job_id"},
+        ),
+        "get_odr_backtest_symbol_result": (
+            odr_api_get_job_symbol,
+            "/api/v1/intraday/odr/jobs/{job_id}/symbols/{symbol}",
+            {"job_id", "symbol"},
+        ),
+    }
+
+    if tool_name not in dispatch:
+        return jsonify({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": -32602, "message": "Unknown read-only tool."},
+        }), 200
+
+    view, path_template, required = dispatch[tool_name]
+    if not required.issubset(arguments):
+        return jsonify({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": -32602, "message": "Missing required tool arguments."},
+        }), 200
+
+    path = path_template.format(**{
+        key: str(arguments.get(key, ""))
+        for key in ("job_id", "symbol")
+    })
+
+    try:
+        payload, status_code = _odr_mcp_call_read_view(
+            view, path, arguments
+        )
+        text_payload = json.dumps(payload, default=str, ensure_ascii=False)
+        return jsonify({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {
+                "content": [{"type": "text", "text": text_payload}],
+                "structuredContent": payload,
+                "isError": status_code >= 400,
+            },
+        }), 200
+    except Exception as exc:
+        logger.exception("Read-only ODR MCP tool call failed.")
+        return jsonify({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {
+                "content": [{
+                    "type": "text",
+                    "text": json.dumps({
+                        "success": False,
+                        "error": str(exc)[:300],
+                    }),
+                }],
+                "isError": True,
+            },
+        }), 200
+
+
 @app.route("/api/v1/openapi.json", methods=["GET"])
 def intraday_read_api_openapi():
     """Publish the read-only API contract without exposing credentials."""
