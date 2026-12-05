@@ -505,6 +505,8 @@ def handle_telegram_message(message):
             f"المرحلة: {progress.get('phase', 'N/A')}\n"
             f"صفحة البيانات: {progress.get('page', '-')} | الصفحات المستلمة: {progress.get('pages_received', 0)}\n"
             f"الشموع المستلمة: {progress.get('bars_received', 0)}\n"
+            f"جلسات الاختبار للسهم الحالي: {progress.get('sessions_completed', 0)}/{progress.get('sessions_total', 0)}\n"
+            f"آخر جلسة: {progress.get('current_session', 'N/A')}\n"
             f"آخر تحديث: {job.get('updated_at', 'N/A')}\n"
             f"Job: {job_id}",
             chat_id=chat_id,
@@ -2285,6 +2287,10 @@ def _run_odr_backtest_job(job_id, symbols, feed):
             progress["total"] = update.get("total", progress.get("total", len(job.get("symbols", []))))
             progress["current_symbol"] = update.get("current_symbol", progress.get("current_symbol"))
             progress["phase"] = update.get("phase", progress.get("phase", "starting"))
+            if event == "backtest_session_complete":
+                progress["sessions_completed"] = update.get("completed_sessions", 0)
+                progress["sessions_total"] = update.get("total_sessions", 0)
+                progress["current_session"] = update.get("current_session")
             if event == "symbol_started":
                 progress["page"] = 0
                 progress["pages_received"] = 0
