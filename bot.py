@@ -1360,6 +1360,7 @@ def check_open_positions(analysis_results):
 
 def update_recommendation_prices():
     updated = 0
+    failed = 0
 
     today = datetime.now(NY).date().isoformat()
 
@@ -1605,19 +1606,22 @@ def update_recommendation_prices():
                 updated += 1
 
             except Exception:
+                failed += 1
                 logger.exception(
                     "Price update failed for %s",
                     symbol
                 )
 
     logger.info(
-        "V10 recommendation updates completed: %s",
-        updated
+        "V10 recommendation updates completed: %s updated, %s failed",
+        updated,
+        failed,
     )
 
     sync_virtual_positions()
 
-    return updated
+    # A partial failure must remain retryable by the daily scheduler.
+    return False if failed else updated
 
 
 # ==========================================================
@@ -1927,12 +1931,13 @@ def send_recommendation_card(chat_id, item):
             "<i>مستويات نظرية وليست ضماناً للنتيجة. لا يتم إرسال أوامر تداول فعلية.</i>"
         )
 
-    send_message(
+    result = send_message(
         chat_id,
         message,
         recommendation_keyboard(symbol),
         "HTML"
     )
+    return bool(result and result.get("ok"))
 
 
 # ==========================================================
@@ -2276,10 +2281,17 @@ def check_watchlist_alerts():
                     eligible
                     and not previous.get("entry_allowed", False)
                 ):
-                    send_recommendation_card(
+                    delivered = send_recommendation_card(
                         chat_id,
                         analysis
                     )
+                    if not delivered:
+                        logger.warning(
+                            "Watchlist alert delivery failed for %s to chat %s",
+                            symbol,
+                            chat_id,
+                        )
+                        return False
 
                 watch_alert_state[key] = {
                     "entry_allowed": bool(eligible),
