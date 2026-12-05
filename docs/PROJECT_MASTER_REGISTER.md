@@ -10,6 +10,7 @@
 | المرجع | الملف | الغرض |
 |---|---|---|
 | الجدول الرئيسي التراكمي الحالي | [MASTER_TASK_REGISTER_V21.md](MASTER_TASK_REGISTER_V21.md) | أحدث جدول موحد، مع التحقق من نشر إصلاح الجدولة وتشغيل Swing |
+| أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V20.md](MASTER_TASK_REGISTER_V20.md) | نسخة V20 محفوظة دون تعديل |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V19.md](MASTER_TASK_REGISTER_V19.md) | نسخة V19 محفوظة دون تعديل |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V18.md](MASTER_TASK_REGISTER_V18.md) | نسخة V18 محفوظة دون تعديل |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V17.md](MASTER_TASK_REGISTER_V17.md) | نسخة V17 محفوظة دون تعديل |
