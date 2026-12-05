@@ -511,14 +511,21 @@ def load_json(filename, default):
 def save_json(filename, data):
     global STATE_CACHE
     try:
-        with database_lock, db_connect() as conn, conn.cursor() as cur:
-            cur.execute("CREATE TABLE IF NOT EXISTS bot_state (state_key TEXT PRIMARY KEY, state_data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
-            cur.execute("INSERT INTO bot_state (state_key, state_data, updated_at) VALUES (%s, %s, NOW()) ON CONFLICT (state_key) DO UPDATE SET state_data = EXCLUDED.state_data, updated_at = NOW()", (filename, Jsonb(data)))
+        with database_lock:
+            with db_connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("CREATE TABLE IF NOT EXISTS bot_state (state_key TEXT PRIMARY KEY, state_data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
+                    cur.execute("INSERT INTO bot_state (state_key, state_data, updated_at) VALUES (%s, %s, NOW()) ON CONFLICT (state_key) DO UPDATE SET state_data = EXCLUDED.state_data, updated_at = NOW()", (filename, Jsonb(data)))
+
+            # Update the process cache only after the Neon transaction commits.
             if STATE_CACHE is None:
                 STATE_CACHE = {}
             STATE_CACHE[filename] = data
+
+        return True
     except Exception:
         logger.exception("Neon state save failed for %s", filename)
+        return False
 
 
 chat_ids = load_json(CHAT_FILE, [])
@@ -657,15 +664,27 @@ def get_watchlist(chat_id):
 
 def add_to_watchlist(chat_id, symbol):
     key = str(chat_id)
+    symbol = str(symbol).upper().strip()
+
+    if not symbol:
+        return False
 
     watchlists.setdefault(key, [])
 
-    if symbol not in watchlists[key]:
-        watchlists[key].append(symbol)
-        save_json(WATCHLIST_FILE, watchlists)
+    if symbol in watchlists[key]:
+        return False
+
+    watchlists[key].append(symbol)
+
+    if save_json(WATCHLIST_FILE, watchlists):
         return True
 
-    return False
+    # Roll back the in-memory change when Neon did not confirm persistence.
+    watchlists[key].remove(symbol)
+    if not watchlists[key]:
+        watchlists.pop(key, None)
+
+    return None
 
 
 def send_watchlist(chat_id):
@@ -2644,10 +2663,12 @@ def handle_callback(callback):
 
         added = add_to_watchlist(chat, symbol)
 
-        answer_callback(
-            callback_id,
-            f"Added {symbol}" if added else f"{symbol} already exists"
-        )
+        if added is True:
+            answer_callback(callback_id, f"Added {symbol}")
+        elif added is False:
+            answer_callback(callback_id, f"{symbol} already exists")
+        else:
+            answer_callback(callback_id, f"Could not save {symbol}; try again")
 
     else:
         answer_callback(callback_id, "Unknown request")

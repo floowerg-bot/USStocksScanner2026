@@ -318,6 +318,69 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertIn("انتهت صلاحية", result[1])
         save.assert_not_called()
 
+
+    def test_save_json_does_not_update_cache_when_neon_write_fails(self):
+        cache = {}
+        with (
+            patch.object(bot, "STATE_CACHE", cache),
+            patch.object(bot, "db_connect", side_effect=RuntimeError("database unavailable")),
+        ):
+            result = bot.save_json(bot.WATCHLIST_FILE, {"12345": ["AAPL"]})
+
+        self.assertFalse(result)
+        self.assertEqual(cache, {})
+
+    def test_watchlist_addition_confirms_success_only_after_persistence(self):
+        watchlists = {}
+        with (
+            patch.object(bot, "watchlists", watchlists),
+            patch.object(bot, "save_json", return_value=True) as save,
+        ):
+            result = bot.add_to_watchlist(12345, "aapl")
+
+        self.assertTrue(result)
+        self.assertEqual(watchlists, {"12345": ["AAPL"]})
+        save.assert_called_once_with(bot.WATCHLIST_FILE, watchlists)
+
+    def test_watchlist_addition_rolls_back_when_persistence_fails(self):
+        watchlists = {}
+        with (
+            patch.object(bot, "watchlists", watchlists),
+            patch.object(bot, "save_json", return_value=False),
+        ):
+            result = bot.add_to_watchlist(12345, "AAPL")
+
+        self.assertIsNone(result)
+        self.assertEqual(watchlists, {})
+
+    def test_watchlist_duplicate_does_not_write_again(self):
+        watchlists = {"12345": ["AAPL"]}
+        with (
+            patch.object(bot, "watchlists", watchlists),
+            patch.object(bot, "save_json") as save,
+        ):
+            result = bot.add_to_watchlist(12345, "AAPL")
+
+        self.assertFalse(result)
+        save.assert_not_called()
+
+    def test_watchlist_callback_reports_persistence_failure(self):
+        callback = {
+            "id": "callback-test",
+            "message": {"chat": {"id": 12345}},
+            "data": "watch:AAPL",
+        }
+        with (
+            patch.object(bot, "add_to_watchlist", return_value=None),
+            patch.object(bot, "answer_callback") as answer,
+        ):
+            bot.handle_callback(callback)
+
+        answer.assert_called_once_with(
+            "callback-test",
+            "Could not save AAPL; try again",
+        )
+
     def test_incomplete_universe_scan_does_not_issue_recommendations(self):
         universe = {symbol: ["NASDAQ-100"] for symbol in ["AAA", "BBB", "CCC", "DDD", "EEE"]}
         analyzed = {
