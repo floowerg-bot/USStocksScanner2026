@@ -2289,7 +2289,9 @@ def check_watchlist_alerts():
                     "sharia": analysis["sharia"]
                 }
 
-        save_json(WATCH_STATE_FILE, watch_alert_state)
+        if not save_json(WATCH_STATE_FILE, watch_alert_state):
+            logger.error("Watchlist alert state could not be persisted")
+            return False
 
         return True
 
