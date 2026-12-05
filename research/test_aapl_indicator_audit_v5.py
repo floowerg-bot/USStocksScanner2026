@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import talib
 
-from aapl_indicator_audit_v5 import add_indicators, aggregate_5m
+from aapl_indicator_audit_v5 import (add_indicators, aggregate_5m, select_signal_trades, bootstrap_one_sided_pvalue, holm_bonferroni, build_multiple_testing_table)
 
 
 class V5AuditTests(unittest.TestCase):
@@ -28,6 +28,40 @@ class V5AuditTests(unittest.TestCase):
                     "bar_slot": i,
                 })
         return pd.DataFrame(rows)
+
+
+    def test_selected_trade_export_preserves_cooldown_and_timestamps(self):
+        x = self.sample(days=2, bars=12)
+        x["sig_test"] = False
+        x.loc[[0, 1, 2, 4, 6, 10, 12, 13, 16, 20], "sig_test"] = True
+        trades = select_signal_trades(x, "sig_test", 3, "1m")
+        self.assertEqual(len(trades), 5)
+        self.assertTrue((trades["entry_ts"] > trades["signal_ts"]).all())
+        self.assertTrue((trades["exit_ts"] > trades["entry_ts"]).all())
+        self.assertTrue(trades["gross_bps"].notna().all())
+        self.assertEqual(trades["session_date"].nunique(), 2)
+
+    def test_holm_bonferroni_adjustment(self):
+        np.testing.assert_allclose(holm_bonferroni([0.01, 0.04, 0.03]), [0.03, 0.06, 0.06], rtol=0, atol=1e-12)
+
+    def test_holm_rejects_invalid_pvalues(self):
+        with self.assertRaisesRegex(ValueError, "between zero and one"):
+            holm_bonferroni([0.01, 1.1])
+
+    def test_centered_session_bootstrap_is_deterministic(self):
+        values = np.asarray([1.0, 1.2, 0.8, 1.1, 0.9, 1.3, 0.7, 1.0])
+        p1 = bootstrap_one_sided_pvalue(values, reps=2000, seed=17)
+        self.assertEqual(p1, bootstrap_one_sided_pvalue(values, reps=2000, seed=17))
+        self.assertLess(p1, 0.05)
+
+    def test_multiple_testing_requires_all_60_candidates(self):
+        rows = [{"timeframe": "1m", "signal": f"sig_{i}", "horizon_min": 5,
+                 "session_date": f"2026-01-{(i % 28) + 1:02d}",
+                 "daily_mean_gross_bps": float(i % 5 - 2), "trades": 1} for i in range(60)]
+        daily = pd.DataFrame(rows)
+        self.assertEqual(len(build_multiple_testing_table(daily)), 60)
+        with self.assertRaisesRegex(ValueError, "Expected 60"):
+            build_multiple_testing_table(daily.iloc[:-1])
 
     def test_standard_indicators_match_talib_reference_exactly(self):
         x = self.sample()
