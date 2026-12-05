@@ -1,0 +1,19 @@
+name: Intraday Durable Jobs CI
+on:
+  push:
+    branches: ['intraday-durable-jobs-*']
+    paths: ['intraday_durable_jobs.py','test_intraday_durable_jobs.py','migrations/**','.github/workflows/intraday-durable-jobs.yml']
+  pull_request:
+    branches: [intraday-production]
+    paths: ['intraday_durable_jobs.py','test_intraday_durable_jobs.py','migrations/**','.github/workflows/intraday-durable-jobs.yml']
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --upgrade pip
+      - run: python -m unittest -v test_intraday_durable_jobs.py
+      - run: python -m py_compile intraday_durable_jobs.py test_intraday_durable_jobs.py
