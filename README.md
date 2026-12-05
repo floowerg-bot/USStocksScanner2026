@@ -4,7 +4,7 @@
 
 - [Project Operating Manual](docs/PROJECT_OPERATING_MANUAL.md) — shared working rules, testing, deployment, and handoff.
 - [Project Master Register](docs/PROJECT_MASTER_REGISTER.md) — central index of projects, tasks, and decisions.
-- [Current Master Task Register V24](docs/MASTER_TASK_REGISTER_V24.md) — daily task progress, engineering maturity, AAPL SIP RTH archive, and Phase 1/2 indicator research.
+- [Current Master Task Register V25](docs/MASTER_TASK_REGISTER_V25.md) — cumulative project ledger and AAPL indicator V3 implementation status.\n- [Master Task Register V24 Archive](docs/MASTER_TASK_REGISTER_V24.md) — preserved Phase 1/2 research and earlier project state.\n- [AAPL Indicator Research V3 Runner](research/aapl_indicator_research_v3.py) — read-only adaptive/modern indicator event-study runner (execution pending).\n- [AAPL Indicator Research V3 Workflow](.github/workflows/aapl-indicator-research-v3.yml) — isolated GitHub Actions workflow; manual launch required.
 - [Master Task Register V23 Archive](docs/MASTER_TASK_REGISTER_V23.md) — previous cumulative register, preserved unchanged.
 - [AAPL Indicator Research V1](docs/intraday/AAPL_INDICATOR_RESEARCH_V1.md) — Phase 1 exploratory event-study results.
 - [AAPL Indicator Research V2](docs/intraday/AAPL_INDICATOR_RESEARCH_V2.md) — Phase 2 indicator families, non-overlapping study, and daily-cluster bootstrap.
