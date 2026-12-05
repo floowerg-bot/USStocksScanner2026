@@ -185,6 +185,34 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(diag["feed"], "sip")
         self.assertEqual(mock_get.call_args.kwargs["params"]["feed"], "sip")
 
+    @patch("intraday_odr.fetch_alpaca_bars")
+    def test_sip_history_end_is_16_minutes_behind_now(self, mock_fetch):
+        mock_fetch.return_value = (
+            pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"],
+                         index=pd.DatetimeIndex([], tz="UTC")),
+            {"pages": 0, "bars": 0},
+        )
+        now = pd.Timestamp("2026-12-05T12:00:00", tz=NY).to_pydatetime()
+        odr.fetch_alpaca_1m_history("AAPL", now=now, days=3, feed="sip")
+        requested_start, requested_end = mock_fetch.call_args.args[1:3]
+        self.assertEqual(requested_end, pd.Timestamp(now) - pd.Timedelta(minutes=16))
+        self.assertEqual(requested_start, requested_end - pd.Timedelta(days=3))
+        self.assertEqual(mock_fetch.call_args.kwargs["feed"], "sip")
+
+    @patch("intraday_odr.fetch_alpaca_bars")
+    def test_iex_history_end_is_not_shifted(self, mock_fetch):
+        mock_fetch.return_value = (
+            pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"],
+                         index=pd.DatetimeIndex([], tz="UTC")),
+            {"pages": 0, "bars": 0},
+        )
+        now = pd.Timestamp("2026-12-05T12:00:00", tz=NY).to_pydatetime()
+        odr.fetch_alpaca_1m_history("AAPL", now=now, days=3, feed="iex")
+        requested_start, requested_end = mock_fetch.call_args.args[1:3]
+        self.assertEqual(requested_end, pd.Timestamp(now))
+        self.assertEqual(requested_start, requested_end - pd.Timedelta(days=3))
+        self.assertEqual(mock_fetch.call_args.kwargs["feed"], "iex")
+
     @patch("intraday_odr.fetch_alpaca_1m_history")
     @patch("intraday_odr.backtest_odr_symbol")
     def test_six_month_backtest_propagates_and_reports_sip_feed(self, mock_backtest, mock_history):
