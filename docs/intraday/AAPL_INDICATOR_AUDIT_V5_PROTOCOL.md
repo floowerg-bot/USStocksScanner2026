@@ -45,7 +45,8 @@ Audit formula implementation, warm-up/seed behavior, edge cases, session resets,
 7. ORB is not eligible before the first 30 bars have completed.
 8. Zero-volume/flat-price inputs do not produce infinite MFI/CMF/NATR values.
 9. Prefix invariance for all tested causal indicators.
-10. 5-minute OHLCV aggregation and session boundaries.\n11. Run the preserved V4 formulas over the exact same 1m and derived 5m rows, then emit per-indicator deltas (absolute tolerance 1e-7) and per-signal trade/performance deltas. V4 source and results remain unchanged.
+10. 5-minute OHLCV aggregation and session boundaries.
+11. Run the preserved V4 formulas over the exact same 1m and derived 5m rows, then emit per-indicator deltas (absolute tolerance 1e-7) and per-signal trade/performance deltas. V4 source and results remain unchanged.
 
 ## Evaluation
 
