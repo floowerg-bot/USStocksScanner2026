@@ -63,9 +63,12 @@ class ODRTests(unittest.TestCase):
         coverage={"coverage_complete":True,"symbol":"TEST","sessions_found":150}
         with patch("intraday_odr.fetch_alpaca_1m_history", return_value=(frame,coverage)), patch("intraday_odr.backtest_odr_symbol", return_value={"symbol":"TEST","trades":[],"sessions":1,"bars":25}):
             result=odr.run_odr_six_month_backtest(["AAA","BBB"], progress_callback=progress.append)
-        self.assertEqual([item["completed"] for item in progress],[1,2])
-        self.assertEqual([item["current_symbol"] for item in progress],["AAA","BBB"])
-        self.assertTrue(all(item["coverage_ok"] for item in progress))
+        completed=[item for item in progress if item.get("event")=="symbol_complete"]
+        started=[item for item in progress if item.get("event")=="symbol_started"]
+        self.assertEqual([item["completed"] for item in completed],[1,2])
+        self.assertEqual([item["current_symbol"] for item in completed],["AAA","BBB"])
+        self.assertEqual([item["current_symbol"] for item in started],["AAA","BBB"])
+        self.assertTrue(all(item["coverage_ok"] for item in completed))
         self.assertEqual(result["symbols_backtested"],2)
 
     def test_watch_state_detects_stabilized_opening_dip(self):
