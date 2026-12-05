@@ -511,12 +511,17 @@ def load_json(filename, default):
 def save_json(filename, data):
     global STATE_CACHE
     try:
-        with database_lock, db_connect() as conn, conn.cursor() as cur:
-            cur.execute("CREATE TABLE IF NOT EXISTS bot_state (state_key TEXT PRIMARY KEY, state_data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
-            cur.execute("INSERT INTO bot_state (state_key, state_data, updated_at) VALUES (%s, %s, NOW()) ON CONFLICT (state_key) DO UPDATE SET state_data = EXCLUDED.state_data, updated_at = NOW()", (filename, Jsonb(data)))
+        with database_lock:
+            with db_connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("CREATE TABLE IF NOT EXISTS bot_state (state_key TEXT PRIMARY KEY, state_data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
+                    cur.execute("INSERT INTO bot_state (state_key, state_data, updated_at) VALUES (%s, %s, NOW()) ON CONFLICT (state_key) DO UPDATE SET state_data = EXCLUDED.state_data, updated_at = NOW()", (filename, Jsonb(data)))
+
+            # Update the process cache only after the Neon transaction commits.
             if STATE_CACHE is None:
                 STATE_CACHE = {}
             STATE_CACHE[filename] = data
+
         return True
     except Exception:
         logger.exception("Neon state save failed for %s", filename)
