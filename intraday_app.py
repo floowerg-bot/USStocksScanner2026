@@ -441,6 +441,12 @@ def handle_telegram_message(message):
                 "status": "running",
                 "symbols": symbols,
                 "started_at": datetime.now(NEW_YORK).isoformat(),
+                "updated_at": datetime.now(NEW_YORK).isoformat(),
+                "progress": {
+                    "completed": 0, "total": len(symbols),
+                    "current_symbol": None,
+                    "coverage_ok_count": 0, "coverage_gap_count": 0,
+                },
             }
         worker = threading.Thread(
             target=_run_odr_backtest_job,
@@ -454,6 +460,39 @@ def handle_telegram_message(message):
             f"عدد الأسهم: {len(symbols)}\n"
             f"Job: {job_id}\n"
             "سأرسل لك النتائج هنا عند الانتهاء. لا توجد أوامر تداول.",
+            chat_id=chat_id,
+        )
+        return
+
+    if command == "/odr_status":
+        if not TELEGRAM_OWNER_ID or str(chat_id) != str(TELEGRAM_OWNER_ID):
+            send_telegram_message("⛔ هذا الأمر متاح للمالك فقط.", chat_id=chat_id)
+            return
+        with ODR_BACKTEST_LOCK:
+            active = [(job_id, dict(job)) for job_id, job in ODR_BACKTEST_JOBS.items()
+                      if job.get("status") in ("queued", "running")]
+            latest = active[-1] if active else (
+                (next(reversed(ODR_BACKTEST_JOBS)), dict(next(reversed(ODR_BACKTEST_JOBS.values()))))
+                if ODR_BACKTEST_JOBS else None
+            )
+        if not latest:
+            send_telegram_message("لا توجد مهمة ODR مسجلة حالياً.", chat_id=chat_id)
+            return
+        job_id, job = latest
+        progress = job.get("progress", {})
+        completed = int(progress.get("completed", 0))
+        total = int(progress.get("total", len(job.get("symbols", []))))
+        current = progress.get("current_symbol", "لم يبدأ بعد")
+        send_telegram_message(
+            "🧪 ODR BACKTEST STATUS\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"الحالة: {job.get('status')}\n"
+            f"التقدم: {completed}/{total} ({(completed / total * 100):.0f}%)\n"
+            f"السهم الحالي/الأخير: {current}\n"
+            f"تغطية مكتملة: {progress.get('coverage_ok_count', 0)}\n"
+            f"فجوات/أخطاء: {progress.get('coverage_gap_count', 0)}\n"
+            f"آخر تحديث: {job.get('updated_at', 'N/A')}\n"
+            f"Job: {job_id}",
             chat_id=chat_id,
         )
         return
@@ -483,14 +522,16 @@ def handle_telegram_message(message):
             "/health - حالة الخدمة\n"
             "/role - عرض صلاحيتك\n"
             "/testphoto - إرسال صورة تجريبية للتقرير اليومي\n"
-            "/odr_backtest - تشغيل اختبار ODR لآخر ستة أشهر (للمالك فقط)\n\n"
+            "/odr_backtest - تشغيل اختبار ODR لآخر ستة أشهر (للمالك فقط)\n"
+            "/odr_status - حالة وتقدم اختبار ODR الحالي\n\n"
             "Available commands:\n"
             "/start - Open menu\n"
             "/menu - Show menu\n"
             "/health - Service status\n"
             "/role - Show your role\n"
             "/testphoto - Send a sample daily report image\n"
-            "/odr_backtest - Run the six-month ODR backtest (owner only)",
+            "/odr_backtest - Run the six-month ODR backtest (owner only)\n"
+            "/odr_status - Show ODR backtest progress",
             chat_id=chat_id,
             reply_markup=telegram_main_keyboard(),
         )
@@ -2208,11 +2249,41 @@ def odr_history():
 
 
 def _run_odr_backtest_job(job_id, symbols):
+    def on_progress(update):
+        now_text = datetime.now(NEW_YORK).isoformat()
+        with ODR_BACKTEST_LOCK:
+            job = ODR_BACKTEST_JOBS.get(job_id)
+            if job is None:
+                return
+            progress = dict(job.get("progress", {}))
+            progress["completed"] = update["completed"]
+            progress["total"] = update["total"]
+            progress["current_symbol"] = update["current_symbol"]
+            progress["coverage_ok_count"] = progress.get("coverage_ok_count", 0) + int(update["coverage_ok"])
+            progress["coverage_gap_count"] = progress.get("coverage_gap_count", 0) + int(not update["coverage_ok"])
+            progress["trades_found"] = progress.get("trades_found", 0) + update["symbol_trades"]
+            progress["last_error"] = update.get("error")
+            job["progress"] = progress
+            job["updated_at"] = now_text
+        if update["completed"] == 1 or update["completed"] % 5 == 0 or update["completed"] == update["total"]:
+            logger.info("ODR job %s progress: %s/%s (%s)", job_id, update["completed"], update["total"], update["current_symbol"])
+            send_telegram_message(
+                f"⏳ ODR progress: {update['completed']}/{update['total']} stocks\n"
+                f"Current: {update['current_symbol']}\n"
+                f"Coverage OK: {progress['coverage_ok_count']} | Gaps: {progress['coverage_gap_count']}\n"
+                f"Job: {job_id}",
+                chat_id=TELEGRAM_CHAT_ID,
+            )
+
     try:
-        result = run_odr_six_month_backtest(symbols)
+        result = run_odr_six_month_backtest(symbols, progress_callback=on_progress)
         status = "completed" if result.get("success") else "completed_with_coverage_gaps"
         with ODR_BACKTEST_LOCK:
-            ODR_BACKTEST_JOBS[job_id] = {"status": status, "result": result}
+            previous = ODR_BACKTEST_JOBS.get(job_id, {})
+            ODR_BACKTEST_JOBS[job_id] = {
+                **previous, "status": status, "result": result,
+                "updated_at": datetime.now(NEW_YORK).isoformat(),
+            }
         win_rate = result.get("win_rate_pct")
         expectancy = result.get("expectancy_pct_per_trade")
         average = result.get("average_return_pct")
@@ -2254,7 +2325,11 @@ def _run_odr_backtest_job(job_id, symbols):
     except Exception as exc:
         logger.exception("ODR six-month backtest job failed.")
         with ODR_BACKTEST_LOCK:
-            ODR_BACKTEST_JOBS[job_id] = {"status": "failed", "error": str(exc)[:500]}
+            previous = ODR_BACKTEST_JOBS.get(job_id, {})
+            ODR_BACKTEST_JOBS[job_id] = {
+                **previous, "status": "failed", "error": str(exc)[:500],
+                "updated_at": datetime.now(NEW_YORK).isoformat(),
+            }
         send_telegram_message(
             "❌ تعذر إكمال اختبار ODR. راجع سجل Render.\n" + str(exc)[:300],
             chat_id=TELEGRAM_CHAT_ID,
