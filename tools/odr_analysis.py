@@ -287,7 +287,8 @@ def run(input_path, out_dir, compare_path=None):
     write_csv(out / "by_symbol.csv", [{"symbol": k, **v} for k, v in analysis["symbols"].items()])
     write_csv(out / "by_entry_window.csv", [{"entry_window": k, **v} for k, v in analysis["entry_windows"].items()])
     write_csv(out / "by_score_bucket.csv", [{"score_bucket": k, **v} for k, v in analysis["score_buckets"].items()])
-    machine_summary = {k: v for k, v in analysis.items() if k != "trades"}\n    machine_summary["comparison"] = comparison\n    (out / "analysis.json").write_text(
+    machine_summary = {k: v for k, v in analysis.items() if k != "trades"}
+    machine_summary["comparison"] = comparison\n    (out / "analysis.json").write_text(
         json.dumps(machine_summary,
                    indent=2, ensure_ascii=False), encoding="utf-8"
     )
