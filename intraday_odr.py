@@ -241,7 +241,7 @@ def initialize_odr_storage():
     """CREATE TABLE IF NOT EXISTS intraday_odr_observations(
     id BIGSERIAL PRIMARY KEY,account_scope TEXT NOT NULL,session_date DATE NOT NULL,symbol TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN('WATCH','CONFIRMED','TARGET_HIT','STOP_HIT','EXPIRED')),
-    observed_at TIMESTAMPTZ NOT NULL,opening_price NUMERIC(20,6),opening_low NUMERIC(20,6),
+    observed_at TIMESTAMPTZ NOT NULL,signal_at TIMESTAMPTZ,opening_price NUMERIC(20,6),opening_low NUMERIC(20,6),
     last_price NUMERIC(20,6),dip_pct NUMERIC(12,6),entry_price NUMERIC(20,6),
     target_price NUMERIC(20,6),stop_loss NUMERIC(20,6),highest_price NUMERIC(20,6),
     lowest_price NUMERIC(20,6),exit_price NUMERIC(20,6),realized_return_pct NUMERIC(12,6),
@@ -250,6 +250,7 @@ def initialize_odr_storage():
     UNIQUE(account_scope,session_date,symbol),
     CHECK(entry_price IS NULL OR stop_loss<entry_price),
     CHECK(entry_price IS NULL OR target_price>entry_price))""",
+    "ALTER TABLE intraday_odr_observations ADD COLUMN IF NOT EXISTS signal_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS idx_odr_session ON intraday_odr_observations(account_scope,session_date,status)",
     "CREATE INDEX IF NOT EXISTS idx_odr_status ON intraday_odr_observations(account_scope,status,observed_at)"]
     with state._connect() as conn:
@@ -267,11 +268,13 @@ def save_odr_observation(symbol, obs, now=None):
         with conn.cursor() as cur:
             cur.execute("SELECT status FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND symbol=%s",(state._account_scope(),now.date(),symbol))
             row=cur.fetchone(); alert=status=="CONFIRMED" and (not row or row[0]!="CONFIRMED")
-            cur.execute("""INSERT INTO intraday_odr_observations(account_scope,session_date,symbol,status,observed_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,highest_price,lowest_price,metrics)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+            cur.execute("""INSERT INTO intraday_odr_observations(account_scope,session_date,symbol,status,observed_at,signal_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,highest_price,lowest_price,metrics)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
             ON CONFLICT(account_scope,session_date,symbol) DO UPDATE SET
             status=CASE WHEN intraday_odr_observations.status IN('TARGET_HIT','STOP_HIT','EXPIRED') THEN intraday_odr_observations.status WHEN EXCLUDED.status='CONFIRMED' THEN 'CONFIRMED' ELSE intraday_odr_observations.status END,
-            observed_at=EXCLUDED.observed_at,opening_price=EXCLUDED.opening_price,
+            observed_at=EXCLUDED.observed_at,
+            signal_at=CASE WHEN intraday_odr_observations.status='WATCH' AND EXCLUDED.status='CONFIRMED' THEN EXCLUDED.observed_at ELSE COALESCE(intraday_odr_observations.signal_at,EXCLUDED.signal_at) END,
+            opening_price=EXCLUDED.opening_price,
             opening_low=LEAST(COALESCE(intraday_odr_observations.opening_low,EXCLUDED.opening_low),EXCLUDED.opening_low),
             last_price=EXCLUDED.last_price,dip_pct=EXCLUDED.dip_pct,
             entry_price=COALESCE(intraday_odr_observations.entry_price,EXCLUDED.entry_price),
@@ -280,11 +283,65 @@ def save_odr_observation(symbol, obs, now=None):
             highest_price=GREATEST(COALESCE(intraday_odr_observations.highest_price,EXCLUDED.highest_price),EXCLUDED.highest_price),
             lowest_price=LEAST(COALESCE(intraday_odr_observations.lowest_price,EXCLUDED.lowest_price),EXCLUDED.lowest_price),
             metrics=EXCLUDED.metrics,updated_at=NOW()""",
-            (state._account_scope(),now.date(),symbol,status,now,obs.get("opening_price"),obs.get("opening_low"),obs.get("last_price"),obs.get("dip_pct"),obs.get("entry_price"),obs.get("target_price"),obs.get("stop_loss"),obs.get("last_price"),obs.get("last_price"),json.dumps(obs,default=str)))
+            (state._account_scope(),now.date(),symbol,status,now,now,obs.get("opening_price"),obs.get("opening_low"),obs.get("last_price"),obs.get("dip_pct"),obs.get("entry_price"),obs.get("target_price"),obs.get("stop_loss"),obs.get("last_price"),obs.get("opening_low"),json.dumps(obs,default=str)))
             if alert:
                 cur.execute("UPDATE intraday_odr_observations SET alert_sent_at=%s WHERE account_scope=%s AND session_date=%s AND symbol=%s",(now,state._account_scope(),now.date(),symbol))
     return {"saved":True,"alert_required":alert,"status":status}
 
+
+
+def get_odr_observations(session_date=None, limit=100):
+    import intraday_state as state
+    columns=["session_date","symbol","status","observed_at","opening_price","opening_low","last_price","dip_pct",
+             "entry_price","target_price","stop_loss","exit_price","realized_return_pct","metrics"]
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            if session_date is None:
+                cur.execute("SELECT session_date,symbol,status,observed_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,exit_price,realized_return_pct,metrics FROM intraday_odr_observations WHERE account_scope=%s ORDER BY observed_at DESC LIMIT %s",(state._account_scope(),int(limit)))
+            else:
+                cur.execute("SELECT session_date,symbol,status,observed_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,exit_price,realized_return_pct,metrics FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s ORDER BY observed_at DESC LIMIT %s",(state._account_scope(),session_date,int(limit)))
+            rows=cur.fetchall()
+    return [dict(zip(columns,row)) for row in rows]
+
+
+def monitor_odr_outcomes(now=None):
+    import intraday_state as state
+    now=_ny(now)
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT symbol,entry_price,target_price,stop_loss,COALESCE(signal_at,observed_at),highest_price,lowest_price FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND status='CONFIRMED'",(state._account_scope(),now.date()))
+            rows=cur.fetchall()
+    resolved=[]
+    for symbol,entry,target,stop,signal_at,high_seen,low_seen in rows:
+        try:
+            start=signal_at+timedelta(minutes=1)
+            frame,_=fetch_alpaca_bars(symbol,start,now,page_limit=1000,max_pages=2)
+            if len(frame):
+                frame=frame.loc[frame.index+pd.Timedelta(minutes=1)<=pd.Timestamp(now).tz_convert("UTC")]
+            status=None; exit_price=None
+            for _,bar in frame.iterrows():
+                high_seen=max(float(high_seen or entry),float(bar.High))
+                low_seen=min(float(low_seen or entry),float(bar.Low))
+                if float(bar.Low)<=float(stop):
+                    status,exit_price="STOP_HIT",float(stop)
+                    break
+                if float(bar.High)>=float(target):
+                    status,exit_price="TARGET_HIT",float(target)
+                    break
+            if status:
+                ret=(exit_price/float(entry)-1)*100
+                with state._connect() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("UPDATE intraday_odr_observations SET status=%s,exit_price=%s,realized_return_pct=%s,highest_price=%s,lowest_price=%s,updated_at=NOW() WHERE account_scope=%s AND session_date=%s AND symbol=%s AND status='CONFIRMED'",(status,exit_price,ret,high_seen,low_seen,state._account_scope(),now.date(),symbol))
+                resolved.append({"symbol":symbol,"status":status,"return_pct":round(ret,4)})
+            elif now.time()>=dt_time(16,0):
+                with state._connect() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("UPDATE intraday_odr_observations SET status='EXPIRED',highest_price=%s,lowest_price=%s,updated_at=NOW() WHERE account_scope=%s AND session_date=%s AND symbol=%s AND status='CONFIRMED'",(high_seen,low_seen,state._account_scope(),now.date(),symbol))
+                resolved.append({"symbol":symbol,"status":"EXPIRED","return_pct":None})
+        except Exception:
+            log.exception("ODR outcome monitor failed for %s",symbol)
+    return {"success":True,"checked":len(rows),"resolved":resolved}
 
 def scan_odr_market(symbols, now=None):
     now=_ny(now)
