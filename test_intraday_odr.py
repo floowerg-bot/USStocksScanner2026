@@ -1,6 +1,7 @@
 import unittest
 from zoneinfo import ZoneInfo
 import pandas as pd
+from unittest.mock import patch, Mock
 import intraday_odr as odr
 
 NY=ZoneInfo("America/New_York")
@@ -32,6 +33,42 @@ class ODRTests(unittest.TestCase):
     def test_history_coverage_thresholds_are_fail_closed(self):
         self.assertGreaterEqual(odr.MIN_HISTORY_SESSIONS,90)
         self.assertGreaterEqual(odr.MIN_HISTORY_BARS,20000)
+
+    def test_watch_state_detects_stabilized_opening_dip(self):
+        prices=[100,99.95,99.90,99.85,99.80,99.75,99.70,99.65,99.60,99.55,
+                99.40,99.45,99.50,99.55,99.60,99.65,99.70,99.72,99.74,99.76,
+                99.78,99.80,99.82,99.84,99.86,99.88,99.90]
+        result=odr.analyze_odr(make_bars(prices))
+        self.assertEqual(result["status"],"WATCH")
+        self.assertFalse(result["order_submitted"])
+        self.assertEqual(result["direction"],"NONE")
+
+    @patch("intraday_odr._headers", return_value={})
+    @patch("intraday_odr.requests.get")
+    def test_historical_fetch_follows_next_page_token(self, mock_get, _headers):
+        first=Mock()
+        first.json.return_value={"bars":[{"t":"2026-11-02T14:30:00Z","o":100,"h":100.1,"l":99.9,"c":100,"v":1000}],"next_page_token":"page-2"}
+        second=Mock()
+        second.json.return_value={"bars":[{"t":"2026-11-02T14:31:00Z","o":100,"h":100.2,"l":99.95,"c":100.1,"v":1200}]}
+        mock_get.side_effect=[first,second]
+        start=pd.Timestamp("2026-11-02T14:30:00Z")
+        end=pd.Timestamp("2026-11-02T14:32:00Z")
+        frame,diag=odr.fetch_alpaca_bars("AAPL",start,end,page_limit=1)
+        self.assertEqual(len(frame),2)
+        self.assertEqual(diag["pages"],2)
+        self.assertEqual(mock_get.call_args_list[1].kwargs["params"]["page_token"],"page-2")
+
+    @patch("intraday_odr._headers", return_value={})
+    @patch("intraday_odr.requests.get")
+    def test_repeated_history_page_token_fails_closed(self, mock_get, _headers):
+        response=Mock()
+        response.json.return_value={"bars":[],"next_page_token":"repeat"}
+        mock_get.side_effect=[response,response]
+        with self.assertRaises(RuntimeError):
+            odr.fetch_alpaca_bars(
+                "AAPL",pd.Timestamp("2026-11-02T14:30:00Z"),
+                pd.Timestamp("2026-11-02T14:32:00Z"),page_limit=1,
+            )
 
     def test_no_lookahead_backtest_does_not_invent_trade(self):
         p=[100,99.7,99.4,99.1,98.9,98.7,98.6,98.5,98.4,98.3,98.2,98.1,98,97.9,97.8,97.7,97.6,97.5,97.4,97.3,97.2,97.1,97]
