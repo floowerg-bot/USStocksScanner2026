@@ -750,7 +750,7 @@ This V13 file is the canonical GitHub copy of the complete cumulative master tas
 
 | ID | Project | Task | Status | Evidence / last known result | Next action / dependency |
 |---|---|---|---|---|---|
-| SYS-022 | Shared | Publish the complete cumulative Master Task Register in GitHub and link it from the central index and README | DONE-VERIFIED | V13 created as a separate append-only successor from the full V12 Library artifact; GitHub commit and read-back verification required to close this task | Keep V13 and later versions append-only; retain V1–V12 as archives |
+| SYS-022 | Shared | Publish the complete cumulative Master Task Register in GitHub and link it from the central index and README | DONE-VERIFIED | V13 committed to `main`; full file read back at 82,029 characters; central index and README links also read back successfully | Keep V13 and later versions append-only; retain V1–V12 as archives |
 | IN-018 | Intraday / ODR | Add regression coverage and explicit failure handling for per-symbol result persistence failures | PROPOSED | Read-only audit found that a save exception is logged while the worker continues; no test or code change has been made | Implement on an isolated branch, test failure path, then review production safety before any merge/deploy |
 
 ### 19E. Current operating boundaries
