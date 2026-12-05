@@ -1,0 +1,18 @@
+name: Intraday Offline Maintenance Checks
+on:
+  push:
+    branches: ['intraday-maintenance-*']
+    paths: ['intraday-maintenance/**','.github/workflows/intraday-maintenance-checks.yml']
+  pull_request:
+    branches: [intraday-production]
+    paths: ['intraday-maintenance/**','.github/workflows/intraday-maintenance-checks.yml']
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile intraday-maintenance/maintenance.py intraday-maintenance/test_maintenance.py
+      - run: python -m unittest -v intraday-maintenance/test_maintenance.py
