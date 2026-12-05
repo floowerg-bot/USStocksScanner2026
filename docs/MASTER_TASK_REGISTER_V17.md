@@ -894,7 +894,7 @@ This section is an append-only successor to V14. The complete V14 ledger and ear
 | IN-020 | Intraday / ODR | BLOCKED BY IN-019 | Unified 30-symbol SIP run remains prohibited until the protected job is explicitly released. |
 | IN-021 | Intraday / ODR | DONE-IMPLEMENTED — OFFLINE PR | Persistence retry/failure handling and regression tests are on PR #16; CI passed. Production merge/deploy remains blocked by IN-019. |
 | IN-022 | Intraday | BLOCKED | Neon round-trip workflow found missing `intraday_sessions`; schema ownership/precondition must be resolved safely after the protected window. |
-| SW-020 | Swing | IN-PROGRESS | Live invalid-secret HTTP rejection returned 403; valid-secret behavior is covered by unit tests. Authenticated external HTTP and Telegram UI confirmation remain open. |
+| SW-020 | Swing | DONE-VERIFIED | Live invalid-secret probe returned HTTP 403; authenticated GitHub Actions probe run 47553410403 used the protected repository secret and received HTTP 200; job log recorded PASS. |
 | SW-021 | Swing | NEEDS USER TEST | Persistence-safe write path is Live and `/watch TICKER` is available. A real ticker still needs to be added in Telegram and read back after refresh/restart. |
 | SW-023 | Swing | DONE-IMPLEMENTED | `/watch TICKER` command, validation, persistence feedback, tests, merge, and Live deployment completed. Telegram user-flow confirmation is tracked separately under SW-021. |
 | SW-024 | Swing | DONE-VERIFIED | Live webhook rejected an invalid secret with HTTP 403; direct valid-secret test remains unperformed. |
