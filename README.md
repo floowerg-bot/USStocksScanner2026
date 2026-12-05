@@ -1,1 +1,11 @@
 # USStocksScanner2026
+
+## Project documentation
+
+- [Project Operating Manual](docs/PROJECT_OPERATING_MANUAL.md) — shared working rules, testing, deployment, and handoff.
+- [Project Master Register](docs/PROJECT_MASTER_REGISTER.md) — central index of projects, tasks, and decisions.
+- [Intraday Intelligence Register](docs/intraday/INTRADAY_PROJECT_REGISTER.md)
+- [ODR Register](docs/intraday/ODR_PROJECT_REGISTER.md)
+- [Swing Scanner Register](docs/swing/SWING_PROJECT_REGISTER.md)
+
+Keep each bot's detailed history in its own register. Update the master register whenever a project-level status or important cross-project decision changes.
