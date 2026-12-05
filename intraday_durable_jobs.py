@@ -6,6 +6,7 @@ SQL migration and integrate a worker only in a separately reviewed deployment.
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import uuid
 from typing import Any, Callable
@@ -445,6 +446,16 @@ def format_completion_message(reference_code: str, job_type: str, status: str, s
         f"Reference: {reference_code}\n"
         f"{str(summary)[:3500]}"
     )
+
+def validate_job_lookup(chat_id: Any, owner_id: Any, reference: str) -> str:
+    """Return FORBIDDEN, INVALID_REFERENCE, or the normalized valid reference."""
+    if not owner_id or str(chat_id) != str(owner_id):
+        return "FORBIDDEN"
+    normalized = str(reference or "").strip().upper()
+    pattern = rf"{REFERENCE_PREFIX}-[A-F0-9]{{10}}"
+    if not re.fullmatch(pattern, normalized):
+        return "INVALID_REFERENCE"
+    return normalized
 
 def format_job_status(job: dict[str, Any]) -> str:
     """Render a safe, compact status view without exposing payloads or raw errors."""
