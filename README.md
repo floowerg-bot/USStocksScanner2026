@@ -8,5 +8,9 @@
 - [Intraday Intelligence Register](docs/intraday/INTRADAY_PROJECT_REGISTER.md)
 - [ODR Register](docs/intraday/ODR_PROJECT_REGISTER.md)
 - [Swing Scanner Register](docs/swing/SWING_PROJECT_REGISTER.md)
+- [Engineering Architecture Overview](docs/ARCHITECTURE_OVERVIEW.md)
+- [Intraday Engineering Architecture](docs/intraday/INTRADAY_ENGINEERING_ARCHITECTURE.md)
+- [ODR Engineering Architecture](docs/intraday/ODR_ENGINEERING_ARCHITECTURE.md)
+- [Swing Engineering Architecture](docs/swing/SWING_ENGINEERING_ARCHITECTURE.md)
 
 Keep each bot's detailed history in its own register. Update the master register whenever a project-level status or important cross-project decision changes.
