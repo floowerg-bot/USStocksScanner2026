@@ -1,0 +1,173 @@
+name: AAPL SIP six-month candle archive
+
+on:
+  push:
+    branches:
+      - research/aapl-sip-candle-store
+    paths:
+      - .github/workflows/aapl-sip-candle-store.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aapl-sip-candle-archive
+  cancel-in-progress: false
+
+jobs:
+  fetch-and-store:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: research/aapl-sip-candle-store
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install research dependencies
+        run: python -m pip install --disable-pip-version-check requests pandas "psycopg[binary]==3.2.12"
+      - name: Fetch AAPL SIP candles and persist raw bars
+        run: |
+          python - <<'PY'
+          import os, sys, time
+          from datetime import datetime, timedelta, timezone
+          from zoneinfo import ZoneInfo
+          import requests
+          import pandas as pd
+          import psycopg
+          from psycopg.extras import execute_values
+
+          key = os.environ.get("ALPACA_API_KEY")
+          secret = os.environ.get("ALPACA_SECRET_KEY")
+          db_url = os.environ.get("DATABASE_URL")
+          if not key or not secret:
+              raise SystemExit("Missing ALPACA_API_KEY or ALPACA_SECRET_KEY GitHub secret")
+          if not db_url:
+              raise SystemExit("Missing DATABASE_URL GitHub secret")
+          
+          ny = ZoneInfo("America/New_York")
+          end = datetime.now(ny).astimezone(timezone.utc) - timedelta(minutes=16)
+          start = end - timedelta(days=183)
+          params = {
+              "timeframe": "1Min",
+              "start": start.isoformat().replace("+00:00", "Z"),
+              "end": end.isoformat().replace("+00:00", "Z"),
+              "limit": 10000,
+              "feed": "sip",
+              "adjustment": "raw",
+              "sort": "asc",
+          }
+          headers = {
+              "APCA-API-KEY-ID": key,
+              "APCA-API-SECRET-KEY": secret,
+              "Accept": "application/json",
+          }
+          url = "https://data.alpaca.markets/v2/stocks/AAPL/bars"
+          bars, tokens, pages = [], set(), 0
+          while True:
+              response = requests.get(url, headers=headers, params=params, timeout=(10, 45))
+              response.raise_for_status()
+              payload = response.json()
+              if not isinstance(payload, dict) or not isinstance(payload.get("bars", []), list):
+                  raise RuntimeError("Unexpected Alpaca response shape")
+              bars.extend(payload.get("bars") or [])
+              pages += 1
+              print(f"page={pages} page_bars={len(payload.get('bars') or [])} accumulated={len(bars)}")
+              token = payload.get("next_page_token")
+              if not token:
+                  break
+              if token in tokens or pages >= 30:
+                  raise RuntimeError("Pagination safety check failed")
+              tokens.add(token)
+              params["page_token"] = token
+              time.sleep(0.05)
+
+          if not bars:
+              raise RuntimeError("Alpaca returned zero SIP bars")
+          df = pd.DataFrame(bars).rename(columns={"t":"ts","o":"open","h":"high","l":"low","c":"close","v":"volume"})
+          required = ["ts","open","high","low","close","volume"]
+          if not all(c in df.columns for c in required):
+              raise RuntimeError("Missing required candle columns")
+          df["ts"] = pd.to_datetime(df["ts"], utc=True, errors="coerce")
+          for col in ["open","high","low","close","volume"]:
+              df[col] = pd.to_numeric(df[col], errors="coerce")
+          df = df.dropna(subset=required).drop_duplicates("ts", keep="last").sort_values("ts")
+          ny_ts = df["ts"].dt.tz_convert("America/New_York")
+          minutes = ny_ts.dt.hour * 60 + ny_ts.dt.minute
+          df = df[(minutes >= 570) & (minutes < 960)]
+          if df.empty:
+              raise RuntimeError("No regular-session SIP candles after validation")
+          sessions = int(df["ts"].dt.tz_convert("America/New_York").dt.date.nunique())
+          span_days = int((df["ts"].iloc[-1] - df["ts"].iloc[0]).total_seconds() // 86400)
+          if len(df) < 30000 or sessions < 100 or span_days < 150:
+              raise RuntimeError(f"Coverage failed: bars={len(df)}, sessions={sessions}, span_days={span_days}")
+          
+          rows = [
+              ("AAPL", "sip", row.ts.to_pydatetime(), float(row.open), float(row.high),
+               float(row.low), float(row.close), int(row.volume))
+              for row in df.itertuples(index=False)
+          ]
+          with psycopg.connect(db_url, connect_timeout=15) as conn:
+              with conn.cursor() as cur:
+                  cur.execute("CREATE SCHEMA IF NOT EXISTS research")
+                  cur.execute("""
+                      CREATE TABLE IF NOT EXISTS research.odr_market_bars (
+                          symbol TEXT NOT NULL,
+                          feed TEXT NOT NULL,
+                          timeframe TEXT NOT NULL,
+                          ts TIMESTAMPTZ NOT NULL,
+                          open DOUBLE PRECISION NOT NULL,
+                          high DOUBLE PRECISION NOT NULL,
+                          low DOUBLE PRECISION NOT NULL,
+                          close DOUBLE PRECISION NOT NULL,
+                          volume BIGINT NOT NULL,
+                          inserted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                          PRIMARY KEY(symbol, feed, timeframe, ts)
+                      )
+                  """)
+                  cur.execute("""
+                      CREATE TABLE IF NOT EXISTS research.odr_dataset_runs (
+                          run_id TEXT PRIMARY KEY,
+                          symbol TEXT NOT NULL,
+                          feed TEXT NOT NULL,
+                          timeframe TEXT NOT NULL,
+                          requested_start TIMESTAMPTZ NOT NULL,
+                          requested_end TIMESTAMPTZ NOT NULL,
+                          first_bar TIMESTAMPTZ NOT NULL,
+                          last_bar TIMESTAMPTZ NOT NULL,
+                          bars_received INTEGER NOT NULL,
+                          sessions_found INTEGER NOT NULL,
+                          span_days INTEGER NOT NULL,
+                          coverage_complete BOOLEAN NOT NULL,
+                          recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                      )
+                  """)
+                  execute_values(cur, """
+                      INSERT INTO research.odr_market_bars
+                      (symbol,feed,timeframe,ts,open,high,low,close,volume)
+                      VALUES %s
+                      ON CONFLICT(symbol,feed,timeframe,ts) DO UPDATE SET
+                        open=EXCLUDED.open, high=EXCLUDED.high, low=EXCLUDED.low,
+                        close=EXCLUDED.close, volume=EXCLUDED.volume
+                  """, [("AAPL","sip","1Min",r[2],r[3],r[4],r[5],r[6],r[7]) for r in rows], page_size=2000)
+                  run_id = os.environ.get("GITHUB_RUN_ID", "manual")
+                  cur.execute("""
+                      INSERT INTO research.odr_dataset_runs
+                      (run_id,symbol,feed,timeframe,requested_start,requested_end,first_bar,last_bar,
+                       bars_received,sessions_found,span_days,coverage_complete)
+                      VALUES (%s,'AAPL','sip','1Min',%s,%s,%s,%s,%s,%s,%s,TRUE)
+                      ON CONFLICT(run_id) DO UPDATE SET
+                        bars_received=EXCLUDED.bars_received, sessions_found=EXCLUDED.sessions_found,
+                        span_days=EXCLUDED.span_days, coverage_complete=TRUE, recorded_at=NOW()
+                  """, (run_id,start,end,df["ts"].iloc[0].to_pydatetime(),df["ts"].iloc[-1].to_pydatetime(),
+                        len(df),sessions,span_days))
+              conn.commit()
+          print(f"SUCCESS symbol=AAPL feed=SIP timeframe=1Min bars={len(df)} sessions={sessions} span_days={span_days}")
+          print(f"first_bar={df['ts'].iloc[0].isoformat()} last_bar={df['ts'].iloc[-1].isoformat()}")
+          print("Stored raw candles in research.odr_market_bars; metadata in research.odr_dataset_runs")
+          PY
