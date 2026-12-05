@@ -5,7 +5,7 @@ This package owns only the `swing_jobs`, `swing_job_events`, and `swing_notifica
 
 ## Current delivery boundary
 The PR provides queue primitives, schema, tests, and examples. It deliberately does **not**:
-- import the queue from `bot.py`;
+- start a worker or create the schema during `bot.py` startup;
 - run schema creation during Flask startup;
 - create a worker process or Render service;
 - apply the SQL migration;
@@ -46,6 +46,6 @@ The owner-only Telegram command `/job SWG-XXXXXXXXXX` is implemented in the isol
 2. Review and apply `migrations/001_swing_durable_jobs.sql` only to Swing.
 3. Add a dedicated worker/cron process with a concurrency limit and graceful shutdown.
 4. Register allow-listed task handlers and enforce owner authorization at the enqueue endpoint.
-5. Add a read-only status lookup by reference in Telegram.
+5. The owner-only `/job SWG-XXXXXXXXXX` status lookup is implemented in this branch; verify it after migration. Add authorized enqueue commands separately.
 6. Test retry, worker crash/lease recovery, duplicate enqueue, concurrent workers, and Telegram outbox delivery against a disposable Postgres database.
 7. Deploy separately from Intraday and verify no extra market scans are triggered.
