@@ -25,7 +25,7 @@ class SwingJobCommandTests(unittest.TestCase):
 
     def test_job_command_returns_safe_status_to_owner(self):
         job = {"reference_code": "SWG-ABCDEF1234", "status": "succeeded"}
-        with patch.object(bot, "is_owner", return_value=True), \
+        with patch.object(bot, "TELEGRAM_OWNER_ID", "123"), \
              patch.object(bot, "get_job_by_reference", return_value=job) as lookup, \
              patch.object(bot, "format_job_status", return_value="Task: report\nStatus: SUCCEEDED"), \
              patch.object(bot, "send_message") as send:
