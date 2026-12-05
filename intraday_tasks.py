@@ -73,6 +73,7 @@ def finish_task(task_id, status, result=None, error=None):
         "average_return_pct", "expectancy_pct_per_trade", "average_mfe_pct",
         "average_mae_pct", "average_time_to_target_minutes",
         "slippage_bps_per_side", "fee_bps_per_side", "coverage_errors",
+        "exit_variant_analysis",
         "execution_mode", "orders_submitted",
     )
     summary = {key: result[key] for key in fields if key in (result or {})}
