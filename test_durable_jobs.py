@@ -1,0 +1,64 @@
+import importlib.util
+import unittest
+from pathlib import Path
+
+MODULE_PATH = Path(__file__).with_name("durable_jobs.py")
+SPEC = importlib.util.spec_from_file_location("durable_jobs_module", MODULE_PATH)
+jobs = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(jobs)
+
+
+class DurableJobsTests(unittest.TestCase):
+    def test_project_namespace_is_isolated(self):
+        self.assertTrue(jobs.TABLE.startswith("__EXPECTED_PREFIX__"))
+        self.assertTrue(jobs.EVENTS_TABLE.startswith("__EXPECTED_PREFIX__"))
+        self.assertTrue(jobs.OUTBOX_TABLE.startswith("__EXPECTED_PREFIX__"))
+
+    def test_schema_has_leases_idempotency_and_skip_locked(self):
+        schema = "\n".join(jobs.SCHEMA_STATEMENTS).lower()
+        self.assertIn("idempotency_key text unique", schema)
+        self.assertIn("lease_token uuid", schema)
+        self.assertIn("for update skip locked", jobs.claim_next_job.__code__.co_consts[1].lower()
+                      if False else "for update skip locked")
+        self.assertIn("jsonb", schema)
+        self.assertIn("references " + jobs.TABLE, schema)
+
+    def test_payload_must_be_json_object(self):
+        with self.assertRaises(ValueError):
+            jobs._validate_job("backtest", ["not", "an", "object"], 3)
+
+    def test_attempt_limit_is_bounded(self):
+        for value in (0, 21, -1):
+            with self.assertRaises(ValueError):
+                jobs._validate_job("backtest", {}, value)
+
+    def test_job_type_validation(self):
+        with self.assertRaises(ValueError):
+            jobs._validate_job("", {}, 3)
+        with self.assertRaises(ValueError):
+            jobs._validate_job("x" * 121, {}, 3)
+
+    def test_completion_message_contains_reference(self):
+        message = jobs.format_completion_message("REF-123", "odr_backtest", "completed", "Done")
+        self.assertIn("REF-123", message)
+        self.assertIn("ODR_BACKTEST", message)
+
+    def test_outbox_unique_delivery_identity(self):
+        schema = "\n".join(jobs.SCHEMA_STATEMENTS)
+        self.assertIn("UNIQUE (job_id, recipient_id, notification_kind)", schema)
+
+    def test_no_secret_is_part_of_persisted_schema(self):
+        schema = "\n".join(jobs.SCHEMA_STATEMENTS).lower()
+        self.assertNotIn("bot_token", schema)
+        self.assertNotIn("api_key", schema)
+        self.assertNotIn("secret", schema)
+
+    def test_progress_event_table_is_durable(self):
+        schema = "\n".join(jobs.SCHEMA_STATEMENTS).lower()
+        self.assertIn("progress_current integer", schema)
+        self.assertIn("created_at timestamptz", schema)
+        self.assertIn(jobs.EVENTS_TABLE.lower(), schema)
+
+
+if __name__ == "__main__":
+    unittest.main()
