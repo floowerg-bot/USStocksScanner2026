@@ -51,7 +51,7 @@ def load_and_validate_inputs(
         {"ts", "open", "high", "low", "close", "volume", "symbol", "feed", "timeframe"},
     )
     manifest = _read_csv(manifest_path, {"session_date", "expected_minutes", "calendar", "calendar_version"})
-    quotes = _read_csv(quotes_path, {"ts", "bid", "ask"})
+    quotes = _read_csv(quotes_path, {"ts", "bid", "ask", "symbol", "feed", "quote_type"})
     fees = json.loads(Path(fees_path).read_text(encoding="utf-8"))
 
     if set(bars["symbol"].astype(str)) != {"AAPL"}:
@@ -61,6 +61,12 @@ def load_and_validate_inputs(
     if set(bars["timeframe"].astype(str).str.lower()) != {"1min"}:
         raise ValueError("Source bars must be 1Min")
     bars["ts"] = pd.to_datetime(bars["ts"], utc=True, errors="raise")
+    if set(quotes["symbol"].astype(str)) != {"AAPL"}:
+        raise ValueError("Quote data must contain AAPL only")
+    if set(quotes["feed"].astype(str).str.lower()) != {"sip"}:
+        raise ValueError("Quote data must use SIP only")
+    if set(quotes["quote_type"].astype(str).str.upper()) != {"NBBO"}:
+        raise ValueError("Quote data must identify consolidated NBBO quotes")
     quotes["ts"] = pd.to_datetime(quotes["ts"], utc=True, errors="raise")
     bars = bars.sort_values("ts").reset_index(drop=True)
     quotes = quotes.sort_values("ts").reset_index(drop=True)
