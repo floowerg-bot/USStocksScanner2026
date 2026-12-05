@@ -53,6 +53,7 @@ DEFAULT_VALIDITY_DAYS = 6
 MAX_VALIDITY_DAYS = 10
 MAX_ALERTS = 10
 SHARIA_CACHE_HOURS = 24
+SHARIA_UNKNOWN_CACHE_HOURS = 1
 
 WATCH_SCAN_HOUR = 16
 WATCH_SCAN_MINUTE = 15
@@ -692,21 +693,27 @@ def send_watchlist(chat_id):
 # ==========================================================
 
 def check_sharia(symbol):
+    symbol = str(symbol).strip().upper()
     now = datetime.now(timezone.utc).timestamp()
     cached = sharia_cache.get(symbol)
 
     if cached:
         try:
             age = (now - float(cached["timestamp"])) / 3600
+            cached_status = cached.get("status")
+            cache_hours = (
+                SHARIA_CACHE_HOURS
+                if cached_status in ("HALAL", "HARAM")
+                else SHARIA_UNKNOWN_CACHE_HOURS
+                if cached_status == "UNKNOWN"
+                else 0
+            )
 
-            if (
-                age < SHARIA_CACHE_HOURS
-                and cached.get("status") in ("HALAL", "HARAM")
-            ):
-                return cached["status"]
+            if cache_hours > 0 and age < cache_hours:
+                return cached_status
 
-        except Exception:
-            pass
+        except (KeyError, TypeError, ValueError):
+            logger.warning("Ignoring invalid AAOIFI cache entry for %s", symbol)
 
     try:
         response = requests.get(
@@ -744,16 +751,40 @@ def check_sharia(symbol):
             )
 
         if status not in ("HALAL", "HARAM"):
-            return "UNKNOWN"
+            status = "UNKNOWN"
 
         sharia_cache[symbol] = {
             "status": status,
             "timestamp": now
         }
-
         save_json(SHARIA_CACHE_FILE, sharia_cache)
 
         return status
+
+    except requests.HTTPError as error:
+        status_code = (
+            error.response.status_code
+            if error.response is not None
+            else None
+        )
+
+        if status_code in (404, 422):
+            sharia_cache[symbol] = {
+                "status": "UNKNOWN",
+                "timestamp": now
+            }
+            save_json(SHARIA_CACHE_FILE, sharia_cache)
+            logger.warning(
+                "Mizan has no usable AAOIFI result for %s (HTTP %s); "
+                "caching UNKNOWN for %s hour",
+                symbol,
+                status_code,
+                SHARIA_UNKNOWN_CACHE_HOURS,
+            )
+        else:
+            logger.exception("Mizan HTTP request failed for %s", symbol)
+
+        return "UNKNOWN"
 
     except Exception:
         logger.exception("Mizan check failed for %s", symbol)
