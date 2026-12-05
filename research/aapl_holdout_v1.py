@@ -224,6 +224,23 @@ def simulate_portfolio(candidates: pd.DataFrame, fees: dict, quotes: pd.DataFram
     return ledger, summary
 
 
+def holm_bonferroni(p_values: list[float]) -> list[float]:
+    """Return Holm family-wise adjusted p-values in the original input order."""
+    values = np.asarray(p_values, dtype=float)
+    if values.ndim != 1 or len(values) == 0:
+        raise ValueError("At least one p-value is required")
+    if not np.isfinite(values).all() or ((values < 0) | (values > 1)).any():
+        raise ValueError("P-values must be finite and between zero and one")
+    order = np.argsort(values, kind="stable")
+    adjusted_sorted = np.maximum.accumulate(
+        (len(values) - np.arange(len(values))) * values[order]
+    )
+    adjusted_sorted = np.minimum(adjusted_sorted, 1.0)
+    adjusted = np.empty_like(adjusted_sorted)
+    adjusted[order] = adjusted_sorted
+    return adjusted.tolist()
+
+
 def bootstrap_net_expectancy(ledger: pd.DataFrame) -> dict:
     if ledger.empty:
         return {
