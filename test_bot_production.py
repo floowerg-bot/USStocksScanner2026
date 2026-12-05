@@ -319,6 +319,17 @@ class ProductionScannerTests(unittest.TestCase):
         save.assert_not_called()
 
 
+    def test_save_json_does_not_update_cache_when_neon_write_fails(self):
+        cache = {}
+        with (
+            patch.object(bot, "STATE_CACHE", cache),
+            patch.object(bot, "db_connect", side_effect=RuntimeError("database unavailable")),
+        ):
+            result = bot.save_json(bot.WATCHLIST_FILE, {"12345": ["AAPL"]})
+
+        self.assertFalse(result)
+        self.assertEqual(cache, {})
+
     def test_watchlist_addition_confirms_success_only_after_persistence(self):
         watchlists = {}
         with (
