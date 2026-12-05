@@ -28,18 +28,39 @@ The script accepts either:
 
 The `result` field may be an object or a JSON-encoded string.
 
+## Read-only Neon export for the current job
+
+Run this SELECT-only query in the appropriate Neon SQL editor after the job has completed. It returns a single JSON value with a top-level `records` array. Do not run schema changes or write queries for this analysis.
+
+```sql
+SELECT COALESCE(json_agg(to_jsonb(r) ORDER BY r.symbol), '[]'::json) AS records
+FROM (
+  SELECT job_id, symbol, status, coverage, result, updated_at
+  FROM intraday_odr_backtest_symbols
+  WHERE job_id = '1757480ed14e41278dcaabf2c36d0b0f'
+) AS r;
+```
+
+Save the returned JSON value as `odr-result.json`.
+
 ## Run
 
 From the repository root:
 
 ```bash
-python tools/odr_analysis.py path/to/odr-result.json --out odr-analysis
+python tools/odr_analysis.py odr-result.json --out odr-analysis
 ```
 
 For a paired baseline-versus-filtered comparison:
 
 ```bash
 python tools/odr_analysis.py baseline.json --compare rsi-filtered.json --out odr-comparison
+```
+
+Run the unit tests locally:
+
+```bash
+python -m unittest discover -s tests -p 'test_odr_analysis.py'
 ```
 
 ## Outputs
