@@ -502,6 +502,27 @@ def handle_telegram_message(message):
         )
         return
 
+    if command == "/job":
+        if not TELEGRAM_OWNER_ID or str(chat_id) != str(TELEGRAM_OWNER_ID):
+            send_telegram_message("⛔ هذا الأمر متاح للمالك فقط.", chat_id=chat_id)
+            return
+        parts = text.split(maxsplit=1)
+        reference = parts[1].strip().upper() if len(parts) == 2 else ""
+        if not re.fullmatch(r"INT-[A-F0-9]{10}", reference):
+            send_telegram_message("الاستخدام: /job INT-XXXXXXXXXX", chat_id=chat_id)
+            return
+        try:
+            job = get_job_by_reference(intraday_db_connect, reference)
+        except Exception:
+            logger.warning("Intraday job queue lookup unavailable; migration may not be active.")
+            send_telegram_message("⚠️ نظام المهام غير مفعّل في قاعدة الإنتاج حالياً.", chat_id=chat_id)
+            return
+        if not job:
+            send_telegram_message("لم يتم العثور على المهمة بهذا الرقم.", chat_id=chat_id)
+        else:
+            send_telegram_message(format_job_status(job), chat_id=chat_id)
+        return
+
     if command == "/role":
         role = "OWNER" if str(chat_id) == TELEGRAM_OWNER_ID else "USER"
         send_telegram_message(
