@@ -3,8 +3,8 @@
 **Status:** DONE-VERIFIED  
 **Date:** 2026-12-06  
 **Scope:** AAPL only; validated SIP 1-minute RTH archive in the separate Swing Neon research schema.  
-**Execution:** GitHub Actions run [47574120881](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47574120881) — SUCCESS.  
-**Artifact:** [V5 report and comparison CSVs](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47574120881/artifacts/15954858177).  
+**Execution:** GitHub Actions run [47574203158](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47574203158) — SUCCESS.  
+**Artifact:** [V5 report and comparison CSVs](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47574203158/artifacts/15955432155).  
 **Protocol:** [AAPL_INDICATOR_AUDIT_V5_PROTOCOL.md](AAPL_INDICATOR_AUDIT_V5_PROTOCOL.md).
 
 > Research-only. V4 outputs are preserved unchanged. V5 recalculates using TA-Lib 0.8.4 and explicit session-aware formulas. No production signal approval.
