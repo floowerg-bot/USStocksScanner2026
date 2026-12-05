@@ -396,7 +396,7 @@ def mark_notification_failed(
 
 def format_completion_message(reference_code: str, job_type: str, status: str, summary: str) -> str:
     return (
-        f"✅ {job_type} — {status.upper()}\n"
+        f"✅ {job_type.upper()} — {status.upper()}\n"
         f"Reference: {reference_code}\n"
         f"{str(summary)[:3500]}"
     )
