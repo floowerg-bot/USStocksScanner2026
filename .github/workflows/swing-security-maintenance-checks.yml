@@ -3,6 +3,8 @@ name: Swing Security Maintenance Checks
 on:
   push:
     branches: [swing-maintenance-security]
+  pull_request:
+    branches: [swing-production]
   workflow_dispatch:
 
 jobs:
