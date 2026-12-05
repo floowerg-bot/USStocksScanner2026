@@ -17,6 +17,8 @@ HISTORY_DAYS = 183
 MIN_HISTORY_SESSIONS = 100
 MIN_HISTORY_BARS = 30000
 MIN_HISTORY_SPAN_DAYS = 150
+SLIPPAGE_BPS = float(os.getenv("ODR_BACKTEST_SLIPPAGE_BPS", "5"))
+FEE_BPS = float(os.getenv("ODR_BACKTEST_FEE_BPS", "0"))
 
 
 def _ny(value=None):
@@ -385,53 +387,149 @@ def format_odr_alert(obs):
 
 
 def backtest_odr_symbol(symbol, frame):
+    """Six-month simulation: 5-minute decision cadence, next-bar-open entry, costs and conservative exits."""
     df=_clean(frame,history=True)
-    if df is None: return {"symbol":symbol,"trades":[],"sessions":0,"bars":0}
-    ny=df.index.tz_convert(NY); temp=df.copy(); temp["_session"]=ny.date
+    if df is None:
+        return {"symbol":symbol,"trades":[],"sessions":0,"bars":0}
+    if not math.isfinite(SLIPPAGE_BPS) or not math.isfinite(FEE_BPS) or SLIPPAGE_BPS<0 or FEE_BPS<0:
+        raise ValueError("Backtest slippage/fee basis points must be finite and non-negative")
+    cost_rate=(SLIPPAGE_BPS+FEE_BPS)/10000.0
+    ny=df.index.tz_convert(NY)
+    temp=df.copy()
+    temp["_session"]=ny.date
     trades=[]
     for day_date,day in temp.groupby("_session",sort=True):
         day=day.drop(columns=["_session"])
-        if len(day)<20: continue
-        sig=None; sig_i=None
-        for i in range(15,len(day)-1):
+        if len(day)<20:
+            continue
+        signal=None
+        signal_i=None
+        entry_i=None
+        entry_raw=None
+        entry_fill=None
+        stop=target=None
+        # Production ODR is evaluated every five minutes; replay the same cadence.
+        for i in range(15,len(day)-1,5):
             candidate=analyze_odr(day.iloc[:i+1])
-            if candidate.get("status")=="CONFIRMED": sig=candidate; sig_i=i; break
-        if sig is None: continue
-        entry=float(sig["entry_price"]); stop=float(sig["stop_loss"]); target=float(sig["target_price"])
-        status="EXPIRED"; exit_price=float(day.Close.iloc[-1]); exit_i=len(day)-1
-        for j in range(sig_i+1,len(day)):
+            if candidate.get("status")!="CONFIRMED":
+                continue
+            candidate_entry=float(day.Open.iloc[i+1])
+            candidate_fill=candidate_entry*(1+cost_rate)
+            candidate_stop=float(candidate["stop_loss"])
+            candidate_target=float(candidate["target_price"])
+            if not (candidate_stop<candidate_fill<candidate_target):
+                continue
+            if (candidate_target-candidate_fill)/(candidate_fill-candidate_stop)<1.5:
+                continue
+            signal,signal_i,entry_i=candidate,i,i+1
+            entry_raw,entry_fill=candidate_entry,candidate_fill
+            stop,target=candidate_stop,candidate_target
+            break
+        if signal is None:
+            continue
+        status="EXPIRED"
+        exit_raw=float(day.Close.iloc[-1])
+        exit_i=len(day)-1
+        for j in range(entry_i,len(day)):
             bar=day.iloc[j]
-            if float(bar.Low)<=stop: status,exit_price,exit_i="STOP_HIT",stop,j; break
-            if float(bar.High)>=target: status,exit_price,exit_i="TARGET_HIT",target,j; break
-        trades.append({"symbol":symbol,"session_date":str(day_date),"signal_at":day.index[sig_i].isoformat(),
-          "entry":entry,"target":target,"stop":stop,"exit":exit_price,"status":status,
-          "return_pct":round((exit_price/entry-1)*100,5),"bars_held":exit_i-sig_i,"score":sig.get("score")})
-    return {"symbol":symbol,"trades":trades,"sessions":int(temp["_session"].nunique()),"bars":len(df)}
+            # If stop and target are both touched in one 1m candle, stop wins.
+            if float(bar.Low)<=stop:
+                status,exit_raw,exit_i="STOP_HIT",stop,j
+                break
+            if float(bar.High)>=target:
+                status,exit_raw,exit_i="TARGET_HIT",target,j
+                break
+        exit_fill=exit_raw*(1-cost_rate)
+        window=day.iloc[entry_i:exit_i+1]
+        mfe=((float(window.High.max())/entry_raw)-1)*100
+        mae=((float(window.Low.min())/entry_raw)-1)*100
+        gross_return=((exit_raw/entry_raw)-1)*100
+        net_return=((exit_fill/entry_fill)-1)*100
+        trades.append({
+            "symbol":symbol,"session_date":str(day_date),
+            "signal_at":day.index[signal_i].isoformat(),
+            "entry_at":day.index[entry_i].isoformat(),
+            "signal_close":float(signal.get("last_price")),
+            "entry":round(entry_fill,6),"raw_entry_open":round(entry_raw,6),
+            "target":target,"stop":stop,"exit":round(exit_fill,6),
+            "raw_exit_trigger":round(exit_raw,6),"status":status,
+            "gross_return_pct":round(gross_return,5),
+            "return_pct":round(net_return,5),
+            "mfe_pct":round(mfe,5),"mae_pct":round(mae,5),
+            "bars_held":exit_i-entry_i+1,
+            "time_to_target_minutes":(exit_i-entry_i+1) if status=="TARGET_HIT" else None,
+            "score":signal.get("score"),
+            "confidence_bucket":("70-79" if signal.get("score",0)<80 else "80-89" if signal.get("score",0)<90 else "90-100"),
+        })
+    return {"symbol":symbol,"trades":trades,
+            "sessions":int(temp["_session"].nunique()),"bars":len(df)}
 
 
 def run_odr_six_month_backtest(symbols, now=None):
-    now=_ny(now); symbols=list(dict.fromkeys(str(s).strip().upper() for s in symbols if s))[:30]
+    now=_ny(now)
+    symbols=list(dict.fromkeys(str(s).strip().upper() for s in symbols if s))[:30]
     per,errors=[],[]
     for symbol in symbols:
         try:
             frame,coverage=fetch_alpaca_1m_history(symbol,now,HISTORY_DAYS)
-            if not coverage["coverage_complete"]: errors.append(coverage); continue
-            result=backtest_odr_symbol(symbol,frame); result["coverage"]=coverage; per.append(result)
+            if not coverage["coverage_complete"]:
+                errors.append(coverage)
+                continue
+            result=backtest_odr_symbol(symbol,frame)
+            result["coverage"]=coverage
+            per.append(result)
         except Exception as exc:
-            log.exception("ODR backtest failed for %s",symbol); errors.append({"symbol":symbol,"error":str(exc)[:400]})
+            log.exception("ODR backtest failed for %s",symbol)
+            errors.append({"symbol":symbol,"error":str(exc)[:400]})
     trades=[t for x in per for t in x["trades"]]
     resolved=[t for t in trades if t["status"] in ("TARGET_HIT","STOP_HIT")]
     wins=[t for t in resolved if t["status"]=="TARGET_HIT"]
+    stops=[t for t in resolved if t["status"]=="STOP_HIT"]
     returns=[t["return_pct"] for t in trades]
-    return {"success":bool(per) and not errors,"period_days":HISTORY_DAYS,"feed":FEED,
-      "symbols_requested":len(symbols),"symbols_backtested":len(per),"coverage_errors":errors,
-      "total_trades":len(trades),"resolved_trades":len(resolved),"target_hits":len(wins),
-      "stop_hits":len(resolved)-len(wins),"expired":sum(t["status"]=="EXPIRED" for t in trades),
-      "win_rate_pct":round(len(wins)/len(resolved)*100,3) if resolved else None,
-      "average_return_pct":round(sum(returns)/len(returns),5) if returns else None,
-      "expectancy_pct_per_trade":round(sum(t["return_pct"] for t in resolved)/len(resolved),5) if resolved else None,
-      "trades":trades,"per_symbol":per,
-      "methodology":{"lookahead":False,"same_bar_target_stop":"STOP_HIT precedence",
-      "entry":"Signal close reference; evaluation starts on next 1m bar",
-      "slippage_fees":"Not included; gross results only"},
-      "execution_mode":"READ_ONLY","orders_submitted":0}
+    mfe=[t["mfe_pct"] for t in trades]
+    mae=[t["mae_pct"] for t in trades]
+    target_times=[t["time_to_target_minutes"] for t in wins if t.get("time_to_target_minutes") is not None]
+    confidence={}
+    for bucket in ("70-79","80-89","90-100"):
+        subset=[t for t in trades if t.get("confidence_bucket")==bucket]
+        subset_resolved=[t for t in subset if t["status"] in ("TARGET_HIT","STOP_HIT")]
+        subset_wins=[t for t in subset_resolved if t["status"]=="TARGET_HIT"]
+        confidence[bucket]={
+            "trades":len(subset),
+            "targets":len(subset_wins),
+            "stops":len(subset_resolved)-len(subset_wins),
+            "expired":sum(t["status"]=="EXPIRED" for t in subset),
+            "win_rate_pct":round(len(subset_wins)/len(subset_resolved)*100,3) if subset_resolved else None,
+            "expectancy_pct":round(sum(t["return_pct"] for t in subset_resolved)/len(subset_resolved),5) if subset_resolved else None,
+        }
+    return {
+        "success":bool(per) and not errors,
+        "period_days":HISTORY_DAYS,"feed":FEED,
+        "symbols_requested":len(symbols),"symbols_backtested":len(per),
+        "coverage_errors":errors,
+        "total_trades":len(trades),"resolved_trades":len(resolved),
+        "target_hits":len(wins),"stop_hits":len(stops),
+        "failed_signal_rate_pct":round(len(stops)/len(resolved)*100,3) if resolved else None,
+        "expired":sum(t["status"]=="EXPIRED" for t in trades),
+        "win_rate_pct":round(len(wins)/len(resolved)*100,3) if resolved else None,
+        "average_return_pct":round(sum(returns)/len(returns),5) if returns else None,
+        "expectancy_pct_per_trade":round(sum(t["return_pct"] for t in resolved)/len(resolved),5) if resolved else None,
+        "average_mfe_pct":round(sum(mfe)/len(mfe),5) if mfe else None,
+        "average_mae_pct":round(sum(mae)/len(mae),5) if mae else None,
+        "average_time_to_target_minutes":round(sum(target_times)/len(target_times),2) if target_times else None,
+        "confidence_breakdown":confidence,
+        "slippage_bps_per_side":SLIPPAGE_BPS,
+        "fee_bps_per_side":FEE_BPS,
+        "trades":trades,"per_symbol":per,
+        "methodology":{
+            "lookahead":False,
+            "scan_cadence":"Every five minutes, matching production ODR scan cadence",
+            "entry":"Next 1-minute bar open after confirmed signal",
+            "costs":"Configured slippage and fees applied on both entry and exit",
+            "same_bar_target_stop":"STOP_HIT takes precedence",
+            "failed_signal_proxy":"STOP_HIT rate among resolved confirmations; not a claim about every false WATCH",
+            "unresolved":"Expired at session close and excluded from resolved win rate",
+        },
+        "execution_mode":"READ_ONLY","orders_submitted":0,
+    }
+
