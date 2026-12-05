@@ -782,6 +782,7 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None, feed=N
             "same_bar_target_stop":"STOP_HIT takes precedence",
             "failed_signal_proxy":"STOP_HIT rate among resolved confirmations; not a claim about every false WATCH",
             "unresolved":"Expired at session close and excluded from resolved win rate",
+            "exit_variants":"Exploratory paired replay on identical confirmed entries: baseline, 1R/1.25R/1.5R targets, 1.25x/1.5x wider structural stop distances, and 15/30/45-minute time exits. Entry signals are unchanged; stop takes precedence when stop and target touch in the same 1m bar. These are diagnostic scenarios, not approved strategy changes.",
         },
         "execution_mode":"READ_ONLY","orders_submitted":0,
     }
