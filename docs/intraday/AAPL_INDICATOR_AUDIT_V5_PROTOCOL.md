@@ -61,3 +61,13 @@ Audit formula implementation, warm-up/seed behavior, edge cases, session resets,
 The audit is complete only after GitHub Actions succeeds, every test passes, the read-only dataset query completes, and the report/CSV artifact is inspected. A failed or unavailable reference function must be reported as a blocker, not silently skipped.
 
 No signal is approved for production by this audit. A future signal decision still requires an untouched future holdout, multiple-testing adjustment, measured spread/fees/slippage, and shared-capital execution simulation.
+
+
+## Addendum — V5 discovery multiple-testing audit
+
+- Export exact selected trade rows for all 60 fixed combinations, including signal/entry/exit timestamps, entry/exit prices, session date, and gross basis-point return.
+- Export active-session cluster means separately; the inferential unit is the trading session, not each overlapping event.
+- Compute one-sided p-values for H1: mean active-session gross return > 0 using a centered nonparametric session-cluster bootstrap (20,000 resamples).
+- Apply Holm-Bonferroni across the complete fixed family of 60 combinations at family-wise alpha 0.05. Missing candidates fail closed.
+- Outputs: aapl_v5_trade_returns.csv, aapl_v5_daily_returns.csv, and aapl_v5_multiple_testing.csv. Existing summary and comparison CSV schemas remain unchanged.
+- This is a discovery-data correction only; it is not an untouched holdout and cannot authorize production use.
