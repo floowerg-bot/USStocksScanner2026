@@ -106,6 +106,19 @@ class ODRTests(unittest.TestCase):
             odr.fetch_alpaca_bars("AAPL",pd.Timestamp("2026-11-02T14:30:00Z"),pd.Timestamp("2026-11-02T14:32:00Z"),page_limit=1)
 
 
+    def test_backtest_reports_progress_for_each_session(self):
+        progress = []
+        result = odr.backtest_odr_symbol(
+            "TEST",
+            make_bars([100 + i * 0.01 for i in range(25)]),
+            progress_callback=progress.append,
+        )
+        self.assertEqual(result["sessions"], 1)
+        self.assertEqual(len(progress), 1)
+        self.assertEqual(progress[0]["event"], "backtest_session_complete")
+        self.assertEqual(progress[0]["completed_sessions"], 1)
+        self.assertEqual(progress[0]["total_sessions"], 1)
+
     def test_feed_selection_accepts_iex_and_sip_and_rejects_unknown(self):
         self.assertEqual(odr._resolve_feed("iex"), "iex")
         self.assertEqual(odr._resolve_feed("SIP"), "sip")
