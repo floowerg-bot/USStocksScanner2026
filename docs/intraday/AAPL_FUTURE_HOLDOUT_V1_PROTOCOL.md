@@ -2,7 +2,7 @@
 
 **Status:** PREREGISTERED — execution blocked until genuinely new, complete post-cutoff market sessions exist.  
 **Parent task:** IN-024 (AAPL research validation).  
-**Branch:** `research/aapl-holdout-v1`.  
+**Branch:** `research/aapl-holdout-v1-main`.  
 **Frozen reference:** AAPL Indicator Audit V5, TA-Lib Python/C 0.8.4.  
 **Historical discovery cutoff:** 2026-12-04 20:59:00 UTC (last bar in the validated V5 RTH archive).  
 **Safety:** Research-only. No Intraday production database, ODR engine, Render service, production configuration, or order endpoint may be accessed or changed.
