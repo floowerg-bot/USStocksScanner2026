@@ -511,6 +511,87 @@ class ProductionScannerTests(unittest.TestCase):
         send_photo.assert_called_once()
 
 
+    def test_scheduler_retries_watchlist_when_scan_returns_false(self):
+        original = bot.watch_schedule.copy()
+        bot.watch_schedule.clear()
+        try:
+            with (
+                patch.object(bot, "save_json", return_value=True),
+                patch.object(bot, "update_recommendation_prices") as update,
+                patch.object(bot, "check_watchlist_alerts", side_effect=[False, True]) as watch,
+                patch.object(bot, "send_daily_performance_report", return_value=True) as report,
+            ):
+                first = bot.run_scheduled_tasks("2026-12-07")
+                self.assertFalse(first)
+                self.assertNotIn("watchlist_scan_date", bot.watch_schedule)
+                self.assertEqual(bot.watch_schedule.get("recommendation_update_date"), "2026-12-07")
+                self.assertEqual(bot.watch_schedule.get("daily_report_date"), "2026-12-07")
+
+                second = bot.run_scheduled_tasks("2026-12-07")
+                self.assertTrue(second)
+
+            update.assert_called_once()
+            watch.assert_has_calls([unittest.mock.call(), unittest.mock.call()])
+            report.assert_called_once()
+            self.assertEqual(bot.watch_schedule.get("watchlist_scan_date"), "2026-12-07")
+            self.assertEqual(bot.watch_schedule.get("last_run_date"), "2026-12-07")
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original)
+
+    def test_scheduler_retries_task_after_exception(self):
+        original = bot.watch_schedule.copy()
+        bot.watch_schedule.clear()
+        try:
+            with (
+                patch.object(bot, "save_json", return_value=True),
+                patch.object(bot, "update_recommendation_prices", side_effect=[RuntimeError("temporary"), 0]) as update,
+                patch.object(bot, "check_watchlist_alerts", return_value=True),
+                patch.object(bot, "send_daily_performance_report", return_value=True),
+            ):
+                self.assertFalse(bot.run_scheduled_tasks("2026-12-08"))
+                self.assertNotIn("recommendation_update_date", bot.watch_schedule)
+                self.assertTrue(bot.run_scheduled_tasks("2026-12-08"))
+                self.assertEqual(update.call_count, 2)
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original)
+
+    def test_scheduler_does_not_mark_task_complete_when_state_save_fails(self):
+        original = bot.watch_schedule.copy()
+        bot.watch_schedule.clear()
+        try:
+            with (
+                patch.object(bot, "save_json", return_value=False),
+                patch.object(bot, "update_recommendation_prices", return_value=1),
+                patch.object(bot, "check_watchlist_alerts", return_value=False),
+                patch.object(bot, "send_daily_performance_report", return_value=False),
+            ):
+                self.assertFalse(bot.run_scheduled_tasks("2026-12-09"))
+                self.assertNotIn("recommendation_update_date", bot.watch_schedule)
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original)
+
+    def test_scheduler_skips_tasks_already_completed_for_the_day(self):
+        original = bot.watch_schedule.copy()
+        bot.watch_schedule.clear()
+        try:
+            with (
+                patch.object(bot, "save_json", return_value=True),
+                patch.object(bot, "update_recommendation_prices", return_value=1) as update,
+                patch.object(bot, "check_watchlist_alerts", return_value=True) as watch,
+                patch.object(bot, "send_daily_performance_report", return_value=True) as report,
+            ):
+                self.assertTrue(bot.run_scheduled_tasks("2026-12-10"))
+                self.assertTrue(bot.run_scheduled_tasks("2026-12-10"))
+            update.assert_called_once()
+            watch.assert_called_once()
+            report.assert_called_once()
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original)
+
     def test_webhook_rejects_requests_when_secret_is_not_configured(self):
         client = bot.app.test_client()
         with patch.object(bot, "TELEGRAM_WEBHOOK_SECRET", ""):
