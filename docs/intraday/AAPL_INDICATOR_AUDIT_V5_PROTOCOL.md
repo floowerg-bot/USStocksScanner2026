@@ -1,6 +1,6 @@
 # AAPL Indicator Audit V5 — protocol
 
-**Status:** DONE-VERIFIED — GitHub Actions run 47574120881 succeeded; 10 unit tests passed; read-only AAPL archive analysis completed; artifact 15954858177 inspected.  
+**Status:** DONE-VERIFIED — GitHub Actions run 47574203158 succeeded; 10 unit tests passed; read-only AAPL archive analysis completed; artifact 15955432155 inspected.  
 **Branch:** `research/aapl-indicator-audit-v5`  
 **Scope:** AAPL SIP 1-minute regular-session research archive only.  
 **Safety:** Database connection is forced read-only; no Intraday production database, ODR engine, Render service, or live-trading configuration is accessed or changed.
