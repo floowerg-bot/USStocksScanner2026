@@ -4,9 +4,10 @@
 
 - [Project Operating Manual](docs/PROJECT_OPERATING_MANUAL.md) — shared working rules, testing, deployment, and handoff.
 - [Project Master Register](docs/PROJECT_MASTER_REGISTER.md) — central index of projects, tasks, and decisions.
-- [Current Master Task Register V23](docs/MASTER_TASK_REGISTER_V23.md) — daily task progress, engineering maturity, pre-trading readiness, AAPL SIP RTH archive, and first indicator research results.
-- [Master Task Register V22 Archive](docs/MASTER_TASK_REGISTER_V22.md) — previous cumulative register, preserved unchanged.
-- [AAPL Indicator Research V1](docs/intraday/AAPL_INDICATOR_RESEARCH_V1.md) — exploratory event-study protocol, results, limitations, and next research phase.
+- [Current Master Task Register V24](docs/MASTER_TASK_REGISTER_V24.md) — daily task progress, engineering maturity, AAPL SIP RTH archive, and Phase 1/2 indicator research.
+- [Master Task Register V23 Archive](docs/MASTER_TASK_REGISTER_V23.md) — previous cumulative register, preserved unchanged.
+- [AAPL Indicator Research V1](docs/intraday/AAPL_INDICATOR_RESEARCH_V1.md) — Phase 1 exploratory event-study results.
+- [AAPL Indicator Research V2](docs/intraday/AAPL_INDICATOR_RESEARCH_V2.md) — Phase 2 indicator families, non-overlapping study, and daily-cluster bootstrap.
 - [Master Task Register V21 Archive](docs/MASTER_TASK_REGISTER_V21.md) — previous cumulative register, preserved unchanged.
 - [Master Task Register V20 Archive](docs/MASTER_TASK_REGISTER_V20.md) — previous cumulative register, preserved unchanged.
 - [Master Task Register V19 Archive](docs/MASTER_TASK_REGISTER_V19.md) — previous cumulative register, preserved unchanged.
