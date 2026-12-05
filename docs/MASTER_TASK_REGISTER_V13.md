@@ -768,3 +768,13 @@ This V13 file is the canonical GitHub copy of the complete cumulative master tas
 - Appended verified PR #13/PR #14 merge and deployment evidence, the last verified AAPL SIP checkpoint, and the ODR persistence reliability finding.
 - Added SYS-022 for GitHub publication and IN-018 for the proposed persistence-failure regression/handling work.
 - Documentation-only migration; no bot source, strategy, Render service, Neon database, or trading configuration was changed.
+
+## Engineering architecture documentation — 2026-12-05
+
+- Added `docs/ARCHITECTURE_OVERVIEW.md` as the index and shared engineering review policy.
+- Added `docs/intraday/INTRADAY_ENGINEERING_ARCHITECTURE.md` based on source files read from the repository default ref: `intraday_app.py`, `intraday_engine.py`, `intraday_signals.py`, `intraday_risk.py`, `intraday_state.py`, and `intraday_recommendations.py`, plus available tests.
+- Added `docs/intraday/ODR_ENGINEERING_ARCHITECTURE.md`. Important limitation: `intraday_odr.py` and `test_intraday_odr.py` were not found at the expected paths on the inspected default ref. The document marks the workflow map as provisional and requires locating the correct branch before code edits.
+- Added `docs/swing/SWING_ENGINEERING_ARCHITECTURE.md` based on `bot.py`, `recommendations.py`, `test_recommendations.py`, and `requirements.txt`.
+- Linked all architecture documents from README, the project master register, and each relevant project register.
+- Documentation-only work. No source code, strategy thresholds, tests, Render services, Neon data, secrets, or trading configuration were changed. No tests or deployments were run.
+- Verification required after creation: re-fetch each new document and all updated index/register files from `main`; do not treat this documentation commit as runtime validation.
