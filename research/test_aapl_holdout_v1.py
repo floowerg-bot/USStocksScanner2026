@@ -8,6 +8,7 @@ import pandas as pd
 from aapl_holdout_v1 import (
     CUTOFF_UTC,
     _quote_at_or_after,
+    holm_bonferroni,
     load_and_validate_inputs,
     simulate_portfolio,
 )
@@ -114,6 +115,16 @@ class AAPLHoldoutV1Tests(unittest.TestCase):
         self.assertGreater(ledger.iloc[0].entry_fees_usd, 0)
         self.assertGreater(ledger.iloc[0].exit_fees_usd, 0)
         self.assertGreater(summary["ending_cash_usd"], summary["starting_cash_usd"])
+
+    def test_holm_bonferroni_controls_familywise_adjusted_pvalues(self):
+        adjusted = holm_bonferroni([0.01, 0.04, 0.03])
+        self.assertAlmostEqual(adjusted[0], 0.03)
+        self.assertAlmostEqual(adjusted[1], 0.06)
+        self.assertAlmostEqual(adjusted[2], 0.06)
+
+    def test_holm_bonferroni_rejects_invalid_pvalues(self):
+        with self.assertRaisesRegex(ValueError, "between zero and one"):
+            holm_bonferroni([0.01, 1.2])
 
     def test_empty_portfolio_is_not_profitable(self):
         ledger, summary = simulate_portfolio(pd.DataFrame(columns=[
