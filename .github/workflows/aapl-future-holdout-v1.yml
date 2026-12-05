@@ -1,0 +1,50 @@
+name: AAPL Future Holdout V1 — Offline Validation
+# Includes strict SIP NBBO quote provenance and frozen V5 reference regression.
+
+on:
+  push:
+    branches:
+      - research/aapl-holdout-v1-main
+    paths:
+      - research/aapl_holdout_v1.py
+      - research/test_aapl_holdout_v1.py
+      - research/test_aapl_indicator_audit_v5.py
+      - research/aapl_indicator_audit_v5.py
+      - research/aapl_indicator_research_v4.py
+      - .github/workflows/aapl-future-holdout-v1.yml
+  pull_request:
+    branches:
+      - main
+    paths:
+      - research/aapl_holdout_v1.py
+      - research/test_aapl_holdout_v1.py
+      - .github/workflows/aapl-future-holdout-v1.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aapl-future-holdout-v1
+  cancel-in-progress: false
+
+jobs:
+  offline-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: research/aapl-holdout-v1-main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install pinned offline research dependencies
+        run: python -m pip install --disable-pip-version-check numpy pandas "TA-Lib==0.8.4"
+      - name: Compile evaluator and tests
+        run: python -m py_compile research/aapl_indicator_audit_v5.py research/aapl_indicator_research_v4.py research/aapl_holdout_v1.py research/test_aapl_indicator_audit_v5.py research/test_aapl_holdout_v1.py
+      - name: Run V5 indicator reference regression tests
+        run: PYTHONPATH=research python -m unittest discover -s research -p 'test_aapl_indicator_audit_v5.py' -v
+      - name: Run holdout safety and accounting tests
+        run: PYTHONPATH=research python -m unittest discover -s research -p 'test_aapl_holdout_v1.py' -v
