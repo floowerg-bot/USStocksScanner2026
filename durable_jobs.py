@@ -125,7 +125,7 @@ def enqueue_job(
     priority: int = 0,
 ) -> dict[str, Any]:
     _validate_job(job_type, payload, max_attempts)
-    if idempotency_key is not None and (not idempotency_key.strip() or len(idempotency_key) > 240):
+    if idempotency_key is not None and (not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 240):
         raise ValueError("idempotency_key must be 1-240 non-space characters")
     if not isinstance(priority, int) or not -100 <= priority <= 100:
         raise ValueError("priority must be between -100 and 100")
@@ -222,6 +222,24 @@ def record_progress(
             (job_id, current, total, detail),
         )
     return True
+
+def renew_job_lease(
+    connection_factory: Callable[[], Any],
+    job_id: str,
+    lease_token: str,
+    lease_seconds: int = 120,
+) -> bool:
+    if not 10 <= lease_seconds <= 3600:
+        raise ValueError("lease_seconds must be between 10 and 3600")
+    with connection_factory() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """UPDATE __TABLE__
+               SET lease_expires_at=NOW() + (%s * INTERVAL '1 second'), updated_at=NOW()
+               WHERE id=%s::uuid AND status='running' AND lease_token=%s::uuid
+               RETURNING id""",
+            (lease_seconds, job_id, lease_token),
+        )
+        return cursor.fetchone() is not None
 
 def complete_job(
     connection_factory: Callable[[], Any],
@@ -442,7 +460,7 @@ def run_one_job(
         return {"reference_code": job["reference_code"], "status": "succeeded" if ok else "lease_lost"}
     except Exception as exc:
         status = fail_job(connection_factory, job["id"], job["lease_token"],
-                          f"{type(exc).__name__}: {exc}", retryable=True)
+                          f"{type(exc).__name__}: job handler failed", retryable=True)
         return {"reference_code": job["reference_code"], "status": status or "lease_lost"}
 
 def send_claimed_telegram_notification(
