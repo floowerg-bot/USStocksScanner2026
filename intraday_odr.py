@@ -650,7 +650,7 @@ def _merge_odr_exit_variant_summaries(per_symbol_results):
             "expired": sum(int(x.get("expired", 0)) for x in parts),
             "resolved_win_rate_pct": round(targets / resolved * 100, 3) if resolved else None,
             "average_net_return_pct": weighted("average_net_return_pct", "trades"),
-            "expectancy_resolved_pct": weighted("expectancy_resolved_pct", "targets") if False else None,
+            "expectancy_resolved_pct": None,
             "average_mfe_pct": weighted("average_mfe_pct", "trades"),
             "average_bars_held": weighted("average_bars_held", "trades"),
         }
