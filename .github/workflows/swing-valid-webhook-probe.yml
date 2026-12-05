@@ -1,0 +1,47 @@
+name: Swing Valid Webhook Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  authenticated-webhook-probe:
+    name: Verify valid webhook secret
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check required repository secret
+        env:
+          WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+        shell: bash
+        run: |
+          if [[ -z "${WEBHOOK_SECRET}" ]]; then
+            echo "::error::Missing repository secret TELEGRAM_WEBHOOK_SECRET"
+            exit 1
+          fi
+          echo "Required secret is configured."
+
+      - name: Send harmless authenticated request
+        env:
+          WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+        shell: bash
+        run: |
+          status="$(curl --silent --show-error --max-time 90 \
+            --output /tmp/webhook-response.txt \
+            --write-out '%{http_code}' \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --header "X-Telegram-Bot-Api-Secret-Token: ${WEBHOOK_SECRET}" \
+            --data '{}' \
+            https://us-stocks-scanner-221v.onrender.com/webhook)"
+
+          echo "Webhook HTTP status: ${status}"
+          if [[ "${status}" != "200" ]]; then
+            echo "::error::Expected HTTP 200 from the authenticated webhook."
+            cat /tmp/webhook-response.txt
+            exit 1
+          fi
+
+          echo "PASS: the valid secret was accepted and the webhook returned HTTP 200."
