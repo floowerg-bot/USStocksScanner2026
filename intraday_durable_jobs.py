@@ -353,7 +353,8 @@ def list_job_events(connection_factory: Callable[[], Any], reference_code: str, 
         raise ValueError("limit must be between 1 and 500")
     with connection_factory() as conn, conn.cursor() as cursor:
         cursor.execute(
-            """SELECT event_type, progress_current, progress_total, detail, created_at
+            """SELECT events.event_type, events.progress_current, events.progress_total,
+                      events.detail, events.created_at
                FROM intraday_job_events events
                JOIN intraday_jobs jobs ON jobs.id=events.job_id
                WHERE jobs.reference_code=%s ORDER BY events.id DESC LIMIT %s""",
