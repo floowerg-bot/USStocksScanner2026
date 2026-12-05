@@ -4,8 +4,9 @@
 
 - [Project Operating Manual](docs/PROJECT_OPERATING_MANUAL.md) — shared working rules, testing, deployment, and handoff.
 - [Project Master Register](docs/PROJECT_MASTER_REGISTER.md) — central index of projects, tasks, and decisions.
-- [Current Master Task Register V19](docs/MASTER_TASK_REGISTER_V19.md) — daily task progress, engineering maturity, pre-trading readiness, and next actions.
-- [Master Task Register V18 Archive](docs/MASTER_TASK_REGISTER_V18.md) — previous cumulative register, preserved unchanged.
+- [Current Master Task Register V20](docs/MASTER_TASK_REGISTER_V20.md) — daily task progress, engineering maturity, pre-trading readiness, and next actions.
+- [Master Task Register V19 Archive](docs/MASTER_TASK_REGISTER_V19.md) — previous cumulative register, preserved unchanged.
+- [Master Task Register V18 Archive](docs/MASTER_TASK_REGISTER_V18.md) — historical cumulative register, preserved unchanged.
 - [Master Task Register V17 Archive](docs/MASTER_TASK_REGISTER_V17.md) — historical cumulative register, preserved unchanged.
 - [Master Task Register V16 Archive](docs/MASTER_TASK_REGISTER_V16.md) — historical cumulative register.
 - [Master Task Register V14 Archive](docs/MASTER_TASK_REGISTER_V14.md) — historical cumulative task ledger and evidence.
