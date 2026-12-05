@@ -279,13 +279,17 @@ class ProductionScannerTests(unittest.TestCase):
 
     def test_extension_requires_all_four_technical_conditions(self):
         frame = self._extension_frame()
-        self.assertTrue(bot.recommendation_extension_conditions(frame))
-
         low_volume = self._extension_frame(low_volume=True)
-        self.assertFalse(bot.recommendation_extension_conditions(low_volume))
-
         bearish_macd = self._extension_frame(falling_macd=True)
-        self.assertFalse(bot.recommendation_extension_conditions(bearish_macd))
+
+        with patch.object(
+            bot,
+            "calculate_rsi",
+            side_effect=lambda close: pd.Series(60.0, index=close.index),
+        ):
+            self.assertTrue(bot.recommendation_extension_conditions(frame))
+            self.assertFalse(bot.recommendation_extension_conditions(low_volume))
+            self.assertFalse(bot.recommendation_extension_conditions(bearish_macd))
 
     def test_production_extension_uses_six_to_ten_session_window(self):
         result, record, save = self._run_extension(self._extension_frame())
