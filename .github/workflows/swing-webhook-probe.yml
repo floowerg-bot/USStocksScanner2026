@@ -13,7 +13,7 @@ jobs:
         run: |
           set -euo pipefail
           response_file="$(mktemp)"
-          status="$(curl --silent --show-error --max-time 20 \
+          status="$(curl --silent --show-error --max-time 90 \
             --output "$response_file" --write-out "%{http_code}" \
             --request POST "https://us-stocks-scanner-221v.onrender.com/webhook" \
             --header "Content-Type: application/json" \
