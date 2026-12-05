@@ -59,7 +59,8 @@ from intraday_odr import (
     run_odr_six_month_backtest,
     save_odr_backtest_symbol,
 )
-from intraday_state import initialize_intraday_state
+from intraday_state import initialize_intraday_state, _connect as intraday_db_connect
+from intraday_durable_jobs import get_job_by_reference, format_job_status, validate_job_lookup
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
@@ -501,6 +502,29 @@ def handle_telegram_message(message):
         )
         return
 
+    if command == "/job":
+        parts = text.split(maxsplit=1)
+        supplied_reference = parts[1].strip() if len(parts) == 2 else ""
+        validation = validate_job_lookup(chat_id, TELEGRAM_OWNER_ID, supplied_reference)
+        if validation == "FORBIDDEN":
+            send_telegram_message("⛔ هذا الأمر متاح للمالك فقط.", chat_id=chat_id)
+            return
+        if validation == "INVALID_REFERENCE":
+            send_telegram_message("الاستخدام: /job INT-XXXXXXXXXX", chat_id=chat_id)
+            return
+        reference = validation
+        try:
+            job = get_job_by_reference(intraday_db_connect, reference)
+        except Exception:
+            logger.warning("Intraday job queue lookup unavailable; migration may not be active.")
+            send_telegram_message("⚠️ نظام المهام غير مفعّل في قاعدة الإنتاج حالياً.", chat_id=chat_id)
+            return
+        if not job:
+            send_telegram_message("لم يتم العثور على المهمة بهذا الرقم.", chat_id=chat_id)
+        else:
+            send_telegram_message(format_job_status(job), chat_id=chat_id)
+        return
+
     if command == "/role":
         role = "OWNER" if str(chat_id) == TELEGRAM_OWNER_ID else "USER"
         send_telegram_message(
@@ -535,7 +559,8 @@ def handle_telegram_message(message):
             "/role - Show your role\n"
             "/testphoto - Send a sample daily report image\n"
             "/odr_backtest - Run the six-month ODR backtest (owner only)\n"
-            "/odr_status - Show ODR backtest progress",
+            "/odr_status - Show ODR backtest progress\\n"
+            "/job INT-XXXXXXXXXX - Retrieve a job status (owner only)",
             chat_id=chat_id,
             reply_markup=telegram_main_keyboard(),
         )
