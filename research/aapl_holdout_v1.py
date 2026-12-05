@@ -41,7 +41,7 @@ def load_and_validate_inputs(
         bars_path,
         {"ts", "open", "high", "low", "close", "volume", "symbol", "feed", "timeframe"},
     )
-    manifest = _read_csv(manifest_path, {"session_date", "expected_minutes"})
+    manifest = _read_csv(manifest_path, {"session_date", "expected_minutes", "calendar", "calendar_version"})
     quotes = _read_csv(quotes_path, {"ts", "bid", "ask"})
     fees = json.loads(Path(fees_path).read_text(encoding="utf-8"))
 
@@ -73,6 +73,10 @@ def load_and_validate_inputs(
     manifest["session_date"] = pd.to_datetime(manifest["session_date"], errors="raise").dt.strftime("%Y-%m-%d")
     if manifest["session_date"].duplicated().any():
         raise ValueError("Duplicate session dates in manifest")
+    if set(manifest["calendar"].astype(str).str.upper()) != {"XNYS"}:
+        raise ValueError("Session manifest must identify the XNYS exchange calendar")
+    if manifest["calendar_version"].astype(str).str.strip().eq("").any():
+        raise ValueError("Session manifest must record its calendar version")
     if (manifest["expected_minutes"] <= 0).any() or (manifest["expected_minutes"] % 5 != 0).any():
         raise ValueError("Every expected RTH session must have a positive minute count divisible by five")
     if set(bars["session_date"]) != set(manifest["session_date"]):
@@ -112,6 +116,8 @@ def load_and_validate_inputs(
         fees[key] = float(fees[key])
         if not math.isfinite(fees[key]) or fees[key] < 0:
             raise ValueError(f"Invalid fee value: {key}")
+    bars.attrs["calendar"] = "XNYS"
+    bars.attrs["calendar_versions"] = sorted(set(manifest["calendar_version"].astype(str)))
     return bars, quotes, fees
 
 
@@ -272,7 +278,7 @@ def run_holdout(bars_path: str, manifest_path: str, quotes_path: str, fees_path:
         "status": "PASS_RESEARCH_ONLY" if passed else "INCONCLUSIVE" if not any(gates.values()) or not (gates["minimum_sessions"] and gates["minimum_trades"] and gates["minimum_active_sessions"]) else "FAIL",
         "discovery_cutoff_utc": CUTOFF_UTC.isoformat(),
         "source": {"symbol": "AAPL", "feed": "SIP", "timeframe": "1Min", "bars": int(len(bars)), "sessions": sessions,
-                   "quotes": int(len(quotes)), "first_bar_utc": bars.ts.min().isoformat(), "last_bar_utc": bars.ts.max().isoformat()},
+                   "quotes": int(len(quotes)), "calendar": bars.attrs.get("calendar"), "calendar_versions": bars.attrs.get("calendar_versions"), "first_bar_utc": bars.ts.min().isoformat(), "last_bar_utc": bars.ts.max().isoformat()},
         "trade_candidates": int(len(candidates)),
         "unexecutable_candidates": int(candidates.status.ne("QUOTE_VALID").sum()),
         "portfolio": portfolio,
