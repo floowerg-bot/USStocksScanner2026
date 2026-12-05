@@ -1,6 +1,11 @@
 name: AAPL Indicator Audit V5
 on:
   workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+    paths:
+      - .github/workflows/aapl-indicator-audit-v5.yml
   push:
     branches: [main]
     paths:
@@ -33,6 +38,7 @@ jobs:
         run: PYTHONPATH=research python -m unittest discover -s research -p 'test_aapl_indicator_audit_v5.py' -v
       - name: Run read-only AAPL V5 audit and research
         run: python research/aapl_indicator_audit_v5.py
+      # Workflow source is intentionally tested against the isolated V5 research branch.\n      # Re-run marker: final indicator summary and V4 parity notes.
       - name: Upload V5 audit report and metrics
         uses: actions/upload-artifact@v4
         with:
