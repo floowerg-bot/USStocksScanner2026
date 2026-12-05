@@ -451,7 +451,7 @@ def handle_telegram_message(message):
             }
         worker = threading.Thread(
             target=_run_odr_backtest_job,
-            args=(job_id, symbols),
+            args=(job_id, symbols, feed),
             name="odr-telegram-backtest",
             daemon=True,
         )
@@ -2252,7 +2252,7 @@ def odr_history():
         return jsonify({"success": False, "error": str(exc)[:400]}), 500
 
 
-def _run_odr_backtest_job(job_id, symbols):
+def _run_odr_backtest_job(job_id, symbols, feed):
     def on_progress(update):
         now_text = datetime.now(NEW_YORK).isoformat()
         event = update.get("event", "symbol_complete")
@@ -2307,7 +2307,7 @@ def _run_odr_backtest_job(job_id, symbols):
                 chat_id=TELEGRAM_CHAT_ID,
             )
     try:
-        result = run_odr_six_month_backtest(symbols, progress_callback=on_progress)
+        result = run_odr_six_month_backtest(symbols, progress_callback=on_progress, feed=feed)
         status = "completed" if result.get("success") else "completed_with_coverage_gaps"
         with ODR_BACKTEST_LOCK:
             previous = ODR_BACKTEST_JOBS.get(job_id, {})
@@ -2380,6 +2380,9 @@ def odr_backtest():
         return jsonify({"success": False, "error": "symbols must be a non-empty list."}), 400
     if len(symbols) > 30:
         return jsonify({"success": False, "error": "Maximum 30 symbols per backtest."}), 400
+    feed = str(payload.get("feed") or os.getenv("ALPACA_DATA_FEED", "iex")).strip().lower()
+    if feed not in ("iex", "sip"):
+        return jsonify({"success": False, "error": "feed must be either iex or sip."}), 400
     with ODR_BACKTEST_LOCK:
         for existing_id, job in ODR_BACKTEST_JOBS.items():
             if job.get("status") in ("queued", "running"):
@@ -2390,6 +2393,7 @@ def odr_backtest():
         job_id = uuid.uuid4().hex
         ODR_BACKTEST_JOBS[job_id] = {
             "status": "running", "symbols": [str(s).upper() for s in symbols],
+            "feed": feed,
             "started_at": datetime.now(NEW_YORK).isoformat(),
         }
     worker = threading.Thread(
@@ -2402,6 +2406,7 @@ def odr_backtest():
     return jsonify({
         "success": True, "status": "running", "job_id": job_id,
         "symbols_requested": len(symbols),
+        "feed": feed,
         "status_url": "/intraday/odr/backtest/" + job_id,
     }), 202
 
