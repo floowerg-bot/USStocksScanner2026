@@ -148,3 +148,24 @@
 - لا تعديل على محرك ODR أو قواعد التداول أو الأهداف/الوقف أو خدمات الإنتاج. لم يُمس اختبار ODR المحمي ولم يبدأ اختبار 30 سهماً SIP.
 
 - 1.6 — 2026-12-05: إضافة المرحلة الثانية من بحث مؤشرات AAPL، ونتائج non-overlapping / daily-cluster bootstrap، وتأكيد عدم اعتماد أي إشارة.
+
+
+## بحث مؤشرات AAPL SIP — المرحلة الثالثة (V3 implementation, 2026-12-06)
+
+- أضيف المشغّل البحثي read-only: `research/aapl_indicator_research_v3.py` على فرع `research/aapl-sip-candle-store`، commit `f6c6fe24a4098e047d36fe1c8061292ac1cda008`.
+- أضيف Workflow مستقل: `.github/workflows/aapl-indicator-research-v3.yml` على فرع البحث، commit `1b6838a98b185f44d1d08b45bf2a9ac91597cd83`; كما أضيف تعريف Workflow إلى `main` لتوفير `workflow_dispatch`, commit `3cf3cd891fbb8d286ae36368d9d91c0c6362b7d4`.
+- المشغّل يقرأ فقط من `research.odr_market_bars_rth` لرمز AAPL / SIP / 1Min، ويجبر PostgreSQL على `default_transaction_read_only=on`. لا يكتب إلى Neon.
+- المؤشرات المضافة: KAMA، McGinley Dynamic، Connors RSI، Choppiness Index، Bollinger Bandwidth expansion، Relative Volume، session VWAP deviation، candle close-location signed-volume proxy، وتركيبات ثابتة.
+- الآفاق: 5 / 15 / 30 دقيقة؛ الإشارة بعد إغلاق الشمعة، الدخول الافتراضي عند افتتاح الشمعة التالية، الخروج عند إغلاق أفق الاختبار؛ استبعاد عبور الجلسة؛ cooldown يساوي أفق الاحتفاظ.
+- حساسية تكلفة افتراضية 4 و10 bps round-trip. الناتج المتوقع: تقرير Markdown وCSV كـ GitHub Actions artifact.
+- **الحالة: IMPLEMENTED — EXECUTION PENDING.** لم يظهر تشغيل V3 جديد ضمن قائمة GitHub Actions التي أمكن التحقق منها. يجب تشغيل `AAPL Indicator Research V3` يدوياً من GitHub Actions (Run workflow) على `main`، ثم فحص logs وartifact قبل تسجيل أي نتيجة.
+- تنبيه منهجي: نافذة AAPL الحالية سبق استخدامها في V1/V2؛ لا تُعامل كـ untouched holdout. نتائج V3، عند تشغيلها، تبقى استكشافية فقط ولا تبرر اعتماد إشارة إنتاجية. يلزم holdout مستقبلي جديد بعد تجميد المنهج.
+- لا يوجد CVD حقيقي أو order-book/depth في هذا المصدر؛ signed-volume proxy من OHLCV لا يمثل delta bid/ask أو hidden liquidity.
+- لا تغيير على Intraday Production أو ODR engine أو Render أو قواعد التداول، ولم يبدأ اختبار 30 سهماً SIP.
+
+### سجل المهام المحدث
+| ID | المهمة | الحالة | شرط الإغلاق |
+|---|---|---|---|
+| O-006 | تنفيذ دراسة AAPL Indicator Research V3 بالمؤشرات التكيفية والحديثة | IMPLEMENTED — EXECUTION PENDING | تشغيل GitHub Actions، التحقق من البيانات والـ artifact والنتائج، تدقيق المؤشرات، ثم تقرير قرار لا يعتمد على TEST القديم |
+
+- 1.7 — 2026-12-06: إضافة مشغّل V3 وWorkflow البحثي read-only؛ لم تُسجل نتائج قبل نجاح التشغيل والتحقق منها.
