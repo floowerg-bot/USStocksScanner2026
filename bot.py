@@ -2805,6 +2805,53 @@ def handle_update(update):
             handle_status(chat)
             return
 
+        if command == "/watch":
+            parts = text.split(maxsplit=1)
+            if len(parts) != 2:
+                send_message(
+                    chat,
+                    "الاستخدام: /watch AAPL"
+                    if language_of(chat) == "ar"
+                    else "Usage: /watch AAPL",
+                )
+                return
+
+            symbol = parts[1].strip().upper().replace("$", "")
+            if (
+                not symbol
+                or len(symbol) > 10
+                or not symbol.replace("-", "").replace(".", "").isalnum()
+            ):
+                send_message(
+                    chat,
+                    "رمز السهم غير صحيح."
+                    if language_of(chat) == "ar"
+                    else "Invalid ticker symbol.",
+                )
+                return
+
+            added = add_to_watchlist(chat, symbol)
+            if added is True:
+                message = (
+                    f"✅ تمت إضافة {symbol} إلى قائمة المراقبة."
+                    if language_of(chat) == "ar"
+                    else f"✅ Added {symbol} to your watchlist."
+                )
+            elif added is False:
+                message = (
+                    f"ℹ️ {symbol} موجود بالفعل في قائمة المراقبة."
+                    if language_of(chat) == "ar"
+                    else f"ℹ️ {symbol} is already on your watchlist."
+                )
+            else:
+                message = (
+                    f"⚠️ تعذر حفظ {symbol}. لم يتم تأكيد الإضافة."
+                    if language_of(chat) == "ar"
+                    else f"⚠️ Could not save {symbol}; the addition was not confirmed."
+                )
+            send_message(chat, message)
+            return
+
         if (
             command == "/watchlist"
             or text in ("⭐ قائمة المراقبة", "⭐ Watchlist")

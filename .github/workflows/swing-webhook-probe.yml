@@ -1,0 +1,27 @@
+name: Swing Live Webhook Rejection Probe
+
+on:
+  push:
+    branches: [swing-maintenance-review-20261205]
+
+jobs:
+  webhook-auth-probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify invalid secret is rejected by the live Swing webhook
+        shell: bash
+        run: |
+          set -euo pipefail
+          response_file="$(mktemp)"
+          status="$(curl --silent --show-error --max-time 90 \
+            --output "$response_file" --write-out "%{http_code}" \
+            --request POST "https://us-stocks-scanner-221v.onrender.com/webhook" \
+            --header "Content-Type: application/json" \
+            --header "X-Telegram-Bot-Api-Secret-Token: deliberately-invalid-probe" \
+            --data '{"update_id":987654321,"message":{"text":"/start","chat":{"id":0}}}')"
+          cat "$response_file"
+          if [[ "$status" != "403" ]]; then
+            echo "Expected HTTP 403 for invalid webhook secret; received $status"
+            exit 1
+          fi
+          echo "Live webhook rejected an invalid secret with HTTP 403."
