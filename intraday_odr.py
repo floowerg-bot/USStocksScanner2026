@@ -513,6 +513,8 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
         symbol_error=None
         coverage_ok=False
         symbol_trades=0
+        coverage={}
+        result=None
         try:
             frame,coverage=fetch_alpaca_1m_history(symbol,now,HISTORY_DAYS)
             coverage_ok=bool(coverage.get("coverage_complete"))
