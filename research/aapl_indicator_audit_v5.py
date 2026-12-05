@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import talib
+from aapl_indicator_research_v4 import add_indicators as add_indicators_v4, run_frame as run_frame_v4
 
 OUT = Path("research-output")
 OUT.mkdir(exist_ok=True)
@@ -209,20 +210,70 @@ def main() -> None:
     if bad.any():
         raise SystemExit(f"Invalid OHLCV rows: {int(bad.sum())}")
     df["bar_slot"] = df.groupby("session_date").cumcount()
-    one = run_frame(df.reset_index(drop=True), "1m")
+    base_1m = df.reset_index(drop=True)
+    one = run_frame(base_1m, "1m")
     five_df = aggregate_5m(df)
     five = run_frame(five_df, "5m")
     result = pd.concat([one, five], ignore_index=True).sort_values(
         ["timeframe", "horizon_min", "mean_after_4bps"], ascending=[True, True, False], na_position="last"
     )
     result.to_csv(OUT / "aapl_v5_results.csv", index=False)
+
+    # Re-run the preserved V4 implementation on the exact same source rows.
+    v4_one = run_frame_v4(base_1m, "1m")
+    v4_five = run_frame_v4(five_df, "5m")
+    v4_result = pd.concat([v4_one, v4_five], ignore_index=True)
+    keys = ["timeframe", "signal", "horizon_min"]
+    signal_comparison = v4_result.merge(result, on=keys, suffixes=("_v4", "_v5"))
+    signal_comparison["trade_count_delta"] = signal_comparison["trades_v5"] - signal_comparison["trades_v4"]
+    signal_comparison["mean_gross_delta_bps"] = signal_comparison["mean_gross_bps_v5"] - signal_comparison["mean_gross_bps_v4"]
+    signal_comparison.to_csv(OUT / "aapl_v4_v5_signal_comparison.csv", index=False)
+
+    indicator_names = [
+        "ema20", "ema50", "atr14", "natr14", "plus_di", "minus_di", "adx14",
+        "aroon_up", "aroon_down", "cmf20", "mfi14", "donchian_high20",
+        "donchian_low20", "keltner_upper", "bb_percent_b", "bb_width",
+        "vwap", "vwap_slope5", "slot_volume_median20", "rvol_slot20",
+        "opening_range_high30",
+    ]
+    indicator_delta_rows = []
+    for timeframe, raw in (("1m", base_1m), ("5m", five_df)):
+        old_ind = add_indicators_v4(raw)
+        new_ind = add_indicators(raw)
+        for name in indicator_names:
+            if name not in old_ind.columns or name not in new_ind.columns:
+                continue
+            old_values = old_ind[name].to_numpy(dtype=float)
+            new_values = new_ind[name].to_numpy(dtype=float)
+            old_valid, new_valid = np.isfinite(old_values), np.isfinite(new_values)
+            both = old_valid & new_valid
+            abs_delta = np.abs(old_values[both] - new_values[both])
+            indicator_delta_rows.append({
+                "timeframe": timeframe, "indicator": name,
+                "compared_values": int(both.sum()),
+                "changed_values_gt_1e_10": int((abs_delta > 1e-10).sum()),
+                "nan_mask_mismatches": int((old_valid != new_valid).sum()),
+                "max_abs_delta": float(abs_delta.max()) if len(abs_delta) else np.nan,
+                "mean_abs_delta": float(abs_delta.mean()) if len(abs_delta) else np.nan,
+            })
+    indicator_comparison = pd.DataFrame(indicator_delta_rows)
+    indicator_comparison.to_csv(OUT / "aapl_v4_v5_indicator_comparison.csv", index=False)
+    signal_summary = {
+        "signal_combinations_compared": int(len(signal_comparison)),
+        "trade_count_changed_combinations": int((signal_comparison["trade_count_delta"] != 0).sum()),
+        "gross_mean_changed_combinations_gt_1e_4_bps": int((signal_comparison["mean_gross_delta_bps"].abs() > 1e-4).sum()),
+        "max_abs_gross_mean_delta_bps": float(signal_comparison["mean_gross_delta_bps"].abs().max()),
+        "positive_after_4bps_combinations_v5": int((result["mean_after_4bps"] > 0).sum()),
+        "positive_after_8bps_combinations_v5": int((result["mean_after_8bps"] > 0).sum()),
+        "positive_after_12bps_combinations_v5": int((result["mean_after_12bps"] > 0).sum()),
+    }
     meta = {
         "symbol": "AAPL", "source_rows_1m": len(df), "sessions": int(df.session_date.nunique()),
         "rows_5m": len(five_df), "first_bar": str(df.ts.min()), "last_bar": str(df.ts.max()),
         "unique_timestamps": int(df.ts.nunique()), "invalid_ohlcv": int(bad.sum()),
         "partial_5m_groups_dropped": int(df.groupby("session_date").size().mod(5).gt(0).sum()),
         "talib_python_version": getattr(talib, "__version__", "unknown"),
-        "talib_c_version": getattr(talib, "__ta_version__", "unknown"),
+        "talib_c_version": str(getattr(talib, "__ta_version__", "unknown")),
     }
     report = [
         "# AAPL Indicator Audit & Corrected Research V5", "",
@@ -238,6 +289,10 @@ def main() -> None:
         "- Same-slot RVOL baseline uses the median of up to 20 previous sessions at the same minute slot, excluding the current session. This is intentionally different from generic rolling-bar RVOL.",
         "- ORB uses the first 30 completed RTH bars; breakout eligibility starts after slot 29 closes.",
         "- Bollinger %B uses (close-lower)/(upper-lower); width is 100×(upper-lower)/middle. A zero-width band returns NaN %B.",
+        "",
+        "## V4-to-V5 comparison",
+        *[f"- **{k}:** {v}" for k, v in signal_summary.items()],
+        "- Per-indicator numerical differences are recorded in `aapl_v4_v5_indicator_comparison.csv`; per-signal performance changes are in `aapl_v4_v5_signal_comparison.csv`.",
         "",
         "## Evaluation method",
         "- Same fixed signal definitions and holding horizons as V4: 1m 5/15/30m; derived 5m 15/30/60m. Entry next bar open; exit horizon close; cross-session events excluded.",
