@@ -411,6 +411,53 @@ def handle_telegram_message(message):
 
     command = text.split(maxsplit=1)[0].split("@", 1)[0].lower()
 
+    if command == "/odr_backtest":
+        if not TELEGRAM_OWNER_ID or str(chat_id) != str(TELEGRAM_OWNER_ID):
+            send_telegram_message("⛔ هذا الأمر متاح للمالك فقط.", chat_id=chat_id)
+            return
+        parts = text.split(maxsplit=1)
+        symbols = (
+            [item.strip().upper() for item in parts[1].replace(";", ",").split(",") if item.strip()]
+            if len(parts) > 1 else list(DEFAULT_SYMBOLS)
+        )
+        symbols = list(dict.fromkeys(symbols))
+        if not symbols or len(symbols) > 30:
+            send_telegram_message("استخدم: /odr_backtest AAPL,NVDA,TSLA (حد أقصى 30 سهماً).", chat_id=chat_id)
+            return
+        with ODR_BACKTEST_LOCK:
+            active_job = next(
+                (job_id for job_id, job in ODR_BACKTEST_JOBS.items()
+                 if job.get("status") in ("queued", "running")),
+                None,
+            )
+            if active_job:
+                send_telegram_message(
+                    "يوجد اختبار ODR قيد التشغيل بالفعل. Job: " + active_job,
+                    chat_id=chat_id,
+                )
+                return
+            job_id = uuid.uuid4().hex
+            ODR_BACKTEST_JOBS[job_id] = {
+                "status": "running",
+                "symbols": symbols,
+                "started_at": datetime.now(NEW_YORK).isoformat(),
+            }
+        worker = threading.Thread(
+            target=_run_odr_backtest_job,
+            args=(job_id, symbols),
+            name="odr-telegram-backtest",
+            daemon=True,
+        )
+        worker.start()
+        send_telegram_message(
+            "🧪 بدأ اختبار ODR لآخر 6 أشهر.\n"
+            f"عدد الأسهم: {len(symbols)}\n"
+            f"Job: {job_id}\n"
+            "سأرسل لك النتائج هنا عند الانتهاء. لا توجد أوامر تداول.",
+            chat_id=chat_id,
+        )
+        return
+
     if command == "/role":
         role = "OWNER" if str(chat_id) == TELEGRAM_OWNER_ID else "USER"
         send_telegram_message(
@@ -435,13 +482,15 @@ def handle_telegram_message(message):
             "/menu - عرض القائمة\n"
             "/health - حالة الخدمة\n"
             "/role - عرض صلاحيتك\n"
-            "/testphoto - إرسال صورة تجريبية للتقرير اليومي\n\n"
+            "/testphoto - إرسال صورة تجريبية للتقرير اليومي\n"
+            "/odr_backtest - تشغيل اختبار ODR لآخر ستة أشهر (للمالك فقط)\n\n"
             "Available commands:\n"
             "/start - Open menu\n"
             "/menu - Show menu\n"
             "/health - Service status\n"
             "/role - Show your role\n"
-            "/testphoto - Send a sample daily report image",
+            "/testphoto - Send a sample daily report image\n"
+            "/odr_backtest - Run the six-month ODR backtest (owner only)",
             chat_id=chat_id,
             reply_markup=telegram_main_keyboard(),
         )
@@ -2161,18 +2210,44 @@ def odr_history():
 def _run_odr_backtest_job(job_id, symbols):
     try:
         result = run_odr_six_month_backtest(symbols)
+        status = "completed" if result.get("success") else "completed_with_coverage_gaps"
         with ODR_BACKTEST_LOCK:
-            ODR_BACKTEST_JOBS[job_id] = {
-                "status": "completed" if result.get("success") else "completed_with_coverage_gaps",
-                "result": result,
-            }
+            ODR_BACKTEST_JOBS[job_id] = {"status": status, "result": result}
+        win_rate = result.get("win_rate_pct")
+        expectancy = result.get("expectancy_pct_per_trade")
+        average = result.get("average_return_pct")
+        lines = [
+            "📊 ODR — SIX-MONTH BACKTEST",
+            "━━━━━━━━━━━━━━━━━━━━",
+            "Symbols requested: " + str(result.get("symbols_requested")),
+            "Symbols with full coverage: " + str(result.get("symbols_backtested")),
+            "Coverage gaps: " + str(len(result.get("coverage_errors", []))),
+            "Feed: " + str(result.get("feed")),
+            "Trades: " + str(result.get("total_trades")),
+            "Resolved: " + str(result.get("resolved_trades")),
+            "🎯 Targets: " + str(result.get("target_hits")),
+            "🛑 Stops: " + str(result.get("stop_hits")),
+            "⌛ Expired: " + str(result.get("expired")),
+            "Win rate: " + (str(win_rate) + "%" if win_rate is not None else "N/A"),
+            "Expectancy: " + (str(expectancy) + "%" if expectancy is not None else "N/A"),
+            "Average return: " + (str(average) + "%" if average is not None else "N/A"),
+            "",
+            "Gross results; slippage and fees are not included.",
+            "ODR only | READ_ONLY | No orders submitted.",
+        ]
+        if result.get("coverage_errors"):
+            lines.append("Coverage notes:")
+            for item in result["coverage_errors"][:3]:
+                lines.append(str(item.get("symbol", "N/A")) + ": " + str(item.get("error", "Insufficient six-month coverage")))
+        send_telegram_message("\n".join(lines), chat_id=TELEGRAM_CHAT_ID)
     except Exception as exc:
         logger.exception("ODR six-month backtest job failed.")
         with ODR_BACKTEST_LOCK:
-            ODR_BACKTEST_JOBS[job_id] = {
-                "status": "failed",
-                "error": str(exc)[:500],
-            }
+            ODR_BACKTEST_JOBS[job_id] = {"status": "failed", "error": str(exc)[:500]}
+        send_telegram_message(
+            "❌ تعذر إكمال اختبار ODR. راجع سجل Render.\n" + str(exc)[:300],
+            chat_id=TELEGRAM_CHAT_ID,
+        )
 
 
 @app.route("/intraday/odr/backtest", methods=["POST"])
