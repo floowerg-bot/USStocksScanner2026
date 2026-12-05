@@ -425,6 +425,10 @@ def handle_telegram_message(message):
         if not symbols or len(symbols) > 30:
             send_telegram_message("استخدم: /odr_backtest AAPL,NVDA,TSLA (حد أقصى 30 سهماً).", chat_id=chat_id)
             return
+        feed = os.getenv("ALPACA_DATA_FEED", "iex").strip().lower()
+        if feed not in ("iex", "sip"):
+            send_telegram_message("إعداد مصدر بيانات ODR غير صالح؛ استخدم iex أو sip.", chat_id=chat_id)
+            return
         with ODR_BACKTEST_LOCK:
             active_job = next(
                 (job_id for job_id, job in ODR_BACKTEST_JOBS.items()
@@ -441,6 +445,7 @@ def handle_telegram_message(message):
             ODR_BACKTEST_JOBS[job_id] = {
                 "status": "running",
                 "symbols": symbols,
+                "feed": feed,
                 "started_at": datetime.now(NEW_YORK).isoformat(),
                 "updated_at": datetime.now(NEW_YORK).isoformat(),
                 "progress": {
@@ -2398,7 +2403,7 @@ def odr_backtest():
         }
     worker = threading.Thread(
         target=_run_odr_backtest_job,
-        args=(job_id, symbols),
+        args=(job_id, symbols, feed),
         name="odr-six-month-backtest",
         daemon=True,
     )
