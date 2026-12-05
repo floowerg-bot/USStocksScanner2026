@@ -55,3 +55,14 @@ Keep each bot's detailed history in its own register. Update the master register
 - [AAPL Indicator Audit V5 report](docs/intraday/AAPL_INDICATOR_AUDIT_V5.md)
 
 The AAPL future-holdout evaluator is isolated on `research/aapl-holdout-v1-main`. Its offline CI validates code and input safeguards only; the actual holdout remains blocked until at least 60 genuinely new completed XNYS sessions and valid SIP quote/fee evidence are available. No production signal is approved.
+
+
+## Latest research verification
+
+- [Master Task Register V31](docs/MASTER_TASK_REGISTER_V31.md)
+- [Project Master Index V2.8](docs/PROJECT_MASTER_REGISTER_V2.8.md)
+- [ODR Project Register V1.13](docs/intraday/ODR_PROJECT_REGISTER_V1.13.md)
+- [AAPL Discovery Multiple Testing V1](docs/intraday/AAPL_DISCOVERY_MULTIPLE_TESTING_V1.md)
+- Latest CI run [47576707110](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47576707110), artifact 15956980274.
+
+The discovery-family correction covered all 60 fixed V5 combinations and found zero Holm-significant candidates at family-wise alpha 0.05. This remains research-only; IN-024 awaits a future untouched holdout and measured execution validation.
