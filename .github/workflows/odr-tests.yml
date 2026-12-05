@@ -1,7 +1,7 @@
 name: Intraday ODR tests
 on:
   push:
-    branches: [odr-development]
+    branches: [odr-development, intraday-production]
   pull_request:
     branches: [intraday-production]
 jobs:
