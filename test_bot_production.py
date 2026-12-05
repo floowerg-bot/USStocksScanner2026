@@ -539,6 +539,45 @@ class ProductionScannerTests(unittest.TestCase):
             bot.watch_schedule.clear()
             bot.watch_schedule.update(original)
 
+    def test_watchlist_scan_retries_when_alert_delivery_fails(self):
+        class AvailableScanLock:
+            def acquire(self, blocking=False):
+                return True
+
+            def release(self):
+                return None
+
+        eligible = {
+            "symbol": "AAPL", "price": 100.0, "signal": "STRONG BUY",
+            "entry_allowed": True, "score": 90, "rsi": 60.0,
+            "volume_ratio": 1.5, "rsi_label": "READY",
+        }
+        with (
+            patch.object(bot, "scan_lock", AvailableScanLock()),
+            patch.object(bot, "watchlists", {"chat-1": ["AAPL"]}),
+            patch.object(bot, "watch_alert_state", {}),
+            patch.object(bot, "analyze_stock", return_value=eligible),
+            patch.object(bot, "check_sharia", return_value="HALAL"),
+            patch.object(bot, "send_recommendation_card", return_value=False),
+            patch.object(bot, "save_json") as save,
+        ):
+            self.assertFalse(bot.check_watchlist_alerts())
+            self.assertNotIn("chat-1:AAPL", bot.watch_alert_state)
+            save.assert_not_called()
+
+    def test_recommendation_updater_reports_partial_symbol_failure(self):
+        record = {
+            "id": "failed-update", "symbol": "AAPL", "status": "ACTIVE",
+            "entry_price": 100.0, "target_price": 110.0, "stop_price": 95.0,
+            "created_at": "2026-12-01T15:00:00+00:00",
+        }
+        with (
+            patch.object(bot, "load_recommendations", return_value=[record]),
+            patch.object(bot, "download_history", side_effect=RuntimeError("provider unavailable")),
+            patch.object(bot, "sync_virtual_positions"),
+        ):
+            self.assertIs(bot.update_recommendation_prices(), False)
+
     def test_watchlist_scan_fails_when_alert_state_persistence_fails(self):
         class AvailableScanLock:
             def acquire(self, blocking=False):
