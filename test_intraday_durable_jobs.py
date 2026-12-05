@@ -3,7 +3,7 @@ import inspect
 import unittest
 from pathlib import Path
 
-MODULE_PATH = Path(__file__).with_name("durable_jobs.py")
+MODULE_PATH = Path(__file__).with_name("intraday_durable_jobs.py")
 SPEC = importlib.util.spec_from_file_location("durable_jobs_module", MODULE_PATH)
 jobs = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(jobs)
@@ -59,6 +59,11 @@ class DurableJobsTests(unittest.TestCase):
         self.assertIn("progress_current integer", schema)
         self.assertIn("created_at timestamptz", schema)
         self.assertIn(jobs.EVENTS_TABLE.lower(), schema)
+
+    def test_outbox_has_bounded_expired_lease_recovery(self):
+        source = inspect.getsource(jobs.claim_notification).lower()
+        self.assertIn("attempts >= 5", source)
+        self.assertIn("state='failed'", source)
 
 
 if __name__ == "__main__":
