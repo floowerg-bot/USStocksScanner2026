@@ -114,7 +114,6 @@ class V5AuditTests(unittest.TestCase):
     def test_orb_is_unavailable_until_first_30_bars_complete(self):
         x = self.sample(days=2, bars=45)
         out = add_indicators(x)
-        self.assertTrue(out.loc[0:29, "orb30"].isna().all() is False)  # boolean false before eligibility
         self.assertFalse(out.loc[0:29, "orb30"].astype(bool).any())
         self.assertFalse(out.loc[30:44, "opening_range_high30"].isna().any())
 
