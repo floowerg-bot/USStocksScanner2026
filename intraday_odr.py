@@ -271,7 +271,7 @@ def save_odr_observation(symbol, obs, now=None):
     with state._connect() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT status FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND symbol=%s",(state._account_scope(),now.date(),symbol))
-            row=cur.fetchone(); alert=status=="CONFIRMED" and (not row or row[0]!="CONFIRMED")
+            row=cur.fetchone(); alert=(status=="WATCH" and (not row or row[0]!="WATCH")) or (status=="CONFIRMED" and (not row or row[0]!="CONFIRMED"))
             cur.execute("""INSERT INTO intraday_odr_observations(account_scope,session_date,symbol,status,observed_at,signal_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,highest_price,lowest_price,metrics)
             VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
             ON CONFLICT(account_scope,session_date,symbol) DO UPDATE SET
