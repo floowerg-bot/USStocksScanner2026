@@ -3,14 +3,14 @@
 **آخر تحديث:** 2026-12-06  
 **المرجع الإجرائي:** [دليل تشغيل وتطوير المشاريع](PROJECT_OPERATING_MANUAL.md)
 
-> هذا فهرس مركزي. الجدول التراكمي الأحدث لجميع مهام Intraday وSwing والمهام المشتركة هو [Master Task Register V30](MASTER_TASK_REGISTER_V30.md). تبقى V28 وV27 وV26 وV25 وV24 وV23 وV22 وV21 وV20 وV19 وV18 وV17 وV16 وV15 وV14 وV13 محفوظة كإصدارات تاريخية دون تعديل. تفاصيل القرارات الفنية الخاصة بكل بوت تبقى في سجله المستقل. الحالات التشغيلية يجب إعادة التحقق منها قبل التصرف.
+> هذا فهرس مركزي. الجدول التراكمي الأحدث لجميع مهام Intraday وSwing والمهام المشتركة هو [Master Task Register V30](MASTER_TASK_REGISTER_V30.md). تبقى V29 وV28 وV27 وV26 وV25 وV24 وV23 وV22 وV21 وV20 وV19 وV18 وV17 وV16 وV15 وV14 وV13 محفوظة كإصدارات تاريخية دون تعديل. تفاصيل القرارات الفنية الخاصة بكل بوت تبقى في سجله المستقل. الحالات التشغيلية يجب إعادة التحقق منها قبل التصرف.
 
 ## خريطة السجلات
 
 | المرجع | الملف | الغرض |
 |---|---|---|
-| الجدول الرئيسي التراكمي الحالي | [MASTER_TASK_REGISTER_V29.md](MASTER_TASK_REGISTER_V29.md) | أحدث جدول موحد، مع تدقيق صيغ مؤشرات AAPL V5 ونتائج المقارنة المرجعية |
-| أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V29.md](MASTER_TASK_REGISTER_V28.md) | نسخة V28 محفوظة دون تعديل، وتتضمن نتائج V4 |
+| الجدول الرئيسي التراكمي الحالي | [MASTER_TASK_REGISTER_V30.md](MASTER_TASK_REGISTER_V30.md) | أحدث جدول موحد، مع بروتوكول AAPL Future Holdout V1 |
+| أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V29.md](MASTER_TASK_REGISTER_V29.md) | نسخة V29 محفوظة دون تعديل، وتتضمن تدقيق مؤشرات AAPL V5 |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V27.md](MASTER_TASK_REGISTER_V27.md) | سجل V27 مع نتائج V3 المؤكدة |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V23.md](MASTER_TASK_REGISTER_V23.md) | نسخة V23 محفوظة دون تعديل |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V22.md](MASTER_TASK_REGISTER_V22.md) | نسخة V22 محفوظة دون تعديل |
@@ -30,7 +30,7 @@
 | هندسة ODR | [ODR_ENGINEERING_ARCHITECTURE.md](intraday/ODR_ENGINEERING_ARCHITECTURE.md) | حدود التحقق والبنية الموثقة لوحدة ODR |
 | هندسة Swing | [SWING_ENGINEERING_ARCHITECTURE.md](swing/SWING_ENGINEERING_ARCHITECTURE.md) | بنية بوت Swing ودورة التوصيات |
 | Intraday Intelligence | [INTRADAY_PROJECT_REGISTER.md](intraday/INTRADAY_PROJECT_REGISTER.md) | سجل البوت اللحظي |
-| ODR | [ODR_PROJECT_REGISTER.md](intraday/ODR_PROJECT_REGISTER.md) | سجل وحدة ODR واختباراتها |
+| ODR | [ODR_PROJECT_REGISTER_V1.12.md](intraday/ODR_PROJECT_REGISTER_V1.12.md) | أحدث سجل ODR وبروتوكول الاختبار التأكيدي |
 | Swing / US Stocks Scanner | [SWING_PROJECT_REGISTER.md](swing/SWING_PROJECT_REGISTER.md) | سجل بوت السوينغ |
 | COMEX Gold & Silver Swing | يضاف سجل مستقل عند بدء التنفيذ | مشروع مخطط |
 
