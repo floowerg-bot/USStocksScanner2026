@@ -11,6 +11,49 @@ def make_bars(prices):
     return pd.DataFrame([{"Open":p,"High":p+.05,"Low":p-.05,"Close":p,"Volume":1000} for p in prices],index=idx)
 
 class ODRTests(unittest.TestCase):
+    def test_odr_exit_simulation_prioritizes_stop_on_same_bar(self):
+        frame = pd.DataFrame(
+            [{"Open": 100.0, "High": 103.0, "Low": 97.0, "Close": 101.0, "Volume": 1000}],
+            index=pd.date_range("2026-11-02 09:30", periods=1, freq="1min", tz=NY),
+        )
+        result = odr._simulate_odr_exit(
+            frame, entry_i=0, entry_fill=100.0, stop=98.0, target=102.0, cost_rate=0.0
+        )
+        self.assertEqual(result["status"], "STOP_HIT")
+        self.assertEqual(result["return_pct"], -2.0)
+
+    def test_odr_time_exit_uses_close_after_requested_bars(self):
+        frame = pd.DataFrame(
+            [
+                {"Open": 100.0, "High": 100.2, "Low": 99.8, "Close": 100.1, "Volume": 1000},
+                {"Open": 100.1, "High": 100.3, "Low": 99.9, "Close": 100.2, "Volume": 1000},
+                {"Open": 100.2, "High": 100.4, "Low": 100.0, "Close": 100.3, "Volume": 1000},
+            ],
+            index=pd.date_range("2026-11-02 09:30", periods=3, freq="1min", tz=NY),
+        )
+        result = odr._simulate_odr_exit(
+            frame, entry_i=0, entry_fill=100.0, stop=99.0, target=102.0,
+            cost_rate=0.0, max_bars=2,
+        )
+        self.assertEqual(result["status"], "TIME_EXIT")
+        self.assertEqual(result["bars_held"], 2)
+        self.assertEqual(result["return_pct"], 0.2)
+
+    def test_exit_variant_summary_aggregates_resolved_and_time_exits(self):
+        summary = odr._summarize_odr_exit_variants({
+            "sample": [
+                {"status": "TARGET_HIT", "return_pct": 1.0, "mfe_pct": 1.2, "bars_held": 5},
+                {"status": "STOP_HIT", "return_pct": -0.5, "mfe_pct": 0.1, "bars_held": 2},
+                {"status": "TIME_EXIT", "return_pct": 0.2, "mfe_pct": 0.4, "bars_held": 15},
+            ]
+        })["sample"]
+        self.assertEqual(summary["trades"], 3)
+        self.assertEqual(summary["targets"], 1)
+        self.assertEqual(summary["stops"], 1)
+        self.assertEqual(summary["time_exits"], 1)
+        self.assertEqual(summary["resolved_win_rate_pct"], 50.0)
+        self.assertAlmostEqual(summary["average_net_return_pct"], 0.23333, places=5)
+
     def test_no_setup_without_opening_dip(self):
         r=odr.analyze_odr(make_bars([100+i*.01 for i in range(30)]))
         self.assertEqual(r["status"],"NO_SETUP")
