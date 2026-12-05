@@ -1,5 +1,5 @@
 # ODR — Engineering Architecture and Verification Boundary
-**Version:** 1.0  
+**Version:** 1.1  
 **Updated:** 2026-12-05  
 **Parent project:** Intraday Intelligence  
 **Purpose:** Opening Dip Reversal diagnostic scanner and historical-analysis module.
@@ -84,5 +84,25 @@ No tests were executed as part of this documentation-only task.
 - The rule that ODR results remain separate from core Intraday results.
 - Historical job records and existing results.
 
+
+
+## 10. SIP research candle archive — AAPL validation
+
+A separate research-only archive has been created for historical indicator research. It is not the protected Intraday production database and is not the ODR paired-backtest result table.
+
+- GitHub research branch: `research/aapl-sip-candle-store`.
+- Workflow: `.github/workflows/aapl-sip-candle-store.yml`.
+- Data source: Alpaca SIP, 1-minute bars, raw adjustment.
+- Research storage: the `research` schema in the Swing Neon project's `production` branch. This schema is used only for the research archive; no Intraday production tables or rows were read or modified.
+- Source/ingestion archive: `research.odr_market_bars` and `research.odr_dataset_runs`. Earlier ingestion rows remain preserved and may include records outside the official early-close boundary.
+- Authoritative validated regular-session dataset: `research.odr_market_bars_rth`; run metadata: `research.odr_dataset_runs_rth`.
+- Validation uses the XNYS exchange calendar, including early closes. It starts at midnight America/New_York, excludes incomplete current sessions, filters each bar to `open <= timestamp < close`, and fails the workflow if any session's observed minute count differs from the calendar's expected minutes.
+- Verified workflow run: `47562736294`, commit `13ffe43f5a1d8d7769a8c084ddf56014fe8a61c2`.
+- Verified AAPL dataset: 49,350 SIP 1-minute RTH bars across 127/127 completed sessions from 2026-06-05 through 2026-12-04 (182 calendar days). Of these, 126 sessions have 390 bars and the 2026-11-27 early-close session has 210 bars.
+- Independent Neon read-back confirmed 49,350 rows and 49,350 distinct timestamps, zero intraday gaps over one minute, zero invalid OHLCV rows, and metadata `coverage_complete=true`.
+- No rows were deleted from the earlier archive. The validated RTH table is the source of truth for subsequent indicator research.
+- This confirms data coverage and persistence only. It does not validate ODR signal quality, strategy profitability, or the protected 30-symbol backtest, and it does not release any existing Intraday safety gate.
+
 ## 9. Version history
 - 1.0 — 2026-12-05: Created an explicit verification boundary because ODR source/test files were not found on the inspected default ref; captured known workflow and persistence safeguards without inventing source implementation.
+- 1.1 — 2026-12-05: Added the separate AAPL SIP research archive, XNYS early-close-aware validation, verified 49,350-bar/127-session dataset, and explicit separation from Intraday production/backtest results.
