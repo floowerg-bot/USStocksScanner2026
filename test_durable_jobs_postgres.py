@@ -18,9 +18,9 @@ ENABLED = bool(DATABASE_URL and psycopg)
 
 @unittest.skipUnless(ENABLED, "requires isolated TEST_DATABASE_URL Postgres service")
 class DurableJobsPostgresIntegrationTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.connect = lambda: psycopg.connect(DATABASE_URL)
+    @staticmethod
+    def connect():
+        return psycopg.connect(DATABASE_URL)
 
     def setUp(self):
         with self.connect() as conn, conn.cursor() as cur:
