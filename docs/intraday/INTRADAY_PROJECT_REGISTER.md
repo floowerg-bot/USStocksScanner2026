@@ -1,5 +1,5 @@
 # سجل مشروع Intraday Intelligence
-**الإصدار:** 1.1 | **آخر تحديث:** 2026-12-05  
+**الإصدار:** 1.2 | **آخر تحديث:** 2026-12-05  
 **المستودع:** floowerg-bot/USStocksScanner2026  
 **الخدمة:** `intraday-engine` — https://intraday-engine.onrender.com  
 **ملف التشغيل:** `intraday_app.py`، ومحرك ODR في `intraday_odr.py`
@@ -43,3 +43,15 @@
 ## سجل الإصدارات
 - 1.0 — 2026-12-05: إنشاء سجل Intraday مستقل وربطه بالسجل المركزي.
 - 1.1 — 2026-12-05: ربط الوثيقة الهندسية المستقلة وتحديث خريطة الملفات.
+
+
+## تحديث تنفيذ V15 — 2026-12-05
+- PR #16 `Fail ODR jobs when per-symbol persistence is incomplete` مفتوح كمسودة على `intraday-production`؛ فرع العمل `intraday-maintenance-offline-20261205`.
+- آخر commit في فرع الصيانة: `aeca09e5ce16bf4d9ecd2312f3828477bc19300e`.
+- أضيفت إعادة محاولة واحدة لحفظ نتيجة كل سهم؛ وإذا فشل الحفظ مرتين تصبح المهمة `failed` بدلاً من إعلان اكتمال غير موثوق، مع حفظ تفاصيل الأسهم التي فشل تخزينها.
+- CI الأخير ناجح: Intraday V1.5 run `47551142418` وODR tests run `47551151213`.
+- التغيير غير مدمج وغير منشور. لا تُجرِ merge/deploy/restart ولا تستعلم من Neon قبل رفع قيد ODR المحمي صراحة.
+- ظهر فشل في Neon round-trip workflow على commit وسيط بسبب غياب جدول `intraday_sessions`. لم يتم تنفيذ أي تعديل على قاعدة البيانات؛ سجل المعالجة في IN-022 ضمن V15.
+
+## سجل الإصدارات
+- 1.2 — 2026-12-05: توثيق PR #16 كإصلاح offline-only مع CI ناجح، وتسجيل شرط عدم الدمج أو النشر أثناء حماية ODR.
