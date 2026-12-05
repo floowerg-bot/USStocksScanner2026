@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 import io
+import re
 
 from PIL import Image, ImageDraw, ImageFont
 
