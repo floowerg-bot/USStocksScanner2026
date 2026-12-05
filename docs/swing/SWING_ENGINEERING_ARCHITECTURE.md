@@ -1,5 +1,5 @@
 # Swing Scanner — Engineering Architecture
-**Version:** 1.1  
+**Version:** 1.2  
 **Updated:** 2026-12-05  
 **Project:** US Stocks Scanner V10  
 **Inspected production branch:** `swing-production`  
@@ -83,15 +83,18 @@ The production `bot.py` source does not import `recommendations.py`. Do not chan
 - `market_data.py` serializes downloads under a process-local re-entrant lock, applies a minimum request interval, retries transient throttling up to three attempts, caches non-empty data for 15 minutes and empty results for 60 seconds.
 - Returned DataFrames are defensive copies. The cache is process-local and is not shared between Render processes.
 
-## 6. Scheduler — verified behavior and open defect
+## 6. Scheduler — corrected behavior in merged production branch
 
 - `bot.py` uses a daemon thread that wakes every 60 seconds and checks the New York time.
 - The daily due time is 16:15 America/New_York on NYSE trading days.
-- The scheduler invokes recommendation price updates, watchlist alerts and the daily performance report.
-- **Audit finding:** after these calls, `scheduler_loop()` currently writes `watch_schedule["last_run_date"] = today` even if `check_watchlist_alerts()` returned `False` because the shared scan lock was busy or the function failed, or if the report/updater raised an exception. The next loop then treats the day as already processed. This can silently skip a watchlist scan/report until the next trading day.
-- The current test suite does not contain a scheduler regression test for busy-lock/failure outcomes.
-- Do not mark the scheduled watchlist scan as operationally verified until this behavior is corrected and tested, and a successful scheduled Telegram alert is observed.
-- The scheduler's thread and its in-memory date state are process-local. If Gunicorn is configured with multiple workers, each worker may start a scheduler thread; confirm worker count and ensure single-scheduler ownership before scaling workers.
+- Recommendation updates, watchlist scans, and daily reports now have independent persisted completion markers. The legacy `last_run_date` is written only after all three tasks complete.
+- Failed/raised recommendation updates, watchlist scans returning `False`, failed Telegram watchlist-alert delivery, failed watchlist-state persistence, and failed daily-report delivery remain eligible for retry on the next scheduler cycle.
+- Daily performance report delivery is tracked by recipient and date. A recipient already recorded as sent is skipped on retry; the report task completes only after all configured recipients have a successful delivery marker.
+- Scheduler markers are persisted to Neon through `save_json`. A failed state write rolls back the in-memory completion marker rather than recording a false success.
+- PR #17 was merged to `swing-production` at `3883471c9a1c0bf0be08a82ebde2c5762f0fc518`. CI run `47555501028` passed 57 tests; follow-up PR #18 added fail-closed AAOIFI tests and CI run `47555627937` passed 58 tests.
+- Regression tests cover false/busy scan retry, task exception retry, state-save failure, per-chat report retry behavior, failed alert delivery, and partial recommendation-update failure.
+- **Operational gate:** the merged branch and CI are verified, but Render deployment status and an actual scheduled Telegram delivery remain unverified until the intended Render workspace is confirmed and post-deploy checks are completed.
+- The scheduler thread and Python locks remain process-local. Confirm Gunicorn worker count and single-scheduler ownership before scaling beyond the current deployment configuration.
 
 ## 7. Verified safeguards
 
@@ -147,3 +150,4 @@ No strategy threshold, live trading, database schema, credential, Render configu
 ## 11. Version history
 - 1.0 — 2026-12-05: Initial architecture map based on the source snapshot.
 - 1.1 — 2026-12-05: Corrected production boundaries after re-reading `swing-production`: recommendation lifecycle is in `bot.py`, `recommendations.py` is not imported by production, mapped `market_data.py` and active tests, and recorded the scheduler completion-state defect and regression-test gap.
+- 1.2 — 2026-12-05: Updated scheduler design to match merged PR #17: independent completion markers, retry semantics, per-chat report delivery markers, and post-deploy verification gate.
