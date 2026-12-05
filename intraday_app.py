@@ -2422,6 +2422,394 @@ def odr_backtest_status(job_id):
         mimetype="application/json",
     )
 
+
+# ==========================================================
+# READ-ONLY ODR API V1 (FOR EXTERNAL ANALYSIS CLIENTS)
+# ==========================================================
+
+def _odr_api_auth_error():
+    """Return an auth error response, or None when access is authorized."""
+    if not INTRADAY_SHARED_SECRET:
+        return jsonify({
+            "success": False,
+            "error": "Server secret is not configured.",
+        }), 503
+
+    supplied_secret = request.headers.get("X-Intraday-Secret", "")
+    if not hmac.compare_digest(supplied_secret, INTRADAY_SHARED_SECRET):
+        return jsonify({
+            "success": False,
+            "error": "Unauthorized.",
+        }), 401
+
+    return None
+
+
+def _odr_api_valid_job_id(job_id):
+    return (
+        isinstance(job_id, str)
+        and len(job_id) == 32
+        and all(char in "0123456789abcdef" for char in job_id.lower())
+    )
+
+
+def _odr_api_read_symbol_rows(job_id, limit=30, offset=0, symbol=None):
+    """Read only persisted ODR symbol outcomes from the Intraday Neon database."""
+    import intraday_state as state
+
+    sql = """
+        SELECT job_id, symbol, status, coverage, result, updated_at
+        FROM intraday_odr_backtest_symbols
+        WHERE job_id = %s
+    """
+    params = [job_id]
+
+    if symbol:
+        sql += " AND symbol = %s"
+        params.append(symbol)
+
+    sql += " ORDER BY symbol LIMIT %s OFFSET %s"
+    params.extend([int(limit), int(offset)])
+
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            return cur.fetchall()
+
+
+def _odr_api_symbol_summary(row):
+    result = row.get("result") or {}
+    trades = result.get("trades") or []
+    counts = {}
+    for trade in trades:
+        status = str(trade.get("status") or "UNKNOWN").upper()
+        counts[status] = counts.get(status, 0) + 1
+
+    return {
+        "symbol": row.get("symbol"),
+        "status": row.get("status"),
+        "coverage": row.get("coverage") or {},
+        "trades_count": len(trades),
+        "trade_status_counts": counts,
+        "sessions": result.get("sessions"),
+        "bars": result.get("bars"),
+        "updated_at": row.get("updated_at"),
+    }
+
+
+@app.route("/api/v1/intraday/odr/jobs", methods=["GET"])
+def odr_api_list_jobs():
+    """List current in-memory jobs and jobs with persisted per-symbol results."""
+    auth_error = _odr_api_auth_error()
+    if auth_error:
+        return auth_error
+
+    try:
+        import intraday_state as state
+        limit = min(max(int(request.args.get("limit", "20")), 1), 50)
+
+        with state._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT job_id,
+                           COUNT(*) AS symbols_persisted,
+                           COUNT(*) FILTER (WHERE status = 'completed') AS symbols_completed,
+                           COUNT(*) FILTER (WHERE status = 'coverage_gap') AS symbols_with_gaps,
+                           MAX(updated_at) AS last_updated
+                    FROM intraday_odr_backtest_symbols
+                    GROUP BY job_id
+                    ORDER BY MAX(updated_at) DESC
+                    LIMIT %s
+                    """,
+                    (limit,),
+                )
+                persisted = cur.fetchall()
+
+        jobs = {
+            row["job_id"]: {
+                "job_id": row["job_id"],
+                "symbols_persisted": row["symbols_persisted"],
+                "symbols_completed": row["symbols_completed"],
+                "symbols_with_gaps": row["symbols_with_gaps"],
+                "last_updated": row["last_updated"],
+                "status": "results_persisted",
+            }
+            for row in persisted
+        }
+
+        with ODR_BACKTEST_LOCK:
+            memory_jobs = [
+                (job_id, dict(job))
+                for job_id, job in ODR_BACKTEST_JOBS.items()
+            ]
+
+        for job_id, job in memory_jobs:
+            item = jobs.setdefault(job_id, {"job_id": job_id})
+            item.update({
+                "status": job.get("status"),
+                "started_at": job.get("started_at"),
+                "updated_at": job.get("updated_at"),
+                "progress": job.get("progress", {}),
+                "symbols_requested": len(job.get("symbols", [])),
+            })
+            if job.get("result"):
+                item["result_summary"] = {
+                    key: job["result"].get(key)
+                    for key in (
+                        "symbols_requested", "symbols_backtested",
+                        "total_trades", "resolved_trades", "target_hits",
+                        "stop_hits", "expired", "win_rate_pct",
+                        "expectancy_pct_per_trade", "average_return_pct",
+                        "coverage_errors",
+                    )
+                }
+
+        ordered = sorted(
+            jobs.values(),
+            key=lambda item: str(
+                item.get("updated_at") or item.get("last_updated") or ""
+            ),
+            reverse=True,
+        )[:limit]
+
+        return jsonify({
+            "success": True,
+            "api_version": "1",
+            "execution_mode": "READ_ONLY",
+            "orders_submitted": 0,
+            "jobs": ordered,
+        }), 200
+
+    except Exception as exc:
+        logger.exception("ODR API job listing failed.")
+        return jsonify({
+            "success": False,
+            "error": str(exc)[:300],
+        }), 500
+
+
+@app.route("/api/v1/intraday/odr/jobs/<job_id>", methods=["GET"])
+def odr_api_get_job(job_id):
+    """Get job progress plus a durable summary of per-symbol Neon results."""
+    auth_error = _odr_api_auth_error()
+    if auth_error:
+        return auth_error
+
+    if not _odr_api_valid_job_id(job_id):
+        return jsonify({"success": False, "error": "Invalid job_id."}), 400
+
+    try:
+        rows = _odr_api_read_symbol_rows(job_id, limit=30, offset=0)
+        with ODR_BACKTEST_LOCK:
+            memory_job = ODR_BACKTEST_JOBS.get(job_id)
+            memory_job = dict(memory_job) if memory_job else None
+
+        if memory_job is None and not rows:
+            return jsonify({
+                "success": False,
+                "error": "Job not found in memory or persisted results.",
+            }), 404
+
+        result = {
+            "success": True,
+            "api_version": "1",
+            "job_id": job_id,
+            "execution_mode": "READ_ONLY",
+            "orders_submitted": 0,
+            "symbols_persisted": len(rows),
+            "symbols": [
+                _odr_api_symbol_summary(row)
+                for row in rows
+            ],
+        }
+
+        if memory_job:
+            result.update({
+                "status": memory_job.get("status"),
+                "started_at": memory_job.get("started_at"),
+                "updated_at": memory_job.get("updated_at"),
+                "symbols_requested": len(memory_job.get("symbols", [])),
+                "progress": memory_job.get("progress", {}),
+                "error": memory_job.get("error"),
+            })
+            if memory_job.get("result"):
+                result["result"] = memory_job["result"]
+        else:
+            result["status"] = "persisted_results_available"
+
+        return app.response_class(
+            json.dumps(result, default=str),
+            mimetype="application/json",
+        ), 200
+
+    except Exception as exc:
+        logger.exception("ODR API job read failed.")
+        return jsonify({
+            "success": False,
+            "error": str(exc)[:300],
+        }), 500
+
+
+@app.route("/api/v1/intraday/odr/jobs/<job_id>/symbols", methods=["GET"])
+def odr_api_list_job_symbols(job_id):
+    """List persisted per-symbol coverage and trade summaries."""
+    auth_error = _odr_api_auth_error()
+    if auth_error:
+        return auth_error
+
+    if not _odr_api_valid_job_id(job_id):
+        return jsonify({"success": False, "error": "Invalid job_id."}), 400
+
+    try:
+        limit = min(max(int(request.args.get("limit", "30")), 1), 30)
+        offset = min(max(int(request.args.get("offset", "0")), 0), 1000)
+        rows = _odr_api_read_symbol_rows(
+            job_id, limit=limit, offset=offset
+        )
+        return app.response_class(
+            json.dumps({
+                "success": True,
+                "api_version": "1",
+                "job_id": job_id,
+                "count": len(rows),
+                "symbols": [
+                    _odr_api_symbol_summary(row)
+                    for row in rows
+                ],
+                "execution_mode": "READ_ONLY",
+                "orders_submitted": 0,
+            }, default=str),
+            mimetype="application/json",
+        ), 200
+    except Exception as exc:
+        logger.exception("ODR API symbol listing failed.")
+        return jsonify({
+            "success": False,
+            "error": str(exc)[:300],
+        }), 500
+
+
+@app.route("/api/v1/intraday/odr/jobs/<job_id>/symbols/<symbol>", methods=["GET"])
+def odr_api_get_job_symbol(job_id, symbol):
+    """Read one complete persisted symbol result, including its simulated trades."""
+    auth_error = _odr_api_auth_error()
+    if auth_error:
+        return auth_error
+
+    if not _odr_api_valid_job_id(job_id):
+        return jsonify({"success": False, "error": "Invalid job_id."}), 400
+
+    symbol = str(symbol or "").strip().upper()
+    if (
+        not symbol
+        or len(symbol) > 16
+        or not all(char.isalnum() or char in ".-" for char in symbol)
+    ):
+        return jsonify({"success": False, "error": "Invalid symbol."}), 400
+
+    try:
+        rows = _odr_api_read_symbol_rows(
+            job_id, limit=1, offset=0, symbol=symbol
+        )
+        if not rows:
+            return jsonify({
+                "success": False,
+                "error": "No persisted result for this symbol and job.",
+            }), 404
+
+        row = rows[0]
+        return app.response_class(
+            json.dumps({
+                "success": True,
+                "api_version": "1",
+                "job_id": job_id,
+                "symbol": symbol,
+                "status": row.get("status"),
+                "coverage": row.get("coverage") or {},
+                "result": row.get("result") or {},
+                "updated_at": row.get("updated_at"),
+                "execution_mode": "READ_ONLY",
+                "orders_submitted": 0,
+            }, default=str),
+            mimetype="application/json",
+        ), 200
+    except Exception as exc:
+        logger.exception("ODR API symbol result read failed.")
+        return jsonify({
+            "success": False,
+            "error": str(exc)[:300],
+        }), 500
+
+
+@app.route("/api/v1/openapi.json", methods=["GET"])
+def intraday_read_api_openapi():
+    """Publish the read-only API contract without exposing credentials."""
+    return jsonify({
+        "openapi": "3.0.3",
+        "info": {
+            "title": "Intraday Intelligence Read-Only API",
+            "version": "1.0.0",
+            "description": "Read-only ODR backtest progress and persisted historical results. No trading actions.",
+        },
+        "servers": [{"url": request.host_url.rstrip("/")}],
+        "security": [{"IntradaySecret": []}],
+        "components": {
+            "securitySchemes": {
+                "IntradaySecret": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "X-Intraday-Secret",
+                }
+            }
+        },
+        "paths": {
+            "/api/v1/intraday/odr/jobs": {
+                "get": {
+                    "summary": "List ODR backtest jobs",
+                    "parameters": [{
+                        "name": "limit", "in": "query", "schema": {
+                            "type": "integer", "minimum": 1, "maximum": 50
+                        }
+                    }],
+                    "responses": {"200": {"description": "Job list"}},
+                }
+            },
+            "/api/v1/intraday/odr/jobs/{job_id}": {
+                "get": {
+                    "summary": "Read ODR job status and progress",
+                    "parameters": [{
+                        "name": "job_id", "in": "path", "required": True,
+                        "schema": {"type": "string", "pattern": "^[a-fA-F0-9]{32}$"}
+                    }],
+                    "responses": {"200": {"description": "Job status"}},
+                }
+            },
+            "/api/v1/intraday/odr/jobs/{job_id}/symbols": {
+                "get": {
+                    "summary": "List persisted per-symbol results",
+                    "parameters": [{
+                        "name": "job_id", "in": "path", "required": True,
+                        "schema": {"type": "string"}
+                    }],
+                    "responses": {"200": {"description": "Per-symbol summaries"}},
+                }
+            },
+            "/api/v1/intraday/odr/jobs/{job_id}/symbols/{symbol}": {
+                "get": {
+                    "summary": "Read full result for one symbol",
+                    "parameters": [
+                        {"name": "job_id", "in": "path", "required": True, "schema": {"type": "string"}},
+                        {"name": "symbol", "in": "path", "required": True, "schema": {"type": "string"}}
+                    ],
+                    "responses": {"200": {"description": "Full symbol result"}},
+                }
+            }
+        }
+    })
+
+
+
 # ==========================================================
 # PROTECTED TELEGRAM CONNECTION TEST
 # ==========================================================
