@@ -1255,7 +1255,7 @@ def run_intraday_scan(source="automatic"):
             for odr_alert in odr_result.get("alerts", []):
                 sent = _send_intraday_report_text(format_odr_alert(odr_alert))
                 logger.info(
-                    "ODR confirmed alert delivery: %s",
+                    "ODR state alert delivery: %s",
                     {"symbol": odr_alert.get("symbol"), "sent": sent},
                 )
         except Exception as odr_exc:
