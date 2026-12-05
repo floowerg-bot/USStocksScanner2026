@@ -7,7 +7,7 @@ on:
     paths:
       - .github/workflows/aapl-indicator-audit-v5.yml
   push:
-    branches: [main]
+    branches: [main, research/aapl-v5-multipletest]
     paths:
       - .github/workflows/aapl-indicator-audit-v5.yml
 permissions:
