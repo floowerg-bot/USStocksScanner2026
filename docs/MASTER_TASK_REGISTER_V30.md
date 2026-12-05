@@ -1,7 +1,7 @@
 # Master Task Register — Intraday Intelligence & US Stocks Scanner (Swing)
 
 - **Register version:** 30.0
-- **Supersedes:** V28. V1–V28 retained as historical archives; do not overwrite/delete
+- **Supersedes:** V29. V1–V29 retained as historical archives; do not overwrite/delete
 - **Updated:** 2026-12-06 (V30 AAPL future holdout V1 preregistered; isolated evaluator and 12 tests verified; IN-024 remains in progress)
 - **Created:** 2026-12-06
 - **Policy:** Append-only task history. Never delete rows. Update status and append dated notes; preserve prior decisions and evidence.
