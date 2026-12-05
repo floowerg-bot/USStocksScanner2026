@@ -1605,74 +1605,137 @@ def update_recommendation_prices():
 # EXTEND RECOMMENDATION
 # ==========================================================
 
+def recommendation_extension_conditions(df):
+    """
+    Strict extension gate:
+    - Completed daily data only.
+    - Price > EMA20 > EMA50.
+    - RSI between 50 and 68 inclusive.
+    - MACD above its signal line.
+    - Latest completed volume >= 80% of prior 20-session average.
+    """
+    if df is None or df.empty or len(df) < 55:
+        return False
+
+    try:
+        close = pd.to_numeric(df["Close"], errors="coerce").dropna()
+        volume = pd.to_numeric(df["Volume"], errors="coerce")
+
+        if len(close) < 55 or len(volume) < 21:
+            return False
+
+        ema20 = close.ewm(span=20, adjust=False).mean()
+        ema50 = close.ewm(span=50, adjust=False).mean()
+
+        rsi_values = calculate_rsi(close)
+        rsi = float(rsi_values.iloc[-1])
+
+        macd_line = (
+            close.ewm(span=12, adjust=False).mean()
+            - close.ewm(span=26, adjust=False).mean()
+        )
+        macd_signal = macd_line.ewm(
+            span=9,
+            adjust=False
+        ).mean()
+
+        latest_volume = float(volume.iloc[-1])
+        average_volume = float(volume.iloc[-21:-1].mean())
+
+        values = (
+            float(close.iloc[-1]),
+            float(ema20.iloc[-1]),
+            float(ema50.iloc[-1]),
+            rsi,
+            float(macd_line.iloc[-1]),
+            float(macd_signal.iloc[-1]),
+            latest_volume,
+            average_volume,
+        )
+
+        if not all(pd.notna(value) and value == value and abs(value) != float("inf") for value in values):
+            return False
+
+        if average_volume <= 0 or latest_volume < 0:
+            return False
+
+        volume_ratio = latest_volume / average_volume
+
+        return (
+            values[0] > values[1] > values[2]
+            and 50 <= rsi <= 68
+            and values[4] > values[5]
+            and volume_ratio >= 0.80
+        )
+
+    except (KeyError, TypeError, ValueError, IndexError):
+        logger.exception("Could not evaluate recommendation extension conditions")
+        return False
+
+
 def extend_recommendation(symbol):
-    symbol = symbol.upper()
+    symbol = str(symbol).upper().strip()
 
     record = active_recommendation(symbol)
 
     if not record:
         return False, "لا توجد توصية نشطة لهذا السهم."
 
-    if int(record.get("extension_count", 0)) >= 1:
+    if int(record.get("extension_count", 0)) >= 1 or record.get("extended"):
         return False, "تم تمديد هذه التوصية مسبقاً."
 
     try:
+        current_validity = int(
+            record.get(
+                "valid_trading_days",
+                record.get("validity_days", DEFAULT_VALIDITY_DAYS)
+            )
+        )
+        current_validity = max(1, min(current_validity, MAX_VALIDITY_DAYS))
+
+        entry_day = (
+            record.get("entry_session")
+            or pd.Timestamp(record["created_at"]).date().isoformat()
+        )
+        today = datetime.now(NY).date().isoformat()
+        elapsed = max(
+            int(record.get("trading_days_elapsed", 0)),
+            trading_days_between(entry_day, today)
+        )
+
+        if elapsed >= current_validity:
+            return False, "انتهت صلاحية التوصية ولا يمكن تمديدها."
+
+        if current_validity >= MAX_VALIDITY_DAYS:
+            return False, "وصلت التوصية إلى الحد الأقصى للصلاحية."
+
         df = download_history(
             symbol, period="3mo", interval="1d", auto_adjust=True
         )
-
         df = normalize_data(df)
 
-        if df is None or len(df) < 50:
+        if df is None or df.empty:
             return False, "البيانات الفنية غير كافية."
 
         df = get_completed_data(df)
 
-        close = df["Close"].astype(float)
+        if not recommendation_extension_conditions(df):
+            return False, "شروط التمديد الفنية غير مكتملة (الاتجاه، RSI، MACD، أو الحجم)."
 
-        ema20 = close.ewm(
-            span=20,
-            adjust=False
-        ).mean().iloc[-1]
-
-        ema50 = close.ewm(
-            span=50,
-            adjust=False
-        ).mean().iloc[-1]
-
-        rsi = calculate_rsi(close).iloc[-1]
-
-        if not (
-            float(close.iloc[-1]) > float(ema20)
-            and float(ema20) > float(ema50)
-            and 45 <= float(rsi) <= 70
-        ):
-            return False, "شروط التمديد الفنية غير مكتملة."
-
-        elapsed = int(
-            record.get("trading_days_elapsed", 0)
-        )
-
-        record["validity_days"] = 10
-        record["valid_trading_days"] = 10
-        record["days_remaining"] = max(0, 10 - elapsed)
-
+        record["validity_days"] = MAX_VALIDITY_DAYS
+        record["valid_trading_days"] = MAX_VALIDITY_DAYS
+        record["trading_days_elapsed"] = elapsed
+        record["days_remaining"] = max(0, MAX_VALIDITY_DAYS - elapsed)
         record["extended"] = True
         record["extension_count"] = 1
-
-        record["extension_checked_at"] = (
-            datetime.now(timezone.utc).isoformat()
-        )
-
-        record["updated_at"] = (
-            datetime.now(timezone.utc).isoformat()
-        )
+        record["extension_checked_at"] = datetime.now(timezone.utc).isoformat()
+        record["updated_at"] = datetime.now(timezone.utc).isoformat()
 
         save_recommendation(record)
 
         return True, (
             "تم تمديد التوصية إلى 10 جلسات تداول "
-            "بعد تحقق الشروط الفنية."
+            "بعد تحقق جميع الشروط الفنية."
         )
 
     except Exception:
