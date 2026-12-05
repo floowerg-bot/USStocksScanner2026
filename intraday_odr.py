@@ -11,6 +11,15 @@ UTC = ZoneInfo("UTC")
 TABLE = "intraday_odr_observations"
 DATA_URL = os.getenv("ALPACA_DATA_URL", "https://data.alpaca.markets").rstrip("/")
 FEED = os.getenv("ALPACA_DATA_FEED", "iex").strip().lower()
+
+
+def _resolve_feed(feed=None):
+    value = str(feed if feed is not None else FEED).strip().lower()
+    if value not in {"iex", "sip"}:
+        raise ValueError("feed must be either 'iex' or 'sip'")
+    return value
+
+
 PAGE_LIMIT = 10000
 MAX_PAGES = 20
 HISTORY_DAYS = 183
@@ -53,7 +62,7 @@ def _frame(bars):
     return df.sort_values("Timestamp").drop_duplicates("Timestamp", keep="last").set_index("Timestamp")[required[:-1]].sort_index()
 
 
-def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_PAGES, progress_callback=None):
+def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_PAGES, progress_callback=None, feed=None):
     """Paginated historical 1-minute bars; fails closed on pagination gaps."""
     symbol = str(symbol).strip().upper()
     if not symbol or not symbol.replace(".", "").replace("-", "").isalnum():
@@ -63,9 +72,10 @@ def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_P
         raise ValueError("Timezone-aware start/end with start < end required")
     if not 1 <= int(page_limit) <= PAGE_LIMIT:
         raise ValueError("page_limit must be 1..10000")
+    selected_feed = _resolve_feed(feed)
     params = {"timeframe":"1Min","start":start.tz_convert("UTC").isoformat().replace("+00:00","Z"),
               "end":end.tz_convert("UTC").isoformat().replace("+00:00","Z"),
-              "limit":int(page_limit),"feed":FEED,"adjustment":"raw","sort":"asc"}
+              "limit":int(page_limit),"feed":selected_feed,"adjustment":"raw","sort":"asc"}
     url = f"{DATA_URL}/v2/stocks/{symbol}/bars"
     bars, tokens, pages = [], set(), 0
     while True:
@@ -103,15 +113,15 @@ def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_P
     df = _frame(bars)
     if not df.empty:
         df = df[(df.index >= start.tz_convert("UTC")) & (df.index < end.tz_convert("UTC"))]
-    return df, {"symbol":symbol,"feed":FEED,"pages":pages,"bars":len(df),
+    return df, {"symbol":symbol,"feed":selected_feed,"pages":pages,"bars":len(df),
                 "first_bar":df.index[0].isoformat() if len(df) else None,
                 "last_bar":df.index[-1].isoformat() if len(df) else None}
 
 
-def fetch_alpaca_1m_history(symbol, now=None, days=HISTORY_DAYS, progress_callback=None):
+def fetch_alpaca_1m_history(symbol, now=None, days=HISTORY_DAYS, progress_callback=None, feed=None):
     end = pd.Timestamp(_ny(now))
     start = end - pd.Timedelta(days=int(days))
-    df, diag = fetch_alpaca_bars(symbol, start, end, progress_callback=progress_callback)
+    df, diag = fetch_alpaca_bars(symbol, start, end, progress_callback=progress_callback, feed=feed)
     if not df.empty:
         ny = df.index.tz_convert(NY)
         mins = ny.hour * 60 + ny.minute
@@ -412,8 +422,65 @@ def format_odr_alert(obs):
     return "\n".join(lines)
 
 
-def backtest_odr_symbol(symbol, frame):
-    """Six-month simulation: 5-minute decision cadence, next-bar-open entry, costs and conservative exits."""
+def _simulate_odr_exit(day, entry_i, entry_fill, stop, target, cost_rate, max_bars=None):
+    """Replay one exit policy on the same entry; stop wins when stop and target touch together."""
+    status = "EXPIRED"
+    exit_raw = float(day.Close.iloc[-1])
+    exit_i = len(day) - 1
+    final_i = len(day) - 1
+    if max_bars is not None:
+        final_i = min(final_i, entry_i + int(max_bars) - 1)
+    for j in range(entry_i, final_i + 1):
+        bar = day.iloc[j]
+        if float(bar.Low) <= stop:
+            status, exit_raw, exit_i = "STOP_HIT", float(stop), j
+            break
+        if float(bar.High) >= target:
+            status, exit_raw, exit_i = "TARGET_HIT", float(target), j
+            break
+        if max_bars is not None and j - entry_i + 1 >= int(max_bars):
+            status, exit_raw, exit_i = "TIME_EXIT", float(bar.Close), j
+            break
+    if status == "EXPIRED" and max_bars is not None and final_i < len(day) - 1:
+        status, exit_raw, exit_i = "TIME_EXIT", float(day.Close.iloc[final_i]), final_i
+    exit_fill = exit_raw * (1 - cost_rate)
+    net_return = (exit_fill / float(entry_fill) - 1) * 100
+    window = day.iloc[entry_i:exit_i + 1]
+    mfe = (float(window.High.max()) / float(entry_fill) - 1) * 100
+    mae = (float(window.Low.min()) / float(entry_fill) - 1) * 100
+    return {
+        "status": status,
+        "return_pct": round(net_return, 5),
+        "mfe_pct": round(mfe, 5),
+        "mae_pct": round(mae, 5),
+        "bars_held": exit_i - entry_i + 1,
+    }
+
+
+def _summarize_odr_exit_variants(variant_trades):
+    summary = {}
+    for name, trades in variant_trades.items():
+        resolved = [x for x in trades if x["status"] in ("TARGET_HIT", "STOP_HIT")]
+        targets = sum(x["status"] == "TARGET_HIT" for x in trades)
+        stops = sum(x["status"] == "STOP_HIT" for x in trades)
+        returns = [x["return_pct"] for x in trades]
+        summary[name] = {
+            "trades": len(trades),
+            "targets": targets,
+            "stops": stops,
+            "time_exits": sum(x["status"] == "TIME_EXIT" for x in trades),
+            "expired": sum(x["status"] == "EXPIRED" for x in trades),
+            "resolved_win_rate_pct": round(targets / len(resolved) * 100, 3) if resolved else None,
+            "average_net_return_pct": round(sum(returns) / len(returns), 5) if returns else None,
+            "expectancy_resolved_pct": round(sum(x["return_pct"] for x in resolved) / len(resolved), 5) if resolved else None,
+            "average_mfe_pct": round(sum(x["mfe_pct"] for x in trades) / len(trades), 5) if trades else None,
+            "average_bars_held": round(sum(x["bars_held"] for x in trades) / len(trades), 2) if trades else None,
+        }
+    return summary
+
+
+def backtest_odr_symbol(symbol, frame, progress_callback=None):
+    """Six-month simulation with optional per-session progress; trading rules remain unchanged."""
     df=_clean(frame,history=True)
     if df is None:
         return {"symbol":symbol,"trades":[],"sessions":0,"bars":0}
@@ -424,9 +491,31 @@ def backtest_odr_symbol(symbol, frame):
     temp=df.copy()
     temp["_session"]=ny.date
     trades=[]
-    for day_date,day in temp.groupby("_session",sort=True):
+    variant_trades = {
+        "baseline": [], "target_1r": [], "target_1_25r": [], "target_1_5r": [],
+        "stop_1_25x": [], "stop_1_5x": [],
+        "time_exit_15m": [], "time_exit_30m": [], "time_exit_45m": [],
+    }
+    sessions=list(temp.groupby("_session",sort=True))
+    total_sessions=len(sessions)
+
+    def emit_session_progress(day_date, session_index):
+        if progress_callback:
+            try:
+                progress_callback({
+                    "event":"backtest_session_complete",
+                    "completed_sessions":session_index,
+                    "total_sessions":total_sessions,
+                    "current_session":str(day_date),
+                    "trades_found":len(trades),
+                })
+            except Exception:
+                log.exception("ODR backtest session progress callback failed for %s", symbol)
+
+    for session_index,(day_date,day) in enumerate(sessions,start=1):
         day=day.drop(columns=["_session"])
         if len(day)<20:
+            emit_session_progress(day_date,session_index)
             continue
         signal=None
         signal_i=None
@@ -452,6 +541,7 @@ def backtest_odr_symbol(symbol, frame):
             stop,target=candidate_stop,candidate_target
             break
         if signal is None:
+            emit_session_progress(day_date,session_index)
             continue
         status="EXPIRED"
         exit_raw=float(day.Close.iloc[-1])
@@ -487,7 +577,25 @@ def backtest_odr_symbol(symbol, frame):
             "score":signal.get("score"),
             "confidence_bucket":("70-79" if signal.get("score",0)<80 else "80-89" if signal.get("score",0)<90 else "90-100"),
         })
+        risk = entry_fill - stop
+        variant_specs = {
+            "baseline": (stop, target, None),
+            "target_1r": (stop, entry_fill + risk, None),
+            "target_1_25r": (stop, entry_fill + 1.25 * risk, None),
+            "target_1_5r": (stop, entry_fill + 1.5 * risk, None),
+            "stop_1_25x": (entry_fill - 1.25 * risk, target, None),
+            "stop_1_5x": (entry_fill - 1.5 * risk, target, None),
+            "time_exit_15m": (stop, target, 15),
+            "time_exit_30m": (stop, target, 30),
+            "time_exit_45m": (stop, target, 45),
+        }
+        for variant_name, (variant_stop, variant_target, max_bars) in variant_specs.items():
+            variant_trades[variant_name].append(
+                _simulate_odr_exit(day, entry_i, entry_fill, variant_stop, variant_target, cost_rate, max_bars)
+            )
+        emit_session_progress(day_date,session_index)
     return {"symbol":symbol,"trades":trades,
+            "exit_variant_analysis":_summarize_odr_exit_variants(variant_trades),
             "sessions":int(temp["_session"].nunique()),"bars":len(df)}
 
 
@@ -517,8 +625,50 @@ def get_odr_backtest_symbol(job_id, symbol):
     return None if not row else {"status":row[0],"coverage":row[1],"result":row[2],"updated_at":row[3]}
 
 
-def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
-    """Run the unchanged ODR simulation and optionally report per-symbol progress."""
+def _merge_odr_exit_variant_summaries(per_symbol_results):
+    names = (
+        "baseline", "target_1r", "target_1_25r", "target_1_5r",
+        "stop_1_25x", "stop_1_5x",
+        "time_exit_15m", "time_exit_30m", "time_exit_45m",
+    )
+    merged = {}
+    for name in names:
+        parts = [x.get("exit_variant_analysis", {}).get(name, {}) for x in per_symbol_results]
+        trades = sum(int(x.get("trades", 0)) for x in parts)
+        resolved = sum(int(x.get("targets", 0)) + int(x.get("stops", 0)) for x in parts)
+        targets = sum(int(x.get("targets", 0)) for x in parts)
+        def weighted(field, weight_field):
+            values = [(float(x[field]), int(x.get(weight_field, 0))) for x in parts
+                      if x.get(field) is not None and int(x.get(weight_field, 0)) > 0]
+            denom = sum(w for _, w in values)
+            return round(sum(v * w for v, w in values) / denom, 5) if denom else None
+        merged[name] = {
+            "trades": trades,
+            "targets": targets,
+            "stops": sum(int(x.get("stops", 0)) for x in parts),
+            "time_exits": sum(int(x.get("time_exits", 0)) for x in parts),
+            "expired": sum(int(x.get("expired", 0)) for x in parts),
+            "resolved_win_rate_pct": round(targets / resolved * 100, 3) if resolved else None,
+            "average_net_return_pct": weighted("average_net_return_pct", "trades"),
+            "expectancy_resolved_pct": None,
+            "average_mfe_pct": weighted("average_mfe_pct", "trades"),
+            "average_bars_held": weighted("average_bars_held", "trades"),
+        }
+        expectancy_parts = [
+            (x.get("expectancy_resolved_pct"), int(x.get("targets", 0)) + int(x.get("stops", 0)))
+            for x in parts if x.get("expectancy_resolved_pct") is not None
+            and int(x.get("targets", 0)) + int(x.get("stops", 0)) > 0
+        ]
+        denom = sum(w for _, w in expectancy_parts)
+        merged[name]["expectancy_resolved_pct"] = (
+            round(sum(float(v) * w for v, w in expectancy_parts) / denom, 5) if denom else None
+        )
+    return merged
+
+
+def run_odr_six_month_backtest(symbols, now=None, progress_callback=None, feed=None):
+    """Run the unchanged ODR simulation with an explicitly selectable historical feed."""
+    selected_feed = _resolve_feed(feed)
     now=_ny(now)
     symbols=list(dict.fromkeys(str(s).strip().upper() for s in symbols if s))[:30]
     per,errors=[],[]
@@ -540,14 +690,25 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
                 progress_callback=(lambda event: progress_callback({
                     **event,"completed":index-1,"total":total,"current_symbol":symbol,
                     "phase":"history_download","coverage_ok":False,"symbol_trades":0
-                })) if progress_callback else None
+                })) if progress_callback else None,
+                feed=selected_feed,
             )
             coverage_ok=bool(coverage.get("coverage_complete"))
             if not coverage_ok:
                 errors.append(coverage)
                 symbol_error=coverage.get("error") or "Insufficient six-month coverage"
             else:
-                result=backtest_odr_symbol(symbol,frame)
+                def on_backtest_progress(event):
+                    if progress_callback:
+                        progress_callback({
+                            **event,"completed":index-1,"total":total,
+                            "current_symbol":symbol,"phase":"backtest",
+                            "coverage_ok":True,"symbol_trades":event.get("trades_found",0),
+                        })
+                result=backtest_odr_symbol(
+                    symbol,frame,
+                    progress_callback=on_backtest_progress if progress_callback else None,
+                )
                 result["coverage"]=coverage
                 per.append(result)
                 symbol_trades=len(result.get("trades",[]))
@@ -595,7 +756,7 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
         }
     return {
         "success":bool(per) and not errors,
-        "period_days":HISTORY_DAYS,"feed":FEED,
+        "period_days":HISTORY_DAYS,"feed":selected_feed,
         "symbols_requested":len(symbols),"symbols_backtested":len(per),
         "coverage_errors":errors,
         "total_trades":len(trades),"resolved_trades":len(resolved),
@@ -609,6 +770,7 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
         "average_mae_pct":round(sum(mae)/len(mae),5) if mae else None,
         "average_time_to_target_minutes":round(sum(target_times)/len(target_times),2) if target_times else None,
         "confidence_breakdown":confidence,
+        "exit_variant_analysis":_merge_odr_exit_variant_summaries(per),
         "slippage_bps_per_side":SLIPPAGE_BPS,
         "fee_bps_per_side":FEE_BPS,
         "trades":trades,"per_symbol":per,
@@ -620,6 +782,7 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
             "same_bar_target_stop":"STOP_HIT takes precedence",
             "failed_signal_proxy":"STOP_HIT rate among resolved confirmations; not a claim about every false WATCH",
             "unresolved":"Expired at session close and excluded from resolved win rate",
+            "exit_variants":"Exploratory paired replay on identical confirmed entries: baseline, 1R/1.25R/1.5R targets, 1.25x/1.5x wider structural stop distances, and 15/30/45-minute time exits. Entry signals are unchanged; stop takes precedence when stop and target touch in the same 1m bar. These are diagnostic scenarios, not approved strategy changes.",
         },
         "execution_mode":"READ_ONLY","orders_submitted":0,
     }

@@ -60,6 +60,7 @@ from intraday_odr import (
     save_odr_backtest_symbol,
 )
 from intraday_state import initialize_intraday_state
+from intraday_tasks import initialize_task_store, create_task, update_task_progress, finish_task
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
@@ -416,14 +417,22 @@ def handle_telegram_message(message):
         if not TELEGRAM_OWNER_ID or str(chat_id) != str(TELEGRAM_OWNER_ID):
             send_telegram_message("⛔ هذا الأمر متاح للمالك فقط.", chat_id=chat_id)
             return
-        parts = text.split(maxsplit=1)
+        parts = text.split(maxsplit=2)
+        feed = os.getenv("ALPACA_DATA_FEED", "iex").strip().lower()
+        symbols_text = parts[1] if len(parts) > 1 else ""
+        if symbols_text.lower() in ("iex", "sip"):
+            feed = symbols_text.lower()
+            symbols_text = parts[2] if len(parts) > 2 else ""
+        if feed not in ("iex", "sip"):
+            send_telegram_message("إعداد مصدر بيانات ODR غير صالح؛ استخدم iex أو sip.", chat_id=chat_id)
+            return
         symbols = (
-            [item.strip().upper() for item in parts[1].replace(";", ",").split(",") if item.strip()]
-            if len(parts) > 1 else list(DEFAULT_SYMBOLS)
+            [item.strip().upper() for item in symbols_text.replace(";", ",").split(",") if item.strip()]
+            if symbols_text else list(DEFAULT_SYMBOLS)
         )
         symbols = list(dict.fromkeys(symbols))
         if not symbols or len(symbols) > 30:
-            send_telegram_message("استخدم: /odr_backtest AAPL,NVDA,TSLA (حد أقصى 30 سهماً).", chat_id=chat_id)
+            send_telegram_message("استخدم: /odr_backtest sip AAPL,NVDA,TSLA أو /odr_backtest sip (كل الأسهم).", chat_id=chat_id)
             return
         with ODR_BACKTEST_LOCK:
             active_job = next(
@@ -441,6 +450,7 @@ def handle_telegram_message(message):
             ODR_BACKTEST_JOBS[job_id] = {
                 "status": "running",
                 "symbols": symbols,
+                "feed": feed,
                 "started_at": datetime.now(NEW_YORK).isoformat(),
                 "updated_at": datetime.now(NEW_YORK).isoformat(),
                 "progress": {
@@ -449,19 +459,37 @@ def handle_telegram_message(message):
                     "coverage_ok_count": 0, "coverage_gap_count": 0,
                 },
             }
+        try:
+            create_task(job_id, "Intraday", "ODR_SIX_MONTH_BACKTEST", symbols, feed=feed)
+        except Exception:
+            logger.exception("Unable to persist ODR task before starting job=%s", job_id)
+            with ODR_BACKTEST_LOCK:
+                ODR_BACKTEST_JOBS.pop(job_id, None)
+            send_telegram_message("❌ لم يبدأ الاختبار: تعذر تسجيل المهمة في Neon.", chat_id=chat_id)
+            return
         worker = threading.Thread(
             target=_run_odr_backtest_job,
-            args=(job_id, symbols),
+            args=(job_id, symbols, feed),
             name="odr-telegram-backtest",
             daemon=True,
         )
         worker.start()
+        if symbols == list(DEFAULT_SYMBOLS):
+            scope_label = f"نطاق الاختبار: السوق بالكامل ({len(symbols)} سهم)"
+        elif len(symbols) == 1:
+            scope_label = f"السهم المحدد: {symbols[0]}"
+        else:
+            scope_label = "الأسهم المحددة: " + ", ".join(symbols)
         send_telegram_message(
-            "🧪 بدأ اختبار ODR لآخر 6 أشهر.\n"
+            "🧪 بدأ اختبار ODR التاريخي لآخر 6 أشهر.\n"
+            f"{scope_label}\n"
             f"عدد الأسهم: {len(symbols)}\n"
-            f"Job: {job_id}\n"
-            "سأرسل لك النتائج هنا عند الانتهاء. لا توجد أوامر تداول.",
+            f"Feed: {feed.upper()}\n"
+            f"الرقم المرجعي: <code>{job_id}</code>\n"
+            "📩 عند الاكتمال أرسل الرقم المرجعي إلى ChatGPT لاسترجاع التقرير الكامل.\n"
+            "🔒 محاكاة تاريخية فقط — لا توجد أوامر تداول فعلية.",
             chat_id=chat_id,
+            parse_mode="HTML",
         )
         return
 
@@ -495,6 +523,8 @@ def handle_telegram_message(message):
             f"المرحلة: {progress.get('phase', 'N/A')}\n"
             f"صفحة البيانات: {progress.get('page', '-')} | الصفحات المستلمة: {progress.get('pages_received', 0)}\n"
             f"الشموع المستلمة: {progress.get('bars_received', 0)}\n"
+            f"جلسات الاختبار للسهم الحالي: {progress.get('sessions_completed', 0)}/{progress.get('sessions_total', 0)}\n"
+            f"آخر جلسة: {progress.get('current_session', 'N/A')}\n"
             f"آخر تحديث: {job.get('updated_at', 'N/A')}\n"
             f"Job: {job_id}",
             chat_id=chat_id,
@@ -1173,6 +1203,7 @@ def send_telegram_message(
     message,
     chat_id=None,
     reply_markup=None,
+    parse_mode=None,
 ):
     if not TELEGRAM_BOT_TOKEN:
         logger.error("Telegram bot token is missing.")
@@ -1195,6 +1226,8 @@ def send_telegram_message(
 
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
+    if parse_mode is not None:
+        payload["parse_mode"] = parse_mode
 
     try:
         response = requests.post(
@@ -1991,7 +2024,7 @@ def send_intraday_daily_report():
     if not finalized:
         message = (
             "⏳ LIVE SNAPSHOT — السوق لم يُغلق بعد؛ "
-            "التوصيات النشطة لم تُنهَ صلاحيتها.\\n\\n"
+            "التوصيات النشطة لم تُنهَ صلاحيتها.\n\n"
             + message
         )
 
@@ -2026,10 +2059,10 @@ def send_intraday_daily_report():
             f"{total} recs | Targets {targets} | Stops {stops} | Success {rate}"
         )
 
-    message += "\\n\\n" + "\\n".join(
+    message += "\n\n" + "\n".join(
         _recommendation_details_text(session_date, report_time=now)
     )
-    message += "\\n" + "\\n".join(rolling_sections)
+    message += "\n" + "\n".join(rolling_sections)
 
     photo_sent = False
     try:
@@ -2252,7 +2285,7 @@ def odr_history():
         return jsonify({"success": False, "error": str(exc)[:400]}), 500
 
 
-def _run_odr_backtest_job(job_id, symbols):
+def _run_odr_backtest_job(job_id, symbols, feed):
     def on_progress(update):
         now_text = datetime.now(NEW_YORK).isoformat()
         event = update.get("event", "symbol_complete")
@@ -2275,6 +2308,10 @@ def _run_odr_backtest_job(job_id, symbols):
             progress["total"] = update.get("total", progress.get("total", len(job.get("symbols", []))))
             progress["current_symbol"] = update.get("current_symbol", progress.get("current_symbol"))
             progress["phase"] = update.get("phase", progress.get("phase", "starting"))
+            if event == "backtest_session_complete":
+                progress["sessions_completed"] = update.get("completed_sessions", 0)
+                progress["sessions_total"] = update.get("total_sessions", 0)
+                progress["current_session"] = update.get("current_session")
             if event == "symbol_started":
                 progress["page"] = 0
                 progress["pages_received"] = 0
@@ -2292,22 +2329,25 @@ def _run_odr_backtest_job(job_id, symbols):
                 progress["phase"] = "symbol_complete"
             job["progress"] = progress
             job["updated_at"] = now_text
+        try:
+            update_task_progress(job_id, progress, status="running")
+        except Exception:
+            logger.exception("ODR task progress persistence failed job=%s", job_id)
         logger.info("ODR activity job=%s event=%s symbol=%s page=%s pages=%s bars=%s",
                     job_id, event, update.get("current_symbol"), update.get("page"),
                     update.get("pages_received"), update.get("bars_received"))
-        if event == "symbol_complete" and (
-            update.get("completed") == 1 or update.get("completed") % 5 == 0
-            or update.get("completed") == update.get("total")
-        ):
+        if event == "symbol_complete":
             send_telegram_message(
-                f"⏳ ODR progress: {update['completed']}/{update['total']} stocks\n"
-                f"Current: {update['current_symbol']}\n"
-                f"Coverage OK: {progress['coverage_ok_count']} | Gaps: {progress['coverage_gap_count']}\n"
-                f"Job: {job_id}",
+                f"⏳ تقدم اختبار ODR — {update['completed']}/{update['total']}\n"
+                f"السهم المكتمل: {update['current_symbol']}\n"
+                f"التغطية: {'مكتملة' if update.get('coverage_ok') else 'غير مكتملة'}\n"
+                f"الصفقات المسجلة: {update.get('symbol_trades', 0)}\n"
+                f"الرقم المرجعي: <code>{job_id}</code>",
                 chat_id=TELEGRAM_CHAT_ID,
+                parse_mode="HTML",
             )
     try:
-        result = run_odr_six_month_backtest(symbols, progress_callback=on_progress)
+        result = run_odr_six_month_backtest(symbols, progress_callback=on_progress, feed=feed)
         status = "completed" if result.get("success") else "completed_with_coverage_gaps"
         with ODR_BACKTEST_LOCK:
             previous = ODR_BACKTEST_JOBS.get(job_id, {})
@@ -2315,6 +2355,7 @@ def _run_odr_backtest_job(job_id, symbols):
                 **previous, "status": status, "result": result,
                 "updated_at": datetime.now(NEW_YORK).isoformat(),
             }
+        finish_task(job_id, status, result=result)
         win_rate = result.get("win_rate_pct")
         expectancy = result.get("expectancy_pct_per_trade")
         average = result.get("average_return_pct")
@@ -2352,7 +2393,23 @@ def _run_odr_backtest_job(job_id, symbols):
             lines.append("Coverage notes:")
             for item in result["coverage_errors"][:3]:
                 lines.append(str(item.get("symbol", "N/A")) + ": " + str(item.get("error", "Insufficient six-month coverage")))
-        send_telegram_message("\n".join(lines), chat_id=TELEGRAM_CHAT_ID)
+        if symbols == list(DEFAULT_SYMBOLS):
+            completion_scope = f"نطاق السوق بالكامل ({len(symbols)} سهم)"
+        elif len(symbols) == 1:
+            completion_scope = f"السهم: {symbols[0]}"
+        else:
+            completion_scope = "الأسهم: " + ", ".join(symbols)
+        send_telegram_message(
+            "✅ اكتمل اختبار ODR التاريخي.\n"
+            f"{completion_scope}\n"
+            f"الحالة: {status}\n"
+            "الرقم المرجعي:\n"
+            f"<code>{job_id}</code>\n"
+            "📩 انسخ الرقم المرجعي وأرسله إلى ChatGPT لاسترجاع التقرير الكامل.\n"
+            "🔒 محاكاة فقط — لا توجد أوامر تداول.",
+            chat_id=TELEGRAM_CHAT_ID,
+            parse_mode="HTML",
+        )
     except Exception as exc:
         logger.exception("ODR six-month backtest job failed.")
         with ODR_BACKTEST_LOCK:
@@ -2361,9 +2418,22 @@ def _run_odr_backtest_job(job_id, symbols):
                 **previous, "status": "failed", "error": str(exc)[:500],
                 "updated_at": datetime.now(NEW_YORK).isoformat(),
             }
+        try:
+            finish_task(job_id, "failed", error=str(exc)[:500])
+        except Exception:
+            logger.exception("ODR failed task status could not be persisted job=%s", job_id)
+        if len(symbols) == 1:
+            failure_scope = f"السهم: {symbols[0]}"
+        else:
+            failure_scope = "الأسهم: " + ", ".join(symbols)
         send_telegram_message(
-            "❌ تعذر إكمال اختبار ODR. راجع سجل Render.\n" + str(exc)[:300],
+            "❌ تعذر إكمال اختبار ODR.\n"
+            f"{failure_scope}\n"
+            "الحالة: Failed\n"
+            "الرقم المرجعي:\n"
+            f"<code>{job_id}</code>",
             chat_id=TELEGRAM_CHAT_ID,
+            parse_mode="HTML",
         )
 
 
@@ -2380,6 +2450,9 @@ def odr_backtest():
         return jsonify({"success": False, "error": "symbols must be a non-empty list."}), 400
     if len(symbols) > 30:
         return jsonify({"success": False, "error": "Maximum 30 symbols per backtest."}), 400
+    feed = str(payload.get("feed") or os.getenv("ALPACA_DATA_FEED", "iex")).strip().lower()
+    if feed not in ("iex", "sip"):
+        return jsonify({"success": False, "error": "feed must be either iex or sip."}), 400
     with ODR_BACKTEST_LOCK:
         for existing_id, job in ODR_BACKTEST_JOBS.items():
             if job.get("status") in ("queued", "running"):
@@ -2390,11 +2463,12 @@ def odr_backtest():
         job_id = uuid.uuid4().hex
         ODR_BACKTEST_JOBS[job_id] = {
             "status": "running", "symbols": [str(s).upper() for s in symbols],
+            "feed": feed,
             "started_at": datetime.now(NEW_YORK).isoformat(),
         }
     worker = threading.Thread(
         target=_run_odr_backtest_job,
-        args=(job_id, symbols),
+        args=(job_id, symbols, feed),
         name="odr-six-month-backtest",
         daemon=True,
     )
@@ -2402,6 +2476,7 @@ def odr_backtest():
     return jsonify({
         "success": True, "status": "running", "job_id": job_id,
         "symbols_requested": len(symbols),
+        "feed": feed,
         "status_url": "/intraday/odr/backtest/" + job_id,
     }), 202
 
@@ -2638,6 +2713,12 @@ try:
 except Exception:
     logger.exception("Intraday state initialization failed.")
 
+
+try:
+    task_store_result = initialize_task_store()
+    logger.info("Task store initialization: %s", task_store_result)
+except Exception:
+    logger.exception("Task store initialization failed.")
 
 try:
     odr_storage_result = initialize_odr_storage()
