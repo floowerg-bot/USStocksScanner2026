@@ -9,7 +9,7 @@
 
 | المرجع | الملف | الغرض |
 |---|---|---|
-| الجدول الرئيسي التراكمي الحالي | [MASTER_TASK_REGISTER_V30.md](MASTER_TASK_REGISTER_V30.md) | أحدث جدول موحد، مع بروتوكول AAPL Future Holdout V1 |
+| الجدول الرئيسي التراكمي الحالي | [MASTER_TASK_REGISTER_V31.md](MASTER_TASK_REGISTER_V31.md) | أحدث جدول موحد، مع نتائج تصحيح Holm لعائلة V5 ذات 60 تركيبة |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V29.md](MASTER_TASK_REGISTER_V29.md) | نسخة V29 محفوظة دون تعديل، وتتضمن تدقيق مؤشرات AAPL V5 |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V27.md](MASTER_TASK_REGISTER_V27.md) | سجل V27 مع نتائج V3 المؤكدة |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V23.md](MASTER_TASK_REGISTER_V23.md) | نسخة V23 محفوظة دون تعديل |
@@ -30,7 +30,7 @@
 | هندسة ODR | [ODR_ENGINEERING_ARCHITECTURE.md](intraday/ODR_ENGINEERING_ARCHITECTURE.md) | حدود التحقق والبنية الموثقة لوحدة ODR |
 | هندسة Swing | [SWING_ENGINEERING_ARCHITECTURE.md](swing/SWING_ENGINEERING_ARCHITECTURE.md) | بنية بوت Swing ودورة التوصيات |
 | Intraday Intelligence | [INTRADAY_PROJECT_REGISTER.md](intraday/INTRADAY_PROJECT_REGISTER.md) | سجل البوت اللحظي |
-| ODR | [ODR_PROJECT_REGISTER_V1.13.md](intraday/ODR_PROJECT_REGISTER_V1.12.md) | أحدث سجل ODR وبروتوكول الاختبار التأكيدي |
+| ODR | [ODR_PROJECT_REGISTER_V1.13.md](intraday/ODR_PROJECT_REGISTER_V1.13.md) | أحدث سجل ODR ونتائج تصحيح تعدد الاختبارات |
 | Swing / US Stocks Scanner | [SWING_PROJECT_REGISTER.md](swing/SWING_PROJECT_REGISTER.md) | سجل بوت السوينغ |
 | COMEX Gold & Silver Swing | يضاف سجل مستقل عند بدء التنفيذ | مشروع مخطط |
 
@@ -78,6 +78,7 @@
 ## تحديث 2.8 — AAPL V5 multiple-testing
 
 - الجدول التراكمي الحالي: [Master Task Register V31](MASTER_TASK_REGISTER_V31.md).
+- تقرير Holm discovery: [AAPL Discovery Multiple Testing V1](intraday/AAPL_DISCOVERY_MULTIPLE_TESTING_V1.md).
 - سجل ODR الحالي: [ODR Project Register V1.13](intraday/ODR_PROJECT_REGISTER_V1.13.md).
 - تقرير التصحيح الإحصائي: [AAPL Discovery Multiple Testing V1](intraday/AAPL_DISCOVERY_MULTIPLE_TESTING_V1.md).
 - CI run 47576707110 نجح مع 15 اختباراً ورفع artifact 15956980274.
