@@ -63,9 +63,12 @@ class ODRTests(unittest.TestCase):
         coverage={"coverage_complete":True,"symbol":"TEST","sessions_found":150}
         with patch("intraday_odr.fetch_alpaca_1m_history", return_value=(frame,coverage)), patch("intraday_odr.backtest_odr_symbol", return_value={"symbol":"TEST","trades":[],"sessions":1,"bars":25}):
             result=odr.run_odr_six_month_backtest(["AAA","BBB"], progress_callback=progress.append)
-        self.assertEqual([item["completed"] for item in progress],[1,2])
-        self.assertEqual([item["current_symbol"] for item in progress],["AAA","BBB"])
-        self.assertTrue(all(item["coverage_ok"] for item in progress))
+        completed=[item for item in progress if item.get("event")=="symbol_complete"]
+        started=[item for item in progress if item.get("event")=="symbol_started"]
+        self.assertEqual([item["completed"] for item in completed],[1,2])
+        self.assertEqual([item["current_symbol"] for item in completed],["AAA","BBB"])
+        self.assertEqual([item["current_symbol"] for item in started],["AAA","BBB"])
+        self.assertTrue(all(item["coverage_ok"] for item in completed))
         self.assertEqual(result["symbols_backtested"],2)
 
     def test_watch_state_detects_stabilized_opening_dip(self):
@@ -85,10 +88,13 @@ class ODRTests(unittest.TestCase):
         second=Mock()
         second.json.return_value={"bars":[{"t":"2026-11-02T14:31:00Z","o":100,"h":100.2,"l":99.95,"c":100.1,"v":1200}]}
         mock_get.side_effect=[first,second]
-        frame,diag=odr.fetch_alpaca_bars("AAPL",pd.Timestamp("2026-11-02T14:30:00Z"),pd.Timestamp("2026-11-02T14:32:00Z"),page_limit=1)
+        progress=[]
+        frame,diag=odr.fetch_alpaca_bars("AAPL",pd.Timestamp("2026-11-02T14:30:00Z"),pd.Timestamp("2026-11-02T14:32:00Z"),page_limit=1,progress_callback=progress.append)
         self.assertEqual(len(frame),2)
         self.assertEqual(diag["pages"],2)
         self.assertEqual(mock_get.call_args_list[1].kwargs["params"]["page_token"],"page-2")
+        self.assertEqual([x["event"] for x in progress],["page_started","page_received","page_started","page_received"])
+        self.assertEqual(progress[-1]["bars_received"],2)
 
     @patch("intraday_odr._headers", return_value={})
     @patch("intraday_odr.requests.get")

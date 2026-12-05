@@ -53,7 +53,7 @@ def _frame(bars):
     return df.sort_values("Timestamp").drop_duplicates("Timestamp", keep="last").set_index("Timestamp")[required[:-1]].sort_index()
 
 
-def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_PAGES):
+def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_PAGES, progress_callback=None):
     """Paginated historical 1-minute bars; fails closed on pagination gaps."""
     symbol = str(symbol).strip().upper()
     if not symbol or not symbol.replace(".", "").replace("-", "").isalnum():
@@ -69,13 +69,27 @@ def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_P
     url = f"{DATA_URL}/v2/stocks/{symbol}/bars"
     bars, tokens, pages = [], set(), 0
     while True:
-        response = requests.get(url, headers=_headers(), params=params, timeout=30)
+        page_number = pages + 1
+        started = time.monotonic()
+        if progress_callback:
+            progress_callback({"event":"page_started","symbol":symbol,"page":page_number,
+                               "pages_received":pages,"bars_received":len(bars)})
+        log.info("ODR history fetch start symbol=%s page=%s", symbol, page_number)
+        response = requests.get(url, headers=_headers(), params=params, timeout=(8, 25))
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, dict) or not isinstance(payload.get("bars", []), list):
             raise ValueError("Invalid Alpaca historical response")
-        bars.extend(payload.get("bars") or [])
+        page_bars = payload.get("bars") or []
+        bars.extend(page_bars)
         pages += 1
+        elapsed = round(time.monotonic() - started, 2)
+        log.info("ODR history page received symbol=%s page=%s page_bars=%s total_bars=%s elapsed_s=%s",
+                 symbol, pages, len(page_bars), len(bars), elapsed)
+        if progress_callback:
+            progress_callback({"event":"page_received","symbol":symbol,"page":pages,
+                               "pages_received":pages,"page_bars":len(page_bars),
+                               "bars_received":len(bars),"elapsed_seconds":elapsed})
         token = payload.get("next_page_token")
         if not token:
             break
@@ -94,10 +108,10 @@ def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_P
                 "last_bar":df.index[-1].isoformat() if len(df) else None}
 
 
-def fetch_alpaca_1m_history(symbol, now=None, days=HISTORY_DAYS):
+def fetch_alpaca_1m_history(symbol, now=None, days=HISTORY_DAYS, progress_callback=None):
     end = pd.Timestamp(_ny(now))
     start = end - pd.Timedelta(days=int(days))
-    df, diag = fetch_alpaca_bars(symbol, start, end)
+    df, diag = fetch_alpaca_bars(symbol, start, end, progress_callback=progress_callback)
     if not df.empty:
         ny = df.index.tz_convert(NY)
         mins = ny.hour * 60 + ny.minute
@@ -260,7 +274,11 @@ def initialize_odr_storage():
     CHECK(entry_price IS NULL OR target_price>entry_price))""",
     "ALTER TABLE intraday_odr_observations ADD COLUMN IF NOT EXISTS signal_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS idx_odr_session ON intraday_odr_observations(account_scope,session_date,status)",
-    "CREATE INDEX IF NOT EXISTS idx_odr_status ON intraday_odr_observations(account_scope,status,observed_at)"]
+    "CREATE INDEX IF NOT EXISTS idx_odr_status ON intraday_odr_observations(account_scope,status,observed_at)",
+    """CREATE TABLE IF NOT EXISTS intraday_odr_backtest_symbols(
+    job_id TEXT NOT NULL, symbol TEXT NOT NULL, status TEXT NOT NULL,
+    coverage JSONB NOT NULL DEFAULT '{}'::jsonb, result JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(job_id,symbol))"""]
     with state._connect() as conn:
         with conn.cursor() as cur:
             for sql in sqls: cur.execute(sql)
@@ -473,6 +491,32 @@ def backtest_odr_symbol(symbol, frame):
             "sessions":int(temp["_session"].nunique()),"bars":len(df)}
 
 
+def save_odr_backtest_symbol(job_id, symbol, status, coverage=None, result=None):
+    """Persist completed ODR backtest results per symbol across service restarts."""
+    import intraday_state as state
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO intraday_odr_backtest_symbols(job_id,symbol,status,coverage,result,updated_at)
+                VALUES(%s,%s,%s,%s::jsonb,%s::jsonb,NOW())
+                ON CONFLICT(job_id,symbol) DO UPDATE SET status=EXCLUDED.status,
+                coverage=EXCLUDED.coverage,result=EXCLUDED.result,updated_at=NOW()""",
+                (str(job_id),str(symbol).upper(),str(status),
+                 json.dumps(coverage or {},default=str),json.dumps(result or {},default=str))
+            )
+    return True
+
+
+def get_odr_backtest_symbol(job_id, symbol):
+    import intraday_state as state
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT status,coverage,result,updated_at FROM intraday_odr_backtest_symbols WHERE job_id=%s AND symbol=%s",
+                        (str(job_id),str(symbol).upper()))
+            row=cur.fetchone()
+    return None if not row else {"status":row[0],"coverage":row[1],"result":row[2],"updated_at":row[3]}
+
+
 def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
     """Run the unchanged ODR simulation and optionally report per-symbol progress."""
     now=_ny(now)
@@ -483,8 +527,21 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
         symbol_error=None
         coverage_ok=False
         symbol_trades=0
+        coverage={}
+        result=None
         try:
-            frame,coverage=fetch_alpaca_1m_history(symbol,now,HISTORY_DAYS)
+            if progress_callback:
+                progress_callback({"event":"symbol_started","completed":index-1,"total":total,
+                                   "current_symbol":symbol,"phase":"history_download",
+                                   "coverage_ok":False,"symbol_trades":0})
+            log.info("ODR backtest symbol started %s/%s symbol=%s", index, total, symbol)
+            frame,coverage=fetch_alpaca_1m_history(
+                symbol,now,HISTORY_DAYS,
+                progress_callback=(lambda event: progress_callback({
+                    **event,"completed":index-1,"total":total,"current_symbol":symbol,
+                    "phase":"history_download","coverage_ok":False,"symbol_trades":0
+                })) if progress_callback else None
+            )
             coverage_ok=bool(coverage.get("coverage_complete"))
             if not coverage_ok:
                 errors.append(coverage)
@@ -500,9 +557,13 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
             errors.append({"symbol":symbol,"error":symbol_error})
         finally:
             progress={
+                "event":"symbol_complete",
                 "completed":index,"total":total,"current_symbol":symbol,
                 "coverage_ok":coverage_ok,"symbol_trades":symbol_trades,
                 "error":symbol_error,
+                "coverage":coverage if "coverage" in locals() else {},
+                "result":result if "result" in locals() and coverage_ok else None,
+                "phase":"symbol_complete",
             }
             log.info("ODR backtest progress %s/%s symbol=%s coverage_ok=%s trades=%s error=%s",
                      index,total,symbol,coverage_ok,symbol_trades,symbol_error or "-")
