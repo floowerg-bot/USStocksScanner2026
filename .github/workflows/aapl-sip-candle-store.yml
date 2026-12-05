@@ -109,7 +109,7 @@ jobs:
               raise RuntimeError(f"Coverage failed: bars={len(df)}, sessions={sessions}, span_days={span_days}")
           
           rows = [
-              ("AAPL", "sip", row.ts.to_pydatetime(), float(row.open), float(row.high),
+              ("AAPL", "sip", "1Min", row.ts.to_pydatetime(), float(row.open),
                float(row.low), float(row.close), int(row.volume))
               for row in df.itertuples(index=False)
           ]
