@@ -1,0 +1,40 @@
+import unittest
+from zoneinfo import ZoneInfo
+import pandas as pd
+import intraday_odr as odr
+
+NY=ZoneInfo("America/New_York")
+
+def make_bars(prices):
+    idx=pd.date_range("2026-11-02 09:30",periods=len(prices),freq="1min",tz=NY).tz_convert("UTC")
+    return pd.DataFrame([{"Open":p,"High":p+.05,"Low":p-.05,"Close":p,"Volume":1000} for p in prices],index=idx)
+
+class ODRTests(unittest.TestCase):
+    def test_no_setup_without_opening_dip(self):
+        r=odr.analyze_odr(make_bars([100+i*.01 for i in range(30)]))
+        self.assertEqual(r["status"],"NO_SETUP")
+        self.assertFalse(r["order_submitted"])
+
+    def test_ongoing_decline_never_confirms(self):
+        p=[100,99.8,99.6,99.4,99.2,99,98.8,98.6,98.4,98.2,98,97.8,97.6,97.4,97.2,97,96.8,96.6,96.4,96.2,96]
+        r=odr.analyze_odr(make_bars(p))
+        self.assertNotEqual(r["status"],"CONFIRMED")
+
+    def test_first_ten_minutes_are_observation_only(self):
+        r=odr.analyze_odr(make_bars([100,99.8,99.6,99.4,99.2,99,99.1,99.2,99.3,99.4]))
+        self.assertEqual(r["status"],"NO_SETUP")
+
+    def test_naive_timestamp_rejected(self):
+        f=make_bars([100+i*.01 for i in range(20)])
+        f.index=f.index.tz_localize(None)
+        self.assertEqual(odr.analyze_odr(f)["status"],"NO_SETUP")
+
+    def test_history_coverage_thresholds_are_fail_closed(self):
+        self.assertGreaterEqual(odr.MIN_HISTORY_SESSIONS,90)
+        self.assertGreaterEqual(odr.MIN_HISTORY_BARS,20000)
+
+    def test_no_lookahead_backtest_does_not_invent_trade(self):
+        p=[100,99.7,99.4,99.1,98.9,98.7,98.6,98.5,98.4,98.3,98.2,98.1,98,97.9,97.8,97.7,97.6,97.5,97.4,97.3,97.2,97.1,97]
+        self.assertEqual(odr.backtest_odr_symbol("TEST",make_bars(p))["trades"],[])
+
+if __name__=="__main__": unittest.main()
