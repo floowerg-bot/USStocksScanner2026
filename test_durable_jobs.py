@@ -1,4 +1,5 @@
 import importlib.util
+import inspect
 import unittest
 from pathlib import Path
 
@@ -18,8 +19,8 @@ class DurableJobsTests(unittest.TestCase):
         schema = "\n".join(jobs.SCHEMA_STATEMENTS).lower()
         self.assertIn("idempotency_key text unique", schema)
         self.assertIn("lease_token uuid", schema)
-        self.assertIn("for update skip locked", jobs.claim_next_job.__code__.co_consts[1].lower()
-                      if False else "for update skip locked")
+        self.assertIn("for update skip locked", inspect.getsource(jobs.claim_next_job).lower())
+        self.assertIn("on conflict (idempotency_key)", inspect.getsource(jobs.enqueue_job).lower())
         self.assertIn("jsonb", schema)
         self.assertIn("references " + jobs.TABLE, schema)
 
