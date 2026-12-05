@@ -1,0 +1,1101 @@
+# Master Task Register — Intraday Intelligence & US Stocks Scanner (Swing)
+
+- **Register version:** 19.0
+- **Supersedes:** V18. V1–V18 retained as historical archives; do not overwrite/delete
+- **Updated:** 2026-12-05 (V19 Swing production audit findings)
+- **Created:** 2026-12-05
+- **Policy:** Append-only task history. Never delete rows. Update status and append dated notes; preserve prior decisions and evidence.
+- **Status vocabulary:** DONE-VERIFIED = executed and evidence observed; DONE-IMPLEMENTED = code/config change made but runtime verification incomplete; IN-PROGRESS = active work; PENDING = planned; BLOCKED = dependency or access issue; DEFERRED = intentionally postponed; NOT-STARTED = not begun; NEEDS-RECHECK = previously known fact whose state may have changed.
+- **Security:** Never store bot tokens, webhook secrets, database URLs, API keys, or other secret values. Record only presence/separation/verification state.
+- **Separation rule:** Intraday and Swing are independent systems: separate Telegram bots, Render services, GitHub production branches, Neon projects/databases, webhook routes, task histories, and reports.
+- **Safety rule:** During the ODR historical test, do not restart, deploy, suspend, alter environment, change production code/database, or add load to Intraday. Intraday maintenance is offline-only until ODR is complete and explicitly released.
+- **Execution rule:** No automatic live orders. Intraday remains READ_ONLY; no order submission. Swing trading execution remains disabled unless separately designed and explicitly approved. Never claim a test/deploy succeeded without evidence.
+
+## 1. Project directory and verified reference facts
+
+### 1A. Intraday Intelligence
+
+| Field | Current recorded value | Evidence/status |
+|---|---|---|
+| Render service | `intraday-engine` | Known service |
+| Render service ID | `srv-dc81tce8bjmc73d7ap7g` | Recorded |
+| URL | `https://intraday-engine.onrender.com` | Recorded |
+| Production branch | `intraday-production` | Verified previously |
+| Start command | `gunicorn intraday_app:app` | Recorded |
+| Telegram bot numeric ID | `9082243455` | Independently checked; do not request token |
+| Webhook route | `/telegram/webhook` | Recorded |
+| Neon project | `Intraday-Production` | Verified previously |
+| Neon project ID | `cool-river-23469215` | Recorded |
+| Neon branch | `production` | Recorded |
+| Neon branch ID | `br-summer-queen-aroap7fw` | Recorded |
+| Execution mode | `READ_ONLY`; no automatic orders | Confirmed product constraint |
+| Schedule | Every 5 minutes (previously reported) | Previously observed; recheck only if schedule work/change arises |
+| ODR job ID | `1757480ed14e41278dcaabf2c36d0b0f` | Latest known job reference; current status requires fresh retrieval |
+| ODR universe | 29 tickers listed in task notes; AAPL is the 30th follow-up | Recorded plan |
+
+**ODR 29-symbol list:** `MSFT,NVDA,AMZN,GOOGL,META,AVGO,TSLA,COST,NFLX,AMD,ADBE,PEP,CSCO,QCOM,INTC,AMGN,TXN,INTU,HON,AMAT,BKNG,SBUX,GILD,ISRG,MU,LRCX,ADI,PANW,VRTX`; then test `AAPL` to reach 30.
+
+**ODR current known state (as of 2026-12-05):** historical six-month test was running through the symbol list; earlier progress reached 13/29 and later logs showed INTC data pages with health 200. Completion, 30-symbol coverage, and final paired comparison report were NOT confirmed. Do not assume the job is still running; retrieve current job state/report when asked. No production restart/deploy or Neon query is allowed during the protected test.
+
+**ODR data-source decision:** Alpaca Basic supports historical SIP data older than the latest 15 minutes; recent SIP data inside 15 minutes requires Algo Trader Plus. For six-month history, use `feed=sip` and an end timestamp at least 15 minutes in the past; validate with a small read-only request before a full run. Earlier backtest script defaulted to IEX, which is partial-market data and not consolidated US-market volume. Record actual feed in every report.
+
+**Intraday strategy constraints:** long-only BUY/STRONG BUY entries; no short entries. Exit only at predefined profit target or stop-loss. No discretionary SELL signal as a separate strategy. No live orders or automatic execution. ODR is a separate scanner/module and must not be mixed with BUY/STRONG BUY engine or report metrics.
+
+### 1B. US Stocks Scanner — Swing
+
+| Field | Current recorded value | Evidence/status |
+|---|---|---|
+| Render service | `us-stocks-scanner` | Known service |
+| Render service ID | `srv-dc3ue4uq1p3s73ccjhs0` | Recorded |
+| URL | `https://us-stocks-scanner-221v.onrender.com` | Recorded |
+| Production branch | `swing-production` | Verified previously |
+| Start command | `gunicorn bot:app` | Recorded |
+| GitHub repo | `floowerg-bot/USStocksScanner2026` | Recorded |
+| Telegram bot numeric ID | `9095111596` | Independently checked; do not request token |
+| Webhook route | `/webhook` | Recorded |
+| Neon project | `us-stocks-scanner` | Verified previously |
+| Neon project ID | `dry-brook-26864763` | Recorded |
+| Mode | Swing; live trading disabled | Confirmed |
+| PR #5 | merged into `swing-production`; merge commit short SHA `2b16b22` | Merge confirmed |
+| Webhook secret key | `TELEGRAM_WEBHOOK_SECRET` | Key added/rotated; value must never be shown |
+| Latest deployment | Render auto-deploy of merge commit; final Live state not yet confirmed in last recorded check | Needs verification |
+
+**Swing service data previously observed:** Neon connection successful; 17 recommendations and 16 positions were synchronized/read; 14 ACTIVE and IBM TARGET_HIT were shown in an earlier history read. This is historical evidence, not a claim about current counts.
+
+**Swing strategy facts:** Nasdaq-100 + Dow Jones universe; AAOIFI screening; BUY and SELL alerts were requested for the general swing scanner, but live trade execution is disabled. Recommendation validity defaults to 6 trading days; may extend up to 10 trading days only after positive strategy-condition checks; no automatic extension without checking. Virtual targets previously displayed +10% target and -5% stop. History should show BUY vs STRONG BUY, days remaining, current price vs target, and target-hit marker.
+
+## 2. Master task ledger — append-only
+
+| ID | Project | Task | Status | Evidence / last known result | Next action / dependency |
+|---|---|---|---|---|---|
+| SYS-001 | Shared | Keep Intraday and Swing fully separate | DONE-VERIFIED | Separate bot identities, Render services, production branches, Neon projects and webhook routes were independently inspected | Preserve separation; recheck only on configuration changes |
+| SYS-002 | Shared | Confirm Telegram bot identities differ | DONE-VERIFIED | Numeric IDs `9082243455` (Intraday) and `9095111596` (Swing) checked; token values withheld | Do not repeat verification absent a change |
+| SYS-003 | Shared | Confirm webhook secrets differ and map to correct bot | IN-PROGRESS | Earlier check was partial; secret values intentionally inaccessible/not recorded | Verify presence/configuration metadata without exposing values; do not ask user for secrets |
+| SYS-004 | Shared | Confirm Render services map to correct GitHub production branches | DONE-VERIFIED | Intraday -> `intraday-production`; Swing -> `swing-production` | Recheck only after service/branch changes |
+| SYS-005 | Shared | Confirm each Render `DATABASE_URL` points to its own Neon project | IN-PROGRESS | Neon projects independently identified; exact secret-value mapping not proven by metadata | Seek safe runtime-side identity proof without printing connection strings |
+| SYS-006 | Shared | Maintain independent project logs, reports, and references | PENDING | Separation requirement established | Use project prefix on all reports/job IDs; never merge data |
+| IN-001 | Intraday | Keep service and ODR protected during historical test | IN-PROGRESS | Explicit no-restart/no-deploy/no-config-change/no-DB-write restriction | Maintain until ODR report complete and user releases protection |
+| IN-002 | Intraday | Retrieve latest ODR job status and progress | NEEDS-RECHECK | Last known job `1757480ed14e41278dcaabf2c36d0b0f`; status stale/unknown | Retrieve job report/status when next working on ODR; no assumptions |
+| IN-003 | Intraday | Complete six-month ODR paired historical test | IN-PROGRESS | Earlier progress 13/29; later INTC data retrieval; no final report confirmed | Continue from persisted job state if still active; otherwise diagnose before any restart and respect protected-run rule |
+| IN-004 | Intraday | Cover 29 listed symbols plus AAPL (30 total) | IN-PROGRESS | 29-symbol list recorded; AAPL is follow-up | Confirm per-symbol success/failure in final report |
+| IN-005 | Intraday | Validate Alpaca Basic historical SIP access | PENDING | Official plan rule recorded: SIP older than 15 minutes available on Basic | Small read-only SIP request ending >15 minutes in past; log feed and timestamps |
+| IN-006 | Intraday | Use consolidated SIP feed for ODR six-month test where applicable | PENDING | IEX known to be partial-market; SIP is preferred for consolidated history | Only after safe source validation; do not alter protected active job |
+| IN-007 | Intraday | Produce final ODR paired comparison report | PENDING | No verified final report | Include data coverage, feed, sample size, metrics, failures, and limitations |
+| IN-008 | Intraday | Keep ODR logically independent from core BUY/STRONG BUY engine | DONE-IMPLEMENTED | User explicitly requested separate ODR module and reporting | Review boundaries offline after ODR completes |
+| IN-009 | Intraday | Preserve long-only entry policy | DONE-VERIFIED | User confirmed BUY-only; exits only at target or stop | No short-entry or discretionary SELL strategy additions |
+| IN-010 | Intraday | Preserve READ_ONLY / no automatic order submission | DONE-VERIFIED | Bot identity and mode confirmed | Any future execution requires separate explicit approval and safeguards |
+| IN-011 | Intraday | Improve Telegram performance report image readability | PENDING | User reported report image unclear; planned `intraday_app.py` layout-only improvement | Redesign mobile typography/cards; preserve data, strategy, engine, and schedule; wait until ODR safety window allows code/deploy work |
+| IN-012 | Intraday | Verify BUY/STRONG BUY recommendation lifecycle and storage tests | DONE-IMPLEMENTED | Neon test file in Library covers insert, duplicate prevention, WAIT rejection, retrieval, and cleanup; execution result not confirmed here | Run only in safe isolated test scope after ODR protection lifted; never modify normal account rows |
+| IN-013 | Intraday | Validate alerts for entry and target/stop exits | PENDING | Previously listed as remaining performance/alert verification | Test with controlled/read-only fixtures; no live orders |
+| IN-014 | Intraday | Review menu callbacks and wire remaining Telegram actions | PENDING | Menu has 11 options and was visible; earlier note says some functions still needed wiring | Audit each menu action and record implemented/tested separately |
+| IN-015 | Intraday | Create offline-only `intraday-maintenance/maintenance.py` | NOT-STARTED | Design agreed; no file delivered | CHECK/DIAGNOSE/REPAIR dry-run/REPORT; no Render/Neon/Alpaca/network calls while ODR runs |
+| IN-016 | Intraday | Review Intraday code/dependencies/tests offline | PENDING | Some files previously received; last known full file review incomplete | Work one file at a time; send complete reviewed file and wait for user test before next file |
+| SW-001 | Swing | Merge webhook security PR #5 | DONE-VERIFIED | PR #5 merged; merge commit `2b16b22` | No further merge action needed |
+| SW-002 | Swing | Enforce required Telegram webhook secret in application | DONE-IMPLEMENTED | Missing secret -> 503; wrong secret -> 403; valid secret proceeds; setup refuses missing secret | Confirm deployed merged commit and runtime webhook registration |
+| SW-003 | Swing | Add tests for missing/wrong/valid secret and setup refusal | DONE-VERIFIED | GitHub Actions CI passed before merge | Re-run only if code changes |
+| SW-004 | Swing | Add security maintenance GitHub workflow | DONE-VERIFIED | `.github/workflows/swing-security-maintenance-checks.yml` included in PR and CI passed | Maintain workflow |
+| SW-005 | Swing | Rotate `TELEGRAM_WEBHOOK_SECRET` on Render | DONE-IMPLEMENTED | Secret rotated to strong random value; key present; never reveal value | Confirm deployed service has picked up new environment version |
+| SW-006 | Swing | Verify latest merged deployment reaches Live | DONE-VERIFIED | PR #8 deployment `dep-dca25bm7bikc739btiog` for commit `60f7cc2c` reached `live` at 14:43:27 UTC; Render reported service live and GET / returned 200. | Recheck only after a future deploy or service incident. |
+| SW-007 | Swing | Verify Gunicorn startup, webhook registration, Neon connection after latest deployment | DONE-VERIFIED | PR #8 startup logs at 14:43 UTC show Gunicorn listening on port 10000, Neon initialized, 17 recommendations and 16 positions synchronized, webhook already configured, and scheduler started. | Recheck only after future deploys. |
+| SW-008 | Swing | Test unauthenticated webhook rejection over HTTP | BLOCKED | Earlier container request failed DNS resolution before reaching Render (curl status 000) | Retry when network/DNS works; expected 403 for wrong/missing header; do not claim tested until response observed |
+| SW-009 | Swing | Validate valid-secret webhook acceptance | DONE-VERIFIED | GitHub unit test verifies valid secret returns 200 and calls `handle_update`; direct network test not performed | Treat CI as code-level proof; direct runtime proof remains optional and cannot expose secret |
+| SW-010 | Swing | Verify Neon connection and data synchronization on latest deployment | DONE-VERIFIED | PR #8 startup verification successful: 17 recommendations, 16 positions; Render health GET / returned HTTP 200. | Recheck after future database changes/deploys. |
+| SW-011 | Swing | Confirm service `DATABASE_URL` mapping to Swing Neon | IN-PROGRESS | Project mapping identified; secret value not readable | Safe runtime identity proof only |
+| SW-012 | Swing | Review recommendations lifecycle and expiry logic | DONE-VERIFIED | Audited the actual production path in `bot.py`; `recommendations.py` is not imported by production. Strict extension conditions and expiry guard were added to `bot.py` in PR #6; production-path tests passed. | Keep the production-path tests; do not edit the unused duplicate module as a substitute. |
+| SW-013 | Swing | Enforce 6-day default validity and conditional extension up to 10 days | DONE-VERIFIED | PR #6 merged as `489f0b0`; CI run `47531367249` passed all 41 tests; Render deployment `dep-dca22g29lscs73a3rllg` reached Live. Extension now requires price > EMA20 > EMA50, RSI 50–68, bullish MACD, volume >= 80% of prior 20-session average, and rejects expired/already-extended records. | No automatic extension; keep manual request and condition checks. |
+| SW-014 | Swing | Improve recommendation history table | DONE-IMPLEMENTED | PR #7 merged as `4ef672d`; CI run `47531623539` passed all 41 tests. Telegram output now formats the latest 15 recommendations in one compact table with BUY/STRONG BUY, status icon, current/target price, and remaining/total sessions. Runtime display is pending the latest Render deploy verification. | Verify PR #7 deploy is Live, then test the Telegram history screen. |
+| SW-015 | Swing | Preserve AAOIFI filtering and labels | DONE-IMPLEMENTED | AAOIFI screening and eligibility cache are part of scanner design | Verify only eligible candidates enter recommendation records during next controlled scan |
+| SW-016 | Swing | Verify market universe and scan diagnostics | DONE-IMPLEMENTED | Nasdaq-100 + Dow Jones universe; prior report 123 unique symbols; Strong BUY 0, Medium 25; entry-ready 0 | Diagnose scan quality without relaxing strategy thresholds without approval |
+| SW-017 | Swing | Review individual ticker analysis feature | DONE-IMPLEMENTED | Feature accepts arbitrary US ticker and returns technical/AAOIFI details; examples AAPL/NVDA tested in prior discussion | Keep separate from market scan recommendations; regression test after changes |
+| SW-018 | Swing | Verify bilingual Telegram main menu | DONE-IMPLEMENTED | Arabic/English menu and requested buttons were specified and previously present | Verify only if UI changes |
+| SW-019 | Swing | Verify watchlist persistence and scheduled scan | IN-PROGRESS | Neon still shows 0 chat lists and 0 tickers; alert-state entries 0; last scheduled run 2026-12-04. PR #8 persistence-safe add path is merged, CI passed 46 tests, and Render deployment `dep-dca25bm7bikc739btiog` is Live with startup verified. | End-to-end verify a real user-added symbol survives reload and next scheduled scan; do not invent/restore missing symbols. |
+| SW-020 | Swing | Create `swing-maintenance/maintenance.py` | NOT-STARTED | Planned | CHECK/DIAGNOSE/REPAIR dry-run/REPORT; no automatic repairs/deploys |
+| SW-021 | Swing | Review code/dependencies/tests after security merge | IN-PROGRESS | Security CI covers py_compile and selected unittest files | Review remaining modules and deployment dependency health |
+| SW-022 | Swing | Evaluate paper-trading broker integration | DEFERRED | Algomatex demo account `V7 Swing Test` connected; user wants explicit Telegram approval before any execution; Sahm API not confirmed | Keep disabled; assess API/order controls only when explicitly resumed |
+| SYS-007 | Shared | Build durable long-running job queue and progress store | NOT-STARTED | Requirement established for scans, group analysis, ticker analysis, watchlist, bulk AAOIFI, reports | Design separately for each bot; persist status/progress/per-symbol outcomes/errors |
+| SYS-008 | Shared | Prevent duplicate jobs and control concurrency | NOT-STARTED | Requirement established | Per-project locks, deduplication keys, queue limits, bounded workers |
+| SYS-009 | Shared | Send one Telegram completion notification for long jobs | NOT-STARTED | User preference: Telegram only; concise task name/status/reference | Do not flood chat; no email for Swing reports |
+| SYS-010 | Shared | Create copyable job/report reference codes | NOT-STARTED | Desired format like `GPT-ODR-<job_ref>` | Reference must resolve to a durable stored report via a real retrieval mechanism |
+| SYS-011 | Shared | Enable ChatGPT retrieval of job reports by reference | NOT-STARTED | User expects to paste reference into ChatGPT | Requires durable connector/DB/API lookup; a reference string alone cannot transfer report contents |
+| SYS-012 | Shared | Persist job progress, symbol results, and errors | NOT-STARTED | Requirement established | Include timestamps, status transitions, and resumability; separate project stores |
+| SYS-013 | Shared | Add concise progress notifications per completed file/phase | DONE-VERIFIED | User explicitly prefers short updates after each file/phase | Continue this workflow |
+| SYS-014 | Shared | One-file-at-a-time code review and handoff | DONE-VERIFIED | User workflow: deliver one complete reviewed file, pause for user update/test/confirmation before next file | Continue; never send multiple files in one batch unless user changes instruction |
+| SYS-015 | Shared | Maintain append-only task history | DONE-IMPLEMENTED | Register v1.0 created; v2.0 is a separate successor copy; prior task table and project notes preserved | Every new request gets a new ID; update statuses without deleting history |
+| SYS-016 | Shared | Retrieve register before answering task/status recall requests | IN-PROGRESS | v1.0 Library artifact retrieved successfully; overwrite attempts produced user-visible errors; v2.0 is being created as a separate Library file to avoid overwriting | Retrieve the newest successfully saved V2 file before status recall; if Library write fails, keep dated updates in chat and retry as a new version |
+| SYS-017 | Shared | Build project-specific maintenance reports | NOT-STARTED | Planned for both projects | Separate reports, references, and status summaries |
+
+## 3. Confirmed decisions and don't-repeat list
+
+1. Two Telegram bot identities are distinct: Intraday `9082243455`; Swing `9095111596`. Do not ask user to reconfirm unless bot identity/config changes.
+2. Render services and production branches are distinct: Intraday `intraday-engine` / `intraday-production`; Swing `us-stocks-scanner` / `swing-production`.
+3. Neon projects are distinct: Intraday `Intraday-Production` (`cool-river-23469215`); Swing `us-stocks-scanner` (`dry-brook-26864763`). Exact Render secret-to-DB URL mapping is still not proven.
+4. Intraday webhook route `/telegram/webhook`; Swing route `/webhook`.
+5. Intraday is READ_ONLY and long-only; no automatic orders. Entry BUY/STRONG BUY only; exit only target/stop.
+6. ODR is separate from core Intraday engine. During ODR test, no production changes/restarts/deploys/DB queries or added service load.
+7. Swing PR #5 merged; code-level webhook secret tests passed. Runtime deployment of merge commit still requires confirmation.
+8. Direct Swing webhook HTTP test previously failed before network reachability due DNS; do not call it a failed application test or a successful HTTP test.
+9. Swing recommendation validity: 6 trading days by default, extendable to 10 only after positive condition checks; never auto-extend without checking.
+10. User wants Telegram-only completion messages, concise, no email delivery for Swing reports; reference code must resolve to durable report data.
+11. User wants progress updates as each file/phase is completed and one-file-at-a-time review/handoff.
+12. Never ask for or display tokens, webhook secrets, API keys, or database URLs.
+
+## 4. Operating workflow for future requests
+
+1. Before work, retrieve the latest Library version of this register.
+2. Identify the relevant project (Intraday, Swing, or Shared) and existing related task IDs.
+3. Add a new task row; do not delete or renumber prior tasks. If the request changes an existing task, append a dated note and update its current status while preserving the prior status/evidence in history.
+4. Reuse previously verified facts. Do not repeat checks unless a dependency changed, a new deployment/configuration occurred, evidence became stale, or an anomaly appeared.
+5. Before acting, check project safety restrictions and dependencies. No Intraday production action during protected ODR run.
+6. Execute only authorized actions. Separate implementation, CI test, runtime test, and deployment verification statuses.
+7. After each file/phase, send a concise update with task ID, file/phase, result, and next step. For code delivery, one file at a time and wait for user test confirmation.
+8. When asked for “جدول المهام”, retrieve and present the latest register, not a reconstructed summary.
+9. Keep a dated change log below; never erase prior entries.
+
+## 5. Additional operating rules — V2
+
+- **Daily dashboard:** When the user asks for the daily task table or an update, render the concise dashboard directly in the conversation with separate Intraday, Swing, and Shared sections. This is a refreshed snapshot based on evidence retrieved during that request; it is not an always-on background monitor.
+- **Persistent register fallback:** Never rely on overwriting the existing Library file. Save each approved register revision as a new uniquely named file (V2, V3, etc.) and retain earlier versions as archives. If Library saving fails, preserve the complete dated update in the conversation and report clearly that the Library copy was not saved; do not claim persistence.
+- **Task history:** Keep all prior task IDs and evidence. Add new tasks with new IDs; append dated status/evidence notes rather than erasing earlier history.
+- **No silent background work:** Do not claim that checks, monitoring, or updates continued between conversations.
+
+## 6. Change log
+
+- **2026-12-05 — v1.0:** Initial consolidated register created from available prior project decisions, verified facts, current known deployment state, ODR history, and outstanding task list. No production service, database, bot, or strategy was modified while creating this register.
+- **2026-12-05 — v2.0:** Created a separate successor copy rather than overwriting v1.0 after repeated Library overwrite errors. Added the daily in-chat dashboard process and persistent-register fallback. Updated the Swing security/deployment evidence: PR #5 merge `2b16b22` confirmed; security CI tests passed; `TELEGRAM_WEBHOOK_SECRET` rotated; Render deployment `dep-dca1hn59el5s73ftqmi0` had not yet been confirmed Live in the latest recorded state; direct HTTP webhook test remains blocked by DNS resolution. ODR protected-run restrictions and all existing project/task history retained. No Intraday production action performed.
+
+
+## 7. New tasks added in V2 — append-only
+
+| ID | Project | Task | Status | Evidence / last known result | Next action / dependency |
+|---|---|---|---|---|---|
+| SYS-018 | Shared | Present concise daily project dashboard directly in ChatGPT conversation | DONE-IMPLEMENTED | User approved the in-chat dashboard format on 2026-12-05; separate Intraday, Swing, and Shared sections | Refresh from current evidence whenever user asks; never imply automatic background refresh |
+| SYS-019 | Shared | Maintain versioned Master Register backups without overwriting prior versions | DONE-VERIFIED | V2 saved as a separate Library artifact `/Master_Task_Register_Intraday_Swing_V2.md`; verified by listing and reading; original V1 retained | Future revisions use new files V3, V4, etc.; never overwrite prior versions |
+
+### V2 status clarification — 2026-12-05
+
+- **Swing security code:** PR #5 merged (`2b16b22`); GitHub security workflow and relevant webhook tests passed.
+- **Swing secret:** `TELEGRAM_WEBHOOK_SECRET` rotated on Render; never store or display its value.
+- **Swing deployment:** deployment `dep-dca1kgfpdutc73fvr2g` for commit `2b16b22e` is confirmed `live` by Render.
+- **Swing runtime:** post-merge logs confirm Gunicorn startup, Neon initialization, webhook already set, scheduler started, 17 recommendations and 16 positions synchronized. A later process termination log at 14:22 UTC was observed without subsequent app logs in the queried window; current continuous availability should be rechecked if a service issue is reported.
+- **Swing direct HTTP webhook test:** blocked by DNS resolution in the prior attempt; no successful HTTP response was observed.
+- **Intraday ODR:** job `1757480ed14e41278dcaabf2c36d0b0f` status must be freshly retrieved when work resumes; do not assume it is still running. Production protection remains in force.
+
+
+## 8. Progress and maturity dashboard — 2026-12-05
+
+**Progress calculation:** task-weighted implementation score. DONE-VERIFIED=1.00; DONE-IMPLEMENTED=0.75; IN-PROGRESS=0.40; NEEDS-RECHECK=0.25; PENDING/NOT-STARTED/BLOCKED=0.00. DEFERRED tasks are excluded from the active denominator. Percent = earned points / active task count. This is an engineering-work completion estimate, not trading performance.
+
+**Maturity index:** separate qualitative engineering-readiness estimate based on strategy definition, feature implementation, deployment/runtime evidence, testing/reliability, and operational automation. It does not measure profitability, prediction accuracy, or live trading results.
+
+| Project | Active task basis | Task progress | Engineering maturity | Current interpretation |
+|---|---:|---:|---:|---|
+| Intraday Intelligence | 16 tasks | 31% | 35% | Core long-only/READ_ONLY constraints and separate ODR module exist; protected six-month ODR test and final validation remain unresolved. |
+| US Stocks Scanner — Swing | 21 active tasks (1 deferred excluded) | 62% | 60% | Feature-rich V10 is deployed Live; post-merge startup, webhook configuration, Neon initialization and data sync are verified; recommendation lifecycle, watchlist persistence, direct HTTP webhook test and operational automation remain. |
+
+These percentages are baseline estimates as of 2026-12-05 and should be recalculated when task statuses change. Keep task progress and maturity separate.
+
+## 9. New tasks added in V3 — append-only
+
+| ID | Project | Task | Status | Evidence / last known result | Next action / dependency |
+|---|---|---|---|---|---|
+| SYS-020 | Shared | Include task-progress percentage and engineering-maturity index in every daily dashboard | DONE-IMPLEMENTED | User requested separate progress and maturity percentages for both bots on 2026-12-05; calculation rules and baseline added in V3 | Recalculate from the latest register whenever task statuses change; clearly label estimates and never equate maturity with profitability |
+
+### V3 change log — 2026-12-05
+
+- Created V3 as a new Library file; V1 and V2 retained.
+- Confirmed Swing deployment `dep-dca1kgfpdutc73fvr2g` is Live on merge commit `2b16b22e`.
+- Verified post-merge startup logs: Gunicorn running, Neon startup verification successful, webhook already set, scheduler started, 17 recommendations and 16 positions synchronized.
+- Updated SW-006, SW-007, and SW-010 to DONE-VERIFIED based on those deployment/log results.
+- Updated SYS-019 to DONE-VERIFIED after confirming V2 exists as a separate Library artifact.
+- Added SYS-020 and the separate task-progress/maturity dashboard methodology.
+- Intraday ODR status was not refreshed; its protected-run restrictions remain unchanged.
+
+
+## 10. Current evidence refresh — 2026-12-05 17:27 AST (V4)
+
+This section is the latest dated status overlay. It supplements the full original task ledger above; no prior task or evidence has been deleted. Where this section updates a status, use the newer dated evidence while retaining the historical row.
+
+### 10A. Intraday Intelligence — read-only refresh
+
+- Render service metadata confirms the Intraday service remains configured on `intraday-production`; no service, environment, code, or Neon changes were made.
+- ODR job `1757480ed14e41278dcaabf2c36d0b0f`: latest retrieved application logs show symbol 20/29 (`AMAT`) completed with `coverage_ok=True` and 38 trades at 14:23:39 UTC. Symbol 21/29 (`BKNG`) started at 14:23:41 UTC; all five history pages were received, totaling 47,609 bars, by 14:23:44 UTC. A symbol-complete event for BKNG was not present in the retrieved logs.
+- Latest observed health request at 14:25:08 UTC returned HTTP 200. No later ODR progress event was present in the queried interval through 14:27:30 UTC. This does not prove the job is stopped or completed.
+- Updated status overlay: IN-002 = IN-PROGRESS (read-only status refresh obtained; durable job state/final report still unknown); IN-003 = IN-PROGRESS; IN-004 = IN-PROGRESS (20/29 confirmed complete, BKNG data fetched but symbol completion not yet confirmed; AAPL not yet evidenced).
+- Safety remains strict: no restart, deploy, environment change, production code change, Neon query/write, or added load while ODR is protected. Continue only with low-impact evidence retrieval when requested.
+
+### 10B. Swing — deployment verification refresh
+
+- Render deployment history confirms deployment `dep-dca1kgfpdutc73fvr2g0` for commit `2b16b22e7f97f8f00424c7c0f4bd0ecc5e6d0071` is `live`.
+- Post-deploy logs from 14:07 UTC confirm `US Stocks Scanner V10 startup completed`, Gunicorn listening on port 10000, and Render reported `Your service is live`. Prior post-merge logs also confirmed Neon startup verification, webhook already configured, scheduler started, and synchronization of 17 recommendations and 16 positions.
+- A process termination sequence was observed at 14:22:07–14:22:10 UTC. The service metadata reports `not_suspended`, but no subsequent app startup log was present in the queried time window. Therefore: deployment status = LIVE; continuous process availability after 14:22 UTC = NOT RECONFIRMED. Do not describe this as a deployment failure without further evidence.
+- Updated status overlay: SW-006 = DONE-VERIFIED (latest deployment history); SW-007 = DONE-VERIFIED for startup evidence at 14:07 UTC, with later process continuity marked NEEDS-RECHECK; SW-010 = DONE-VERIFIED for Neon initialization and sync at startup; SW-008 remains BLOCKED because no successful direct HTTP webhook response has been observed; SW-019 remains NEEDS-RECHECK.
+- No new deploy, restart, environment update, or webhook mutation was performed.
+
+### 10C. Shared status overlay
+
+- SYS-018 (daily dashboard in chat) = DONE-IMPLEMENTED.
+- SYS-019 (versioned backups) = DONE-VERIFIED; V1–V3 remain retained, and this V4 is a separate new artifact.
+- SYS-020 (progress and maturity percentages in dashboard) = DONE-IMPLEMENTED.
+- No persistent job queue, concurrency lock, Telegram completion notification, or report-reference retrieval mechanism has been implemented yet (SYS-007 through SYS-012 remain NOT-STARTED unless a prior row explicitly states otherwise).
+
+### 10D. Daily execution order
+
+1. **Swing:** next inspect recommendation lifecycle/expiry logic and tests offline, one file at a time; then verify watchlist persistence and scheduled scan only when the service is confirmed stable.
+2. **Intraday:** preserve the protected ODR run; wait for a later progress/final-result record. Do not start AAPL or relaunch the job until the current job state is known and the protected-run restriction is cleared.
+3. **Shared:** design the durable job/progress and report-reference architecture separately for each bot; do not connect either bot to the other's database or bot identity.
+4. **Webhook:** direct unauthenticated HTTP test remains outstanding; retry only when a safe network path is available. CI proof for valid-secret behavior is not a substitute for a direct HTTP test.
+
+### 10E. Percentage methodology and current baseline
+
+Task-progress percentages retain the V3 weighted formula and are estimates of recorded work, not trade performance. Maturity remains a separate qualitative engineering-readiness score. Because the latest evidence changes only a limited number of task states and no new implementation was completed in this refresh, retain the current baseline pending a full status audit: Intraday progress 31% / maturity 35%; Swing progress 62% / maturity 60%. Label these as baseline estimates, not independently recalculated exact measures.
+
+### V4 change log — 2026-12-05
+
+- Created V4 as a new separate Library artifact; no prior register version was overwritten.
+- Refreshed ODR progress using Render logs only: 20/29 symbols confirmed complete; BKNG history pages fetched, symbol completion not confirmed; latest health request 200.
+- Confirmed Swing deployment `dep-dca1kgfpdutc73fvr2g0` is Live on merge commit `2b16b22e`; startup logs confirm Gunicorn and successful startup. Process termination at 14:22 UTC means current continuous availability still needs recheck.
+- No production changes were made to either bot. No Neon queries or writes were made.
+
+## 11. Execution refresh — 2026-12-05 (V5)
+
+This is a dated update overlay. Earlier records and historical evidence are retained. No Intraday production action or database access was performed.
+
+### 11A. Swing — recommendation lifecycle fix (PR #6)
+
+- Reviewed `recommendations.py`, `test_recommendations.py`, and the actual production entry points in `bot.py`.
+- Important architecture finding: production `bot.py` owns the active recommendation create/update/extend/history functions and does not import `recommendations.py`. Do not treat changes to the standalone module as production fixes.
+- Found the production extension rule was weaker than the approved rule: it allowed RSI 45–70 and did not check MACD or volume.
+- Updated `bot.py` on isolated branch `swing-maintenance-recommendation-lifecycle`:
+  - Price > EMA20 > EMA50.
+  - RSI 50–68 inclusive.
+  - MACD above signal.
+  - Latest completed daily volume >= 80% of the prior 20-session average.
+  - Reject extension after current validity expires or if already extended / at maximum.
+- Added deterministic production-path tests for valid extension, RSI rejection, expired recommendation, weak volume, and bearish MACD.
+- PR #6 merged: `https://github.com/floowerg-bot/USStocksScanner2026/pull/6`; merge commit `489f0b0d46163c65b87e2cf70b4ddcd7120b79f6`.
+- GitHub Actions run `47531367249`: compile succeeded and all 41 tests passed.
+- Render deployment `dep-dca22g29lscs73a3rllg` reached `live` at 14:36:54 UTC. Startup logs confirmed Neon initialized (17 recommendations), 16 active positions synchronized, webhook already configured, scheduler started, Gunicorn listening, and Render health request returned 200.
+- No production database writes or environment changes were made for this code fix.
+
+### 11B. Swing — Telegram recommendation history table (PR #7)
+
+- Updated `bot.py` so the recommendation-history command sends one compact table for the latest 15 records instead of separate messages.
+- Columns show symbol, BUY/STRONG BUY, status/icon, current price versus target, and remaining/total validity sessions. Closed records show zero remaining; target-hit rows use the target icon.
+- Updated production-path history tests.
+- PR #7 merged: `https://github.com/floowerg-bot/USStocksScanner2026/pull/7`; merge commit `4ef672dd3068ca715ce4c12aa9188a2212b60fc7`.
+- GitHub Actions run `47531623539`: compile succeeded and all 41 tests passed.
+- Render deployment `dep-dca23pjtqb8s73fiode0`: build succeeded, but latest deployment status at register creation was still `update_in_progress`; no post-startup logs or Live confirmation had yet been observed.
+- Therefore the code is merged and CI-verified, but Telegram runtime display remains pending deployment verification.
+
+### 11C. Swing — read-only Neon watchlist audit
+
+- Confirmed the Swing Neon project is `us-stocks-scanner` (`dry-brook-26864763`), default branch `production` (`br-misty-lab-ardtc26l`).
+- Read-only query results:
+  - `watchlist.json`: 0 saved chat lists and 0 tickers.
+  - `watch_alert_state.json`: 0 entries.
+  - `watch_schedule.json`: `last_run_date = 2026-12-04`.
+  - `recommendations`: 16 ACTIVE and 1 TARGET_HIT.
+- Render log on Dec 4 records `Bot state migrated to Neon: watchlist.json`; this proves a migration event but does not prove any ticker entries existed at migration time.
+- No write, update, delete, or repair query was run. Missing watchlist entries were not invented or restored.
+- Next: verify the add-to-watchlist callback reports persistence failures correctly, then verify a user-added symbol survives reload. Scheduled scan is due only after the configured 16:15 New York time on an eligible market day.
+
+### 11D. Intraday ODR — protected status unchanged
+
+- Last permitted log-only snapshot remains 20/29 symbols confirmed complete; BKNG data pages were fetched but a symbol-complete event was not observed; AAPL remains unverified.
+- Latest previously observed `/health` returned HTTP 200 at 14:25:08 UTC.
+- No Intraday production, Neon, environment, deployment, or restart actions were taken in this execution.
+- Continue to protect the running ODR job. Do not resume the test, relaunch, or modify the service without a fresh job-state check and release of the protection restriction.
+
+### 11E. Shared maintenance CI
+
+- Extended the Swing maintenance workflow push trigger to include isolated `swing-maintenance-*` branches so maintenance PR branches run the same compile and unittest checks.
+- This change was included in PR #6 and is merged to `swing-production`.
+
+### 11F. Updated progress and maturity
+
+Task-progress formula remains unchanged from V3/V4: DONE-VERIFIED=1.00; DONE-IMPLEMENTED=0.75; IN-PROGRESS=0.40; NEEDS-RECHECK=0.25; PENDING/NOT-STARTED/BLOCKED=0.00; DEFERRED excluded. The Swing score is recalculated from 21 active tasks using the current status overlay.
+
+| Project | Active task basis | Task progress | Engineering maturity | Interpretation |
+|---|---:|---:|---:|---|
+| Intraday Intelligence | 16 tasks | 31% | 35% | No status change; protected ODR remains incomplete. |
+| US Stocks Scanner — Swing | 21 active tasks | 73% | 66% | Lifecycle extension rules implemented, CI verified and deployed; history-table code merged and CI verified, awaiting latest deployment confirmation; watchlist is currently empty in Neon and requires persistence-path verification. |
+
+Maturity remains a qualitative engineering-readiness estimate, not profitability or trade accuracy.
+
+### V5 change log — 2026-12-05
+
+- Created V5 as a separate Library artifact; V1–V4 remain historical archives.
+- Updated SW-012 and SW-013 to DONE-VERIFIED based on production-path review, 41 passing CI tests, and Live Render deployment for PR #6.
+- Updated SW-014 to DONE-IMPLEMENTED based on PR #7 merge and 41 passing CI tests; deployment/runtime verification remains pending.
+- Updated SW-006, SW-007, and SW-010 to reflect that PR #7 deployment is not yet confirmed Live.
+- Updated SW-019 with read-only Neon evidence showing an empty watchlist and last scheduled run date 2026-12-04.
+- Recalculated Swing task progress to 73% and maturity estimate to 66%; Intraday remains 31% / 35%.
+- No Intraday production/Neon changes and no Swing Neon writes were made.
+
+## 12. Execution refresh — 2026-12-05 (V6)
+
+This is the newest status overlay; all V1–V5 files remain preserved. No Intraday production or Neon operations were performed.
+
+### 12A. Swing — watchlist persistence fix (PR #8)
+
+- Found that `add_to_watchlist()` returned success and Telegram answered "Added" even when `save_json()` failed to commit state to Neon.
+- Fixed in `bot.py` on isolated branch `swing-maintenance-watchlist-persistence`:
+  - `save_json()` now returns an explicit success/failure result.
+  - Process cache is updated only after the Neon transaction commits.
+  - Failed writes return `False`; watchlist addition rolls back the in-memory entry.
+  - Telegram distinguishes successful addition, duplicate symbol, and persistence failure.
+- Added production-path tests for successful persistence confirmation, failed-write rollback, duplicate prevention, and callback error messaging; also tests that cache does not update on a Neon write failure.
+- PR #8 merged: `https://github.com/floowerg-bot/USStocksScanner2026/pull/8`; merge commit `60f7cc2c8f2ccbc95a1828138f920520d02f8432`.
+- GitHub Actions run `47531922597`: compile succeeded and all 46 tests passed.
+- Render deployment `dep-dca25bm7bikc739btiog`: build succeeded at 14:42:15 UTC, but deploy remains `update_in_progress` in the latest query; no startup logs for the new deployment have appeared. Do not claim PR #8 is live until Render confirms it.
+- The existing old instance still showed low CPU activity during the query window; metrics did not provide an instance-count series. No restart or manual redeploy was triggered.
+
+### 12B. Latest verified Swing deployment before PR #8
+
+- PR #7 deployment `dep-dca23pjtqb8s73fiode0` is confirmed `live`.
+- Startup logs at 14:39 UTC show: Neon initialized with 17 recommendations; 16 active recommendations/positions synchronized; webhook already configured; scheduler started; Gunicorn listening; Render health check returned HTTP 200.
+- The compact recommendation history table code is therefore deployed. The Telegram UI has not yet been manually observed in the user's chat; CI verifies the formatting path.
+- PR #6 lifecycle extension fix remains deployed Live and covered by the same production-path test suite.
+
+### 12C. Watchlist data and scheduled run
+
+- Current persisted watchlist remains empty: 0 chat lists, 0 tickers. No missing user symbols were reconstructed or written.
+- Last scheduled run recorded in `watch_schedule.json` is 2026-12-04.
+- 2026-12-05 is Saturday; next normal NYSE trading day is Monday 2026-12-07. The scheduled scan is expected only after the configured 16:15 New York time on an eligible market day.
+- End-to-end persistence (a real user adding a ticker, followed by reload/read-back) remains unverified and requires an actual Telegram add action after PR #8 is confirmed Live.
+
+### 12D. Current task statuses and percentages
+
+- SW-012 = DONE-VERIFIED; SW-013 = DONE-VERIFIED; SW-014 = DONE-IMPLEMENTED (deployed in PR #7; actual Telegram display not yet observed).
+- SW-006 = IN-PROGRESS; SW-007 and SW-010 = NEEDS-RECHECK because PR #8 has not yet reached confirmed Live/startup.
+- SW-019 = IN-PROGRESS; watchlist empty state is verified, and the persistence error-handling fix is merged/CI-verified but not yet deployed.
+- Task progress is recalculated from the current 21 active Swing tasks using the V3/V4 weights: 13.35 / 21 = 63.6%, displayed as 64%. Maturity remains 66% pending confirmation of PR #8 deployment and end-to-end watchlist persistence.
+- Intraday remains unchanged at 31% progress / 35% maturity. ODR remains protected; do not restart, deploy, query its Neon database, or alter its environment.
+
+### V6 change log — 2026-12-05
+
+- Created V6 as a new separate Library artifact; V1–V5 retained.
+- Recorded PR #8 merge and its 46 passing CI tests.
+- Updated SW-006, SW-007, SW-010, and SW-019 to distinguish code merge, build success, Live deployment, and runtime verification.
+- Confirmed PR #7 Live deployment startup logs and retained the Telegram UI manual-observation limitation.
+- Corrected the current Swing progress baseline to 64% while PR #8 deployment remains unconfirmed; maturity stays 66%.
+- No production database writes, no user watchlist reconstruction, and no Intraday production/Neon actions.
+
+## 13. Execution refresh — 2026-12-05 (V7)
+
+### 13A. PR #8 deployment verification — DONE
+
+- Render deployment `dep-dca25bm7bikc739btiog` for merge commit `60f7cc2c8f2ccbc95a1828138f920520d02f8432` is confirmed `live`.
+- Render event `deploy_ended` reports `succeeded` at 14:43:27 UTC.
+- New instance startup logs confirm:
+  - `US Stocks Scanner V10` startup completed.
+  - Neon initialized with 17 recommendations.
+  - 16 active recommendations and 16 positions synchronized.
+  - Webhook already configured.
+  - Scheduler started.
+  - Gunicorn listening on `0.0.0.0:10000`.
+  - Render health probe `GET /` returned HTTP 200.
+- PR #8 CI run `47531922597` passed all 46 tests; compile step succeeded.
+- The watchlist persistence safety fix is now deployed. It does not repopulate the empty list; no user data was fabricated or written.
+
+### 13B. Current Swing task status
+
+- SW-006 = DONE-VERIFIED.
+- SW-007 = DONE-VERIFIED.
+- SW-010 = DONE-VERIFIED.
+- SW-012 = DONE-VERIFIED.
+- SW-013 = DONE-VERIFIED.
+- SW-014 = DONE-IMPLEMENTED (history table deployed; the actual Telegram message in the user's chat has not yet been visually confirmed).
+- SW-019 = IN-PROGRESS (persistence-safe code deployed; end-to-end user add/read-back and next scheduled scan remain outstanding).
+- SW-008 direct unauthenticated HTTP webhook test remains BLOCKED by the earlier DNS/network issue; no successful direct HTTP result has been observed.
+- SW-021 remains IN-PROGRESS for broader module audit.
+
+### 13C. Updated progress and maturity
+
+Using the existing 21 active Swing tasks and unchanged V3/V4 weighting, with SW-006/007/010 now DONE-VERIFIED and SW-019 IN-PROGRESS: 15.45 / 21 = 73.57%, displayed as **74% task progress**. Engineering maturity estimate updated from 66% to **67%** after PR #8 deployment/startup verification. These remain engineering estimates, not trading performance.
+
+| Project | Active task basis | Task progress | Engineering maturity | Interpretation |
+|---|---:|---:|---:|---|
+| Intraday Intelligence | 16 tasks | 31% | 35% | Protected ODR run remains incomplete; no production/Neon operations performed. |
+| US Stocks Scanner — Swing | 21 active tasks | 74% | 67% | Three maintenance PRs merged, CI passed, latest deployment Live, startup/Neon/webhook/scheduler verified; real Telegram UI and watchlist end-to-end persistence remain. |
+
+### V7 change log — 2026-12-05
+
+- Created V7 as a new separate Library artifact; V1–V6 retained.
+- Verified PR #8 deployment Live and post-deploy startup logs.
+- Updated SW-006, SW-007, and SW-010 to DONE-VERIFIED.
+- Kept SW-019 IN-PROGRESS because the persisted watchlist is still empty and a real add/reload test has not occurred.
+- Recalculated Swing task progress to 74% and engineering maturity to 67%.
+- Intraday remains 31% / 35%; protected ODR was not queried or modified.
+
+
+## 14. Version metadata correction — V8
+
+- V8 corrects the register header/version metadata to 8.0 and explicitly identifies V7 as its immediate predecessor.
+- All V1–V7 task content, dated overlays, decisions, and evidence are retained in this full copy.
+- Current status remains: Swing PR #8 deployment Live and startup verified; 46 CI tests passed; watchlist currently empty pending real user add/read-back verification; Intraday ODR remains protected.
+- Current dashboard: Intraday 31% progress / 35% maturity; Swing 74% progress / 67% maturity.
+
+## 15. Execution refresh — 2026-12-05 (V9)
+
+This is the newest dated status overlay. V1–V8 remain preserved as historical archives. All checks in this section were read-only or isolated GitHub branch/CI work. No production deployment, database write, webhook mutation, or Intraday operation was performed.
+
+### 15A. Swing — offline maintenance utility (PR #9)
+
+- Created isolated branch `swing-maintenance-offline-v1` from `swing-production`.
+- Added `swing-maintenance/maintenance.py` with CHECK, DIAGNOSE, REPAIR, and REPORT modes.
+- Safety properties: standard-library-only; does not import the production bot; no network, Telegram, Render, broker, or database access; secret values are never emitted; REPAIR is advisory/dry-run only; REPORT writes only a local JSON report when explicitly requested.
+- Added six unit tests in `swing-maintenance/test_swing_maintenance.py`.
+- Updated `.github/workflows/swing-maintenance-checks.yml` so isolated `swing-maintenance-*` branches trigger maintenance CI; added compilation and test steps for the new utility.
+- PR #9 opened: https://github.com/floowerg-bot/USStocksScanner2026/pull/9
+- PR #9 head commit: `1b9b5895eedc6f730f886e6b6ab84a07db72b722`; PR remains OPEN and unmerged.
+- GitHub Actions maintenance run `47533068986`: SUCCESS. Production/security maintenance run `47533068960`: SUCCESS.
+- Maintenance workflow compiled production and maintenance modules; existing Swing tests passed 46/46 and new maintenance tests passed 6/6.
+- No Render deployment was triggered. Keep PR #9 unmerged until its diff is reviewed; merging to `swing-production` may trigger Render auto-deploy even though the PR adds tooling rather than changing runtime behavior.
+- Status: SW-020 = DONE-IMPLEMENTED (tool and tests are implemented and CI-verified; not merged/deployed).
+
+### 15B. Shared Render configuration — read-only metadata audit
+
+- Read Render service metadata for Intraday `srv-dc81tce8bjmc73d7ap7g` and Swing `srv-dc3ue4uq1p3s73ccjhs0`.
+- Confirmed branch mapping: Intraday -> `intraday-production`; Swing -> `swing-production`.
+- Confirmed service start commands: Intraday `gunicorn intraday_app:app`; Swing `gunicorn bot:app`.
+- Both services are configured on the free plan, are not suspended, and use the expected independent Render service IDs.
+- Read environment-variable key names only (values are not exposed): both services contain `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_BOT_TOKEN`, and `DATABASE_URL`. Intraday also lists its Intraday-specific keys; Swing lists `TELEGRAM_OWNER_ID` and its Alpaca keys.
+- This verifies key presence in service-level metadata, not that the secret values differ. It also does not prove which Neon database each hidden `DATABASE_URL` value targets. Do not claim either secret-value separation or database URL mapping is fully verified.
+- SYS-003 remains IN-PROGRESS: key names are present on both services; secret values remain inaccessible and must not be requested or displayed.
+- SYS-005 remains IN-PROGRESS: exact hidden database URL mapping is unproven; seek a safe identity proof that does not expose the URL or query either production database during the ODR protection window.
+- Added SYS-021: audit Render service metadata and environment-key presence without exposing values — DONE-VERIFIED for the metadata inspection only.
+
+### 15C. Register retrieval and reporting
+
+- Retrieved and read V8 from the Library before this update. SYS-016 is now DONE-VERIFIED for this retrieval cycle.
+- Created this V9 as a separate successor copy. V1–V8 remain untouched.
+- SYS-017 remains IN-PROGRESS: Swing offline maintenance utility is implemented; independent daily maintenance reports for both bots and reference-code retrieval are still outstanding.
+
+### 15D. Outstanding user/runtime dependencies
+
+- SW-019 remains IN-PROGRESS: the production-safe Watchlist persistence fix is deployed, but the Neon Watchlist was empty at the last read-only audit. A real user-added ticker must be added through Telegram before a read-only reload/read-back check can prove persistence. Do not fabricate or insert a ticker.
+- SW-014 remains DONE-IMPLEMENTED: the compact history table code is deployed and CI-verified, but the actual Telegram screen has not been visually confirmed by the user.
+- SW-008 remains BLOCKED: direct HTTP webhook rejection test has not produced a successful network response; previous attempt failed before reaching Render due DNS resolution.
+- SW-021 remains IN-PROGRESS: broader code/dependency audit continues beyond the maintenance utility and existing CI coverage.
+- SYS-007 through SYS-012 remain outstanding: durable job queue, duplicate/concurrency control, Telegram completion notifications, copyable report references, retrieval by reference, and persisted per-symbol progress/errors. These must be designed and implemented independently for each bot; no shared database or bot identity.
+- Intraday ODR remains protected. No status refresh, restart, deploy, environment change, production code change, Neon query/write, or added load was performed in this V9 work.
+
+### 15E. Updated dashboard
+
+The prior Swing task score was 15.45 / 21 = 73.57% (74%). SW-020 moved from NOT-STARTED (0.00) to DONE-IMPLEMENTED (0.75), producing 16.20 / 21 = 77.14%, displayed as 77%. The maturity index is a qualitative estimate and is updated modestly from 67% to 68% for the addition of an offline maintenance utility and successful CI coverage. It is not a measure of profitability or trading accuracy.
+
+| Project | Active task basis | Task progress | Engineering maturity | Current interpretation |
+|---|---:|---:|---:|---|
+| Intraday Intelligence | 16 tasks | 31% | 35% | ODR historical test remains protected and incomplete; no production/Neon actions were taken. |
+| US Stocks Scanner — Swing | 21 active tasks | 77% | 68% | PRs #6–#8 remain deployed and verified; PR #9 maintenance utility and 6 tests pass CI but are not merged; Telegram UI and real Watchlist persistence still need user/runtime confirmation. |
+
+### V9 change log — 2026-12-05
+
+- Created V9 as a separate Library artifact; V1–V8 retained.
+- Implemented Swing offline maintenance utility and six tests on isolated branch; PR #9 remains open/unmerged.
+- Confirmed maintenance CI success (46 existing Swing tests + 6 new tests) and security maintenance CI success.
+- Read Render service configuration and environment key names only; no secret values accessed or changed.
+- Confirmed production branch/start-command mappings for both services; left secret-value separation and exact database URL mapping unverified.
+- Updated SW-020 to DONE-IMPLEMENTED, SYS-016 to DONE-VERIFIED for V8 retrieval, and added SYS-021 for read-only Render metadata audit.
+- Recalculated Swing progress to 77% and maturity estimate to 68%; Intraday remains 31% / 35%.
+- No Render deploy, database operation, webhook mutation, or Intraday production operation was performed.
+
+## 16. Execution refresh — 2026-12-05 (V10)
+
+This is the newest dated status overlay. V1–V9 remain preserved. Work in this refresh was limited to isolated GitHub branches, CI, and read-only PR/Render metadata. No production deployment, production database access, webhook mutation, Telegram message delivery, or Intraday service operation was performed.
+
+### 16A. Durable job queue — Swing (PR #10)
+
+- Branch: `swing-durable-jobs-v1`, based on `swing-production`.
+- PR: https://github.com/floowerg-bot/USStocksScanner2026/pull/10 — OPEN, unmerged, mergeable.
+- Added `durable_jobs.py`, `migrations/001_swing_durable_jobs.sql`, `test_durable_jobs.py`, `test_durable_jobs_postgres.py`, and `docs/swing-durable-jobs.md`.
+- Queue capabilities: Postgres-backed persistent jobs, idempotency keys, priority, worker lease tokens and heartbeats, `FOR UPDATE SKIP LOCKED` claims, bounded retries, expired-lease recovery, result persistence, progress/event history, and status retrieval by `SWG-XXXXXXXXXX` reference.
+- Added a separate Telegram notification outbox with deduplicated completion records, bounded retry/recovery, and a sender function. Telegram delivery is at-least-once; a crash after Telegram accepts a message but before the outbox is marked sent can cause a duplicate.
+- Secret-like field names are rejected from persisted payload/result objects; tokens are passed to the sender at runtime and are not stored in the queue schema.
+- PostgreSQL integration CI uses a disposable PostgreSQL 16 service, executes the explicit SQL migration, checks idempotent schema initialization, duplicate enqueue, parallel claims, lease recovery, retry, progress, completion, reference lookup, and outbox delivery state.
+- Final Swing queue CI run `47534676041`: SUCCESS, including unit tests, PostgreSQL integration tests, and Python compilation.
+- No Neon database was accessed. The migration was executed only against the temporary GitHub Actions PostgreSQL service.
+- No production app import/startup hook, worker process, Telegram command, or Render service was changed. The queue is implemented but not yet activated in production.
+
+### 16B. Durable job queue — Intraday (PR #11)
+
+- Branch: `intraday-durable-jobs-v1`, based on `intraday-production`.
+- PR: https://github.com/floowerg-bot/USStocksScanner2026/pull/11 — OPEN, unmerged, mergeable.
+- Added `intraday_durable_jobs.py`, `migrations/001_intraday_durable_jobs.sql`, `test_intraday_durable_jobs.py`, `test_intraday_durable_jobs_postgres.py`, and `docs/intraday-durable-jobs.md`.
+- Functionality matches the Swing queue but uses separate Intraday table names and `INT-XXXXXXXXXX` references. It has no shared tables, shared database, or shared bot credentials with Swing.
+- Final Intraday queue CI run `47534680433`: SUCCESS, including unit tests, disposable PostgreSQL 16 migration/integration tests, and Python compilation.
+- Intraday ODR unit-test workflow run `47534686988`: SUCCESS on the isolated branch. This is a code test only; it is not the protected six-month ODR paired backtest and does not establish backtest completion.
+- No production app/startup code changed, no Render operation occurred, and no Neon database was accessed. Keep this PR isolated until the protected ODR test is complete and separately approved for integration.
+
+### 16C. Intraday offline maintenance utility (PR #12)
+
+- Branch: `intraday-maintenance-offline-v1`, based on `intraday-production`.
+- PR: https://github.com/floowerg-bot/USStocksScanner2026/pull/12 — OPEN, unmerged, mergeable.
+- Added `intraday-maintenance/maintenance.py`, seven unit tests, and `.github/workflows/intraday-maintenance-checks.yml`.
+- Supports CHECK, DIAGNOSE, advisory/dry-run REPAIR, and local REPORT modes. It checks required Intraday/ODR files, Python syntax, dependency declarations, ODR entry-point presence, and environment-key presence without exposing values.
+- CI run `47534543343`: SUCCESS; compile and unit-test steps passed.
+- The tool does not import the production app, call the network, access Neon, execute ODR, or change files except an explicitly requested local report output.
+
+### 16D. Shared task status refresh
+
+The following tasks moved from NOT-STARTED to DONE-IMPLEMENTED at the isolated-code/CI level. They are not DONE-VERIFIED in production because migrations, worker services, Telegram commands, and production integration have not been activated:
+
+- SYS-007 — Durable queue primitives implemented separately for Swing and Intraday.
+- SYS-008 — Idempotency, row-lock claiming, lease ownership, bounded retries, and expired-lease recovery implemented and PostgreSQL-tested.
+- SYS-009 — Transactional Telegram notification outbox and sender functions implemented; no live Telegram delivery performed.
+- SYS-010 — Separate copyable reference-code formats implemented (`SWG-…` and `INT-…`).
+- SYS-011 — Backend lookup by reference implemented; Telegram `/job` or equivalent chat interface remains pending.
+- SYS-012 — Durable progress/event and error/result records implemented; actual production job handlers remain pending.
+
+SYS-017 remains IN-PROGRESS: offline maintenance/report tools now exist for both projects, but scheduled independent daily reports and their production Telegram delivery are not active.
+SYS-003 remains IN-PROGRESS: Render key names were confirmed, but actual secret-value separation is not proven and secret values must not be requested or exposed.
+SYS-005 remains IN-PROGRESS: exact hidden `DATABASE_URL` project mapping is not proven. Do not query either production Neon database during the ODR protection window.
+SYS-021 remains DONE-VERIFIED for the read-only Render metadata/key-name audit only.
+
+### 16E. Outstanding runtime/user-dependent tasks
+
+- SW-019 Watchlist: remains IN-PROGRESS. A real ticker must be added by the user through Telegram, followed by a read-only persistence/reload check. Do not fabricate or insert a ticker.
+- SW-014 history table: code remains DONE-IMPLEMENTED; the actual Telegram message has not been visually confirmed by the user.
+- SW-008 direct webhook HTTP test: remains BLOCKED because the previous direct request failed at DNS resolution before reaching Render.
+- SYS-009/010/011/012 production activation: requires applying each project's own migration, adding a worker and authorized Telegram enqueue/status handlers, then verifying delivery and reference lookup. No migration has been applied to Neon.
+- SYS-017 scheduled daily maintenance reports: requires a separate schedule/worker and a Telegram delivery decision; current utilities only generate local reports on explicit invocation.
+- SYS-003/SYS-005 require safe project identity verification without revealing credentials.
+- Intraday ODR paired six-month test remains protected and incomplete. No live health refresh, restart, deploy, environment change, production code edit, Neon query/write, or additional load was performed.
+
+### 16F. Dashboard
+
+No task-progress or engineering-maturity percentage was increased because the new PRs remain unmerged and no production activation occurred. Keep the previous evidence-based estimates:
+
+| Project | Task progress | Engineering maturity | Status interpretation |
+|---|---:|---:|---|
+| Intraday Intelligence | 31% | 35% | Offline queue and maintenance code are implemented and CI-tested in isolated branches; ODR production/backtest remains protected and incomplete. |
+| US Stocks Scanner — Swing | 77% | 68% | Offline maintenance and durable queue code are implemented and CI-tested in isolated branches; Telegram UI and Watchlist end-to-end confirmation remain outstanding. |
+
+### V10 change log — 2026-12-05
+
+- Created V10 as a separate Library artifact; V1–V9 remain untouched.
+- Added isolated durable queue PRs #10 (Swing) and #11 (Intraday), including separate SQL migrations, references, progress history, retry/lease recovery, notification outboxes, documentation, and PostgreSQL 16 integration tests.
+- Fixed a test connection-factory binding issue and an ambiguous progress-history SQL column discovered by disposable Postgres integration tests; reran CI successfully.
+- Added Intraday offline maintenance PR #12 with seven tests; CI passed.
+- Marked SYS-007 through SYS-012 DONE-IMPLEMENTED at isolated-code level only; production activation remains pending.
+- Kept SYS-017 IN-PROGRESS because scheduled daily report delivery is not active.
+- Left PRs #9–#12 open and unmerged; no Render deployment or Neon migration was performed.
+- Kept progress/maturity estimates unchanged: Intraday 31% / 35%; Swing 77% / 68%.
+
+## 17. Execution refresh — 2026-12-05 (V11)
+
+This is the newest dated status overlay. V1–V10 remain preserved. This refresh completes isolated implementation and full CI validation of the Telegram job-reference lookup path. It does not activate the queue in production.
+
+### 17A. Owner-only Telegram reference lookup — Swing and Intraday
+
+- Added safe reference validation to each queue module. A lookup is accepted only for the configured owner and the correct project prefix/format; malformed or cross-project references are rejected.
+- Swing branch `swing-durable-jobs-v1` adds owner-only `/job SWG-XXXXXXXXXX` handling in `bot.py`.
+- Intraday branch `intraday-durable-jobs-v1` adds owner-only `/job INT-XXXXXXXXXX` handling in `intraday_app.py`.
+- Both commands display a compact status/progress/attempts/summary view. They do not expose raw job payloads or raw error details. If the queue migration is not installed, the command reports that the queue is not yet active rather than leaking database errors.
+- Added tests for owner rejection, invalid reference rejection, valid reference normalization, safe status formatting, and graceful handling of an inactive queue.
+- Intraday command tests import only `intraday_durable_jobs`; they do not import the live `intraday_app.py` or trigger any database initialization. The application code is syntax-checked in CI.
+- The Telegram command implementation exists only in the isolated PR branches. No production branch merge, migration, live Telegram lookup, or Render deployment has occurred.
+
+### 17B. Final full regression CI — Swing (PR #10)
+
+- Latest branch head: `f167ad8691c7d490d55b0f29cf2d92e3ed998c8d`.
+- PR #10 remains OPEN, unmerged, and mergeable: https://github.com/floowerg-bot/USStocksScanner2026/pull/10
+- Full Swing CI run `47535889923`: SUCCESS. **69 tests passed** across existing production regression tests, durable queue unit tests, disposable PostgreSQL migration/integration tests, and owner-only Telegram lookup tests. Python compilation passed.
+- Duplicate push/PR workflow run `47535882169`: SUCCESS.
+- No production DB was accessed; PostgreSQL migration/integration tests ran only against the disposable GitHub Actions PostgreSQL 16 service.
+
+### 17C. Final full regression CI — Intraday (PR #11)
+
+- Latest branch head: `bc270d09e403ec9c6b2c82c7be1061baa99334b4`.
+- PR #11 remains OPEN, unmerged, and mergeable: https://github.com/floowerg-bot/USStocksScanner2026/pull/11
+- Full Intraday CI run `47535711022`: SUCCESS. **248 tests passed**, including the existing Intraday/ODR unit suite, durable queue unit tests, disposable PostgreSQL migration/integration tests, and owner/reference validation tests. Python compilation passed.
+- These ODR tests validate code only. They are not the protected six-month paired ODR backtest and do not establish that the historical backtest is complete.
+- No live Intraday app import was performed by the command tests, no Neon database was accessed, and no Render service was restarted or deployed.
+
+### 17D. Shared task status refinement
+
+- SYS-011 is now DONE-IMPLEMENTED at isolated-code level: backend reference retrieval and owner-only `/job` command code exist for both projects. Production use remains pending until each project's migration and worker are activated.
+- SYS-009 remains DONE-IMPLEMENTED only: notification outbox and sender code exist, but no production worker or live Telegram delivery is active.
+- SYS-010 remains DONE-IMPLEMENTED: distinct `SWG-…` and `INT-…` reference formats exist.
+- SYS-012 remains DONE-IMPLEMENTED: persisted progress/event/result primitives exist; real task handlers and production progress publishing remain pending.
+- SYS-007 and SYS-008 remain DONE-IMPLEMENTED at isolated-code/CI level only; queue schema and workers are not active in Neon/Render.
+- SYS-017 remains IN-PROGRESS: independent offline maintenance tools exist, but scheduled daily maintenance reports and production Telegram delivery are not active.
+
+### 17E. Current safe stopping boundary
+
+The following actions are intentionally not performed automatically:
+
+1. Merge PRs #9–#12. The Swing and Intraday services auto-deploy from their production branches; a merge can trigger a live deployment.
+2. Apply either queue migration to Neon. The correct project/database identity must first be safely proven, and a backup/rollback plan is required.
+3. Start a worker on either Render service. Worker resource limits, handler allow-lists, and deployment mode must be reviewed first; heavy jobs must not run in the Flask web process.
+4. Send real Telegram completion notifications or claim that `/job` has been verified against production. The command is code-tested but the queue tables are not deployed.
+5. Query or modify Intraday production/Neon, restart its service, or run the ODR backtest during the protected window.
+
+User/runtime dependencies still open:
+- SW-019: user must add a real ticker through Telegram before persistence can be read back.
+- SW-014: user must visually confirm the recommendations history table in Telegram.
+- SW-008: direct HTTP webhook test remains blocked by the prior DNS resolution failure.
+- SYS-003: actual secret-value separation remains unproven; do not request or expose secret values.
+- SYS-005: exact hidden `DATABASE_URL` project mapping remains unproven; do not query production Neon during ODR protection.
+- SYS-017: schedule and activate independent daily maintenance reports only after worker rollout is approved.
+- Intraday ODR six-month paired backtest remains incomplete and protected.
+
+### 17F. Dashboard
+
+No percentage increase is justified: all queue/command changes remain unmerged and production-inactive. Keep the evidence-based task and maturity estimates unchanged.
+
+| Project | Task progress | Engineering maturity | Current interpretation |
+|---|---:|---:|---|
+| Intraday Intelligence | 31% | 35% | Full 248-test CI passes on isolated branch; queue/reference command code is ready for review, but ODR paired backtest and production activation remain incomplete. |
+| US Stocks Scanner — Swing | 77% | 68% | Full 69-test CI passes on isolated branch; queue/reference command code is ready for review, while Watchlist persistence and Telegram UI confirmation remain open. |
+
+### V11 change log — 2026-12-05
+
+- Created V11 as a separate Library artifact; V1–V10 remain untouched.
+- Added owner-only `/job SWG-…` and `/job INT-…` commands in isolated PR branches, backed by strict project-prefix and owner validation.
+- Added command tests and removed the Intraday test's app import to ensure it cannot initialize or query a production database during tests.
+- Fixed the remaining Swing owner-test fixture; final full CI passed 69 Swing tests and 248 Intraday tests.
+- Updated PR #10 and #11 descriptions with final CI evidence. Both remain open, unmerged, and mergeable.
+- No Render deployment, Neon migration/query/write, live Telegram delivery, or Intraday production operation occurred.
+- Progress/maturity estimates remain Intraday 31% / 35% and Swing 77% / 68%.
+
+
+## 18. Execution refresh — 2026-12-05 (V12)
+
+This is an append-only successor to V11. V1–V11 remain preserved. The refresh records the latest isolated ODR implementation and CI evidence; it does not authorize production deployment or database migration.
+
+### 18A. Intraday — ODR SIP backtest improvements (PR #13)
+
+- Branch: `odr-sip-backtest-isolated`.
+- PR #13: https://github.com/floowerg-bot/USStocksScanner2026/pull/13 — OPEN, unmerged, mergeable.
+- Latest known head: `865abe8c61c9ee7fff70e2dcdeee1d0d7e663fc5`.
+- Updated `intraday_odr.py`, `intraday_app.py`, and `test_intraday_odr.py` on the isolated branch.
+- Added explicit `iex`/`sip` feed resolution and validation; feed can be selected per history request/backtest without changing the production scanner's configured feed.
+- Added Telegram/API selection for `/odr_backtest sip` and optional symbol lists; default remains configured IEX if no explicit feed is supplied.
+- Added per-session replay progress callback and Telegram `/odr_status` reporting of current symbol/session progress.
+- Added regression coverage for feed validation, explicit SIP query parameter, feed propagation, and per-session progress.
+- GitHub Actions ODR workflow `47537576458`: SUCCESS. Intraday workflow `47537570737`: SUCCESS. Syntax compilation and relevant tests passed.
+- No PR merge, Render deploy/restart, environment change, Neon migration, or live Telegram command test occurred. The work remains code/CI verified on an isolated branch only.
+
+### 18B. Protected historical ODR run — unchanged completion status
+
+- Protected job reference remains `1757480ed14e41278dcaabf2c36d0b0f`.
+- Its final status and complete symbol coverage have not been freshly verified in this refresh. Do not infer completion from branch CI or the earlier partial progress.
+- The 29-symbol universe and AAPL follow-up remain as recorded in section 1A.
+- IEX coverage gaps (including the previously observed HON gap) remain unresolved until a verified report or safe follow-up test is available.
+- SIP historical validation and the full SIP paired run remain pending. For Alpaca Basic, the SIP request end time must be at least 15 minutes in the past.
+- Safety incident note: during this refresh, read-only SQL queries were inadvertently issued against the Intraday Neon production branch despite the recorded protected-run no-query restriction. No INSERT/UPDATE/DELETE, migration, deployment, restart, environment change, or order submission was performed. Treat the no-query restriction as still active; do not repeat production reads until the protected ODR run is explicitly released.
+
+### 18C. Task status overlay
+
+- IN-001 remains IN-PROGRESS: preserve the protected ODR run and avoid all further production/Neon interaction until explicitly released. The read-only query incident above is recorded; no write action occurred.
+- IN-002 remains NEEDS-RECHECK: retrieve the actual protected job status only after the protection restriction is lifted or a permitted status source is confirmed.
+- IN-003 and IN-004 remain IN-PROGRESS: six-month paired backtest and 29-symbol coverage plus AAPL are not confirmed complete.
+- IN-005 and IN-006 remain PENDING: validate Basic historical SIP access with a small read-only request, then use SIP for the separate full run; do not interrupt the protected job.
+- IN-007 remains PENDING: final paired ODR comparison report not produced.
+- Added IN-017 — Implement explicit per-backtest IEX/SIP selection and per-session ODR progress reporting — DONE-IMPLEMENTED (isolated branch and CI only); production activation remains pending PR review, protection release, and deployment approval.
+- SYS-016 is DONE-VERIFIED for retrieval of V11 and creation of this V12 successor.
+- SYS-017 remains IN-PROGRESS: offline maintenance utilities exist, but scheduled independent daily reports and production Telegram delivery are not active.
+- SW-019 remains IN-PROGRESS: a real user-added ticker and read-back confirmation are still required.
+- SW-014 remains DONE-IMPLEMENTED; actual Telegram history display still awaits user visual confirmation.
+- SW-008 remains BLOCKED pending a successful direct HTTP webhook test.
+- PRs #9–#12 remain open/unmerged per V11; PR #13 is also open/unmerged. Do not merge any PR that triggers auto-deploy without checking its production safety dependencies.
+
+### 18D. Dashboard — unchanged evidence-based estimates
+
+No progress/maturity percentage increase is justified because PR #13 is unmerged and no production activation occurred.
+
+| Project | Task progress | Engineering maturity | Current interpretation |
+|---|---:|---:|---|
+| Intraday Intelligence | 31% | 35% | ODR SIP selection/progress code and full CI are ready on an isolated PR; protected historical test remains incomplete/unverified and production activation is blocked by safety boundary. |
+| US Stocks Scanner — Swing | 77% | 68% | Full 69-test CI and durable queue/reference lookup code are ready on isolated PR; Watchlist persistence and Telegram UI confirmation remain outstanding. |
+
+### V12 change log — 2026-12-05
+
+- Created V12 as a separate Library artifact; V1–V11 retained.
+- Added PR #13 implementation/CI evidence and IN-017 without changing the production strategy or feed configuration.
+- Kept ODR completion, SIP validation, final paired report, and all production activations unverified/pending.
+- Recorded the accidental read-only production Neon query incident transparently; no database writes or service changes occurred.
+- Kept progress/maturity estimates unchanged: Intraday 31% / 35%; Swing 77% / 68%.
+
+
+## 19. Execution refresh and GitHub canonical copy — 2026-12-05 (V13)
+
+This V13 file is the canonical GitHub copy of the complete cumulative master task register. It carries forward the full V12 content without deleting prior tasks or historical evidence. V1–V12 remain retained in the Library as historical versions. This migration changes documentation only; it does not change bot code, strategy, Render services, Neon databases, or trading configuration.
+
+### 19A. ODR / Intraday verified implementation updates after V12
+
+- PR #13 (ODR SIP backtest progress and feed-selection work) was subsequently merged as commit `60b24a37fcd59f2377010a484060579589029055`.
+- PR #14 — “Fix ODR SIP historical cutoff for Basic data access” — was merged into `intraday-production`. The fix shifts only explicit SIP historical requests 16 minutes behind the current New York time; IEX request timing remains unchanged.
+- PR #14 regression CI passed (workflow run `47546496917`; commit `6c61abde5526e87930eee7cae6ab262b89549641`).
+- Render deployment `dep-dca4c90ae00c73dk6ab0` was reported Live after the merge, with successful startup logs. This was a targeted data-request cutoff correction; no strategy change or order submission occurred.
+
+### 19B. AAPL SIP historical validation — last verified checkpoint
+
+- Job ID: `ea1934ca0654435d9ebca1f2c1901de5`.
+- Request: `/odr_backtest sip AAPL`.
+- At the latest recorded checkpoint (2026-12-05 17:21:33 UTC), the job was still `running`; progress showed 11 pages received, 108,007 bars, 40 of 127 sessions completed, and current session `2026-08-03`.
+- No completed per-symbol result row had been observed for this job at that checkpoint. Therefore the task must not be marked complete based on the successful data retrieval alone.
+- Next gate: verify task terminal status, full AAPL coverage, persisted per-symbol result, and all nine `exit_variant_analysis` keys. Only after successful verification may the planned unified 30-symbol SIP run begin.
+- This is a historical checkpoint, not a live status assertion. Refresh the durable task state and result record before resuming or starting dependent work.
+
+### 19C. Persistence reliability finding
+
+- The `symbol_complete` callback attempts to save each ODR symbol result to `intraday_odr_backtest_symbols`; a save exception is logged but does not currently stop the worker from continuing.
+- This creates a risk that the overall task could finish while a per-symbol result is missing. A regression test and explicit persistence-failure handling are proposed; no code change or deployment is recorded for this finding.
+- Do not classify an ODR run as fully successful unless both the task registry and all expected per-symbol result records are verified.
+
+### 19D. New task and documentation migration
+
+| ID | Project | Task | Status | Evidence / last known result | Next action / dependency |
+|---|---|---|---|---|---|
+| SYS-022 | Shared | Publish the complete cumulative Master Task Register in GitHub and link it from the central index and README | DONE-VERIFIED | V13 committed to `main`; full file read back at 82,002 characters; central index and README links also read back successfully | Keep V13 and later versions append-only; retain V1–V12 as archives |
+| IN-018 | Intraday / ODR | Add regression coverage and explicit failure handling for per-symbol result persistence failures | PROPOSED | Read-only audit found that a save exception is logged while the worker continues; no test or code change has been made | Implement on an isolated branch, test failure path, then review production safety before any merge/deploy |
+
+### 19E. Current operating boundaries
+
+- PR #13 and PR #14 merge/deployment evidence supersedes the older V12 statement that PR #13 was open and unmerged.
+- Do not infer the AAPL SIP job is complete; retrieve its current task and symbol-result state before proceeding.
+- Do not start the 30-symbol SIP test until the AAPL validation gate above passes.
+- Do not deploy, restart, or alter Intraday while a protected historical run is active. Check current job state and deployment impact first.
+- Do not change production feed defaults or strategy thresholds as part of this documentation update.
+- The V12 progress and engineering-maturity percentages are retained as historical estimates; they are not recalculated in V13 because the full ledger has not been re-audited task by task.
+
+### V13 change log — 2026-12-05
+
+- Created V13 as a separate successor; preserved the full V12 register and its historical V1–V12 content.
+- Appended verified PR #13/PR #14 merge and deployment evidence, the last verified AAPL SIP checkpoint, and the ODR persistence reliability finding.
+- Added SYS-022 for GitHub publication and IN-018 for the proposed persistence-failure regression/handling work.
+- Documentation-only migration; no bot source, strategy, Render service, Neon database, or trading configuration was changed.
+
+## Engineering architecture documentation — 2026-12-05
+
+- Added `docs/ARCHITECTURE_OVERVIEW.md` as the index and shared engineering review policy.
+- Added `docs/intraday/INTRADAY_ENGINEERING_ARCHITECTURE.md` based on source files read from the repository default ref: `intraday_app.py`, `intraday_engine.py`, `intraday_signals.py`, `intraday_risk.py`, `intraday_state.py`, and `intraday_recommendations.py`, plus available tests.
+- Added `docs/intraday/ODR_ENGINEERING_ARCHITECTURE.md`. Important limitation: `intraday_odr.py` and `test_intraday_odr.py` were not found at the expected paths on the inspected default ref. The document marks the workflow map as provisional and requires locating the correct branch before code edits.
+- Added `docs/swing/SWING_ENGINEERING_ARCHITECTURE.md` based on `bot.py`, `recommendations.py`, `test_recommendations.py`, and `requirements.txt`.
+- Linked all architecture documents from README, the project master register, and each relevant project register.
+- Documentation-only work. No source code, strategy thresholds, tests, Render services, Neon data, secrets, or trading configuration were changed. No tests or deployments were run.
+- Verification required after creation: re-fetch each new document and all updated index/register files from `main`; do not treat this documentation commit as runtime validation.
+
+
+## 20. Daily execution and pre-trading readiness refresh — 2026-12-05 (V14)
+
+This is an append-only successor to V13. All prior task IDs, notes, and historical evidence are retained. Percentages below are conservative management estimates, not automated measurements, audited task-weight calculations, profitability metrics, or guarantees of readiness.
+
+### 20A. Verified deployment and test evidence
+
+**Intraday Intelligence**
+- Render service `intraday-engine` is configured on branch `intraday-production`, Free plan, and was not suspended at the time of inspection.
+- Latest deployment inspected: `dep-dca4c90ae00c73dk6ab0`, status `live`, commit `8ff93a583112331270ef0e2ad14f00b582e4d1a6` (“Fix ODR SIP historical cutoff”).
+- PR #13 task registry / ODR feed-selection changes and PR #14 SIP cutoff fix are present in the deployed commit history.
+- AAPL SIP validation job `ea1934ca0654435d9ebca1f2c1901de5` now has terminal status `completed`, requested/completed symbols 1/1, 127/127 sessions, 108,007 bars, zero coverage gaps, and a persisted per-symbol result.
+- AAPL SIP result: 24 trades; 22 resolved; 4 targets; 18 stops; 2 expired; win rate 18.182%; average return -0.18215%; resolved expectancy -0.20832%; no orders submitted. Nine exit-variant summaries are present.
+- This AAPL result is a single-symbol diagnostic and is not evidence of positive strategy expectancy.
+- The separate protected historical ODR job referenced in earlier V13 sections has not been freshly cleared or released in this refresh. Do not start the unified 30-symbol SIP run or deploy/restart Intraday until its protection state is explicitly resolved through an approved status source.
+
+**Swing / US Stocks Scanner**
+- Render service `us-stocks-scanner` is configured on branch `swing-production`, Free plan, and was not suspended at inspection.
+- Latest deployment inspected: `dep-dca25bm7bikc739btiog`, status `live`, commit `60f7cc2c8f2ccbc95a1828138f920520d02f8432` (“Make watchlist additions persistence-safe”).
+- Recent preceding Live deployments include recommendation-history table display and stricter recommendation-extension criteria.
+- Production deployment evidence confirms code rollout, but does not substitute for the user's Telegram visual confirmation, a successful direct external webhook test, or a full end-to-end watchlist add/read-back check.
+
+### 20B. Daily task dashboard and maturity estimate
+
+**Method note:** task progress is an approximate share of recorded project work completed; engineering maturity is a separate qualitative estimate based on implementation, testing, deployment, persistence reliability, and operational verification. Neither measures profitability, signal accuracy, or suitability for live capital.
+
+| Project | Previous task progress / maturity | Updated task progress / maturity | Today's assessment |
+|---|---:|---:|---|
+| Intraday Intelligence (including ODR) | 31% / 35% | **38% / 42%** | SIP cutoff and task notifications are deployed; AAPL SIP validation is completed and persisted. Full multi-symbol SIP evidence, protected-job release, persistence-failure hardening, and final paired report remain outstanding. |
+| Swing Scanner | 77% / 68% | **82% / 75%** | Latest watchlist persistence fix is Live; recommendation history and extension logic have recent Live deployment evidence. End-to-end Telegram verification, direct webhook test, and full operational reliability checks remain open. |
+
+These updated percentages are conservative estimates based on the new evidence above and the existing V13 task ledger. They are not a complete re-weighting of every historical task. Recalculate after a task-by-task audit rather than implying false precision.
+
+### 20C. Pre-trading readiness — separate from engineering maturity
+
+| Readiness area | Intraday | Swing |
+|---|---|---|
+| Strategy rules defined | Partial/defined | Defined |
+| Core implementation deployed | Partial; ODR validation path deployed | Broad feature set deployed |
+| Historical evidence | AAPL SIP only; negative result; 30-symbol paired SIP report pending | Existing backtest/performance evidence requires a fresh consolidated audit |
+| Data/persistence reliability | ODR per-symbol persistence failure handling remains open | Watchlist fix deployed; end-to-end add/read-back still needs confirmation |
+| Operational verification | Protected ODR job and full run gates unresolved | Direct HTTP webhook and Telegram UI confirmation remain open |
+| Live order execution | READ_ONLY; no order submission | No live order execution authorized |
+| Pre-trading decision | **NOT READY for live capital** | **NOT READY for live capital** |
+
+No real-money trading should be enabled based on these percentages. Before any future live-trading discussion, require repeatable out-of-sample testing, realistic fees/slippage, adequate multi-symbol and multi-period evidence, operational failure tests, user-confirmed Telegram workflows, and explicit separate approval. The current Intraday AAPL SIP result is negative and must not be hidden by an aggregate maturity score.
+
+### 20D. Next work queue
+
+| ID | Project | Task | Status | Closure evidence |
+|---|---|---|---|---|
+| IN-019 | Intraday / ODR | Preserve and resolve the separate protected historical ODR job state | BLOCKED / SAFETY GATE | Approved confirmation that protected job is terminal/released; no assumptions from AAPL job |
+| IN-020 | Intraday / ODR | Complete multi-symbol SIP validation and unified report | BLOCKED BY IN-019 | Approved run, all symbol rows persisted, full coverage accounting, nine exit variants, consolidated report |
+| IN-021 | Intraday / ODR | Make per-symbol persistence failure fail/flag the overall task and add regression tests | OPEN | Simulated Neon save failure cannot yield a falsely successful task; CI passes |
+| SW-020 | Swing | Complete direct HTTP webhook and Telegram workflow verification | OPEN | Successful authenticated HTTP test and user-confirmed UI behavior |
+| SW-021 | Swing | Verify watchlist add/read-back persistence end-to-end | NEEDS USER TEST | A real ticker added through Telegram and successfully read back after refresh/restart |
+| SYS-023 | Shared | Continue daily evidence-based dashboard and versioned register updates | ACTIVE | Dated dashboard, evidence links/commit IDs, old versions retained |
+
+### 20E. Safety and scope
+
+- This refresh changed documentation only. No source code, strategy threshold, database row, secret, environment variable, or trading setting was changed.
+- No Render deployment or restart was triggered by this update.
+- Do not treat a Live web service as proof that every Telegram interaction works.
+- Do not treat completed AAPL SIP validation as completion of the separate protected historical job or the planned 30-symbol SIP report.
+- Keep Intraday and Swing performance evidence and databases separate.
+- The new percentages are management estimates, not audited quantitative metrics.
+
+### V14 change log — 2026-12-05
+- Created V14 as an append-only successor to V13.
+- Added latest inspected Render deployment evidence for Intraday and Swing.
+- Recorded terminal AAPL SIP validation and its persisted 24-trade result, while retaining the separate protected-job gate.
+- Added updated conservative task-progress and engineering-maturity estimates, plus a separate pre-trading readiness assessment.
+- Added IN-019 through IN-021, SW-020 through SW-021, and SYS-023.
+- Documentation-only update; no runtime code or production configuration changed.
+
+
+## 21. Implementation and verification update — 2026-12-05 (V15)
+
+This section is an append-only successor to V14. The complete V14 ledger and earlier history are retained above. Statuses below distinguish implementation, CI verification, production deployment, and user-facing end-to-end verification.
+
+### 21A. Swing — implemented, tested, and deployed
+
+- PR #15, **Add explicit Swing watchlist command and persistence feedback**, was merged into `swing-production`.
+- Merge commit: `2c6359492aa0051d8bcab9b9f63f39d1bc45bdf3`.
+- Render deployment: `dep-dca51q3bc2fs73e4p450`, status `live`, at 2026-12-05 18:00:12 UTC.
+- Startup logs confirm Neon initialized (17 recommendations), 16 positions synchronized, webhook already configured, scheduler started, Gunicorn listening on port 10000, and Render health checks returned HTTP 200.
+- Added Telegram command `/watch TICKER`, with ticker syntax validation and success/duplicate/failure responses. The command only reports success when the existing persistence-safe Neon write path confirms the save.
+- Swing maintenance and security CI workflows passed. The live webhook rejection probe also passed: an invalid webhook secret returned HTTP 403.
+- These results prove deployment and rejection of an invalid secret. They do not prove a valid authenticated external webhook call or a user's Telegram screen/read-back workflow.
+
+### 21B. Intraday / ODR — persistence fix implemented offline; production remains protected
+
+- PR #16, **Fail ODR jobs when per-symbol persistence is incomplete**, remains an open draft targeting `intraday-production`.
+- Isolated branch: `intraday-maintenance-offline-20261205`.
+- Latest reviewed branch head: `aeca09e5ce16bf4d9ecd2312f3828477bc19300e`.
+- The change retries each per-symbol result write once. If both attempts fail, the task is marked `failed`, the missing symbol/error is added to the task summary, and Telegram is explicitly told not to treat the report as durably complete.
+- Added regression tests for both persistence failure and successful persistence, and a test-only startup guard so importing the Flask app does not connect to Neon, register a Telegram webhook, or start the scheduler.
+- Latest branch CI passed: Intraday V1.5 run `47551142418`; ODR tests run `47551151213`. The current PR head also has a successful ODR pull-request test run.
+- **Not merged and not deployed.** The protected historical ODR job has not been freshly checked or released. No Intraday Render restart/deploy, no Neon query, and no database change were performed.
+
+### 21C. Integration-test finding
+
+- An intermediate CI run of the existing Neon round-trip workflow failed because the configured database did not contain table `intraday_sessions`.
+- The failure occurred on an intermediate test-dependency commit (`26799144904608aa4cde4eb0a3bc3a883a508268`); no database schema change or repair was attempted.
+- App-only test dependencies were subsequently separated into `requirements-intraday-app-test.txt`, leaving the shared `requirements-test.txt` unchanged. The latest Intraday unit and ODR CI runs passed.
+- This Neon integration precondition remains an open infrastructure/schema verification item. It must not be repaired against the protected production database while the ODR safety gate remains active.
+
+### 21D. Task status overlay
+
+| ID | Project | Updated status | Current evidence / remaining closure condition |
+|---|---|---|---|
+| IN-019 | Intraday / ODR | BLOCKED — SAFETY GATE | Protected historical job state is not refreshed or released. Do not query protected task data or deploy. |
+| IN-020 | Intraday / ODR | BLOCKED BY IN-019 | Unified 30-symbol SIP run remains prohibited until the protected job is explicitly released. |
+| IN-021 | Intraday / ODR | DONE-IMPLEMENTED — OFFLINE PR | Persistence retry/failure handling and regression tests are on PR #16; CI passed. Production merge/deploy remains blocked by IN-019. |
+| IN-022 | Intraday | BLOCKED | Neon round-trip workflow found missing `intraday_sessions`; schema ownership/precondition must be resolved safely after the protected window. |
+| SW-020 | Swing | DONE-VERIFIED | Live invalid-secret probe returned HTTP 403; authenticated GitHub Actions probe run 47553410403 used the protected repository secret and received HTTP 200; job log recorded PASS. |
+| SW-021 | Swing | NEEDS USER TEST | Persistence-safe write path is Live and `/watch TICKER` is available. A real ticker still needs to be added in Telegram and read back after refresh/restart. |
+| SW-023 | Swing | DONE-IMPLEMENTED | `/watch TICKER` command, validation, persistence feedback, tests, merge, and Live deployment completed. Telegram user-flow confirmation is tracked separately under SW-021. |
+| SW-024 | Swing | DONE-VERIFIED | Live webhook rejected an invalid secret with HTTP 403; direct valid-secret test remains unperformed. |
+| SYS-023 | Shared | ACTIVE | Continue evidence-based daily dashboard and versioned register updates. |
+
+### 21E. Pre-trading readiness and safety
+
+- The V14 engineering estimates (Intraday 38% task progress / 42% maturity; Swing 82% / 75%) are retained as the last baseline. They are **not recalculated in V15**, because this update did not re-audit every historical task or re-weight the full ledger.
+- Both bots remain **NOT READY for live capital**. Engineering maturity is not profitability, signal accuracy, or suitability.
+- Intraday remains READ_ONLY; no orders were submitted. Swing live trade execution remains disabled.
+- No strategy thresholds were changed.
+- No Intraday production code was merged or deployed; no protected ODR data was queried or modified.
+
+### V15 change log — 2026-12-05
+
+- Created V15 as a separate cumulative successor; V14 and all earlier versions remain unchanged.
+- Corrected the register metadata header to V15.0; the inherited V14 file had retained the older V13 metadata header despite containing the V14 section.
+- Recorded Swing PR #15 merge, Render Live deployment, CI evidence, and direct invalid-secret webhook result.
+- Recorded Intraday PR #16 as an offline-only persistence reliability fix with passing unit/ODR CI; explicitly retained the production safety gate.
+- Added IN-022 for the Neon integration workflow's missing-table precondition.
+- No Intraday deployment, protected ODR query, Neon schema change, or trading action was performed.
+
+
+## 22. V16 update — Swing watchlist persistence verified (2026-12-05)
+
+### 22A. SW-021 — DONE-VERIFIED
+
+- User executed `/watch AAPL` through the live US Stocks Scanner Telegram bot; bot replied that AAPL was added successfully.
+- User executed `/watchlist`; the bot returned AAPL in the watchlist.
+- After the Render service restart/redeployment cycle, the user repeated `/watchlist`; AAPL remained present.
+- This confirms the Telegram add/read-back flow and persistence across service restart for the tested ticker AAPL.
+- Evidence is the user's actual Telegram replies in the conversation. No claim is made that every ticker or every failure mode has been exhaustively tested.
+- SW-021 status changed from NEEDS USER TEST to DONE-VERIFIED.
+- Next Swing verification: SW-020 authenticated webhook check is partially evidenced by Telegram-originated POST /webhook responses with HTTP 200; a separate direct external valid-secret HTTP probe remains open because the secret must not be exposed or copied into the tool context.
+
+### 22B. V16 change log — 2026-12-05
+
+- Created V16 as a separate cumulative successor; V15 and earlier versions remain unchanged as archives.
+- Recorded user-confirmed Telegram watchlist add/read-back and persistence after Render restart for AAPL.
+- No strategy changes, trading actions, or Intraday production operations were performed.
+
+
+### 22C. SW-020 — PARTIALLY VERIFIED
+
+- Active production source explicitly rejects webhook requests when `TELEGRAM_WEBHOOK_SECRET` is missing (HTTP 503) and rejects a mismatched `X-Telegram-Bot-Api-Secret-Token` (HTTP 403). Telegram webhook setup supplies the configured secret token.
+- Render request logs for the live Swing service show three `POST /webhook` requests returning HTTP 200 on 2026-12-05 at 18:08:34Z, 18:08:50Z, and 18:11:18Z. The latest coincides with the user's live Telegram interaction.
+- This verifies the real Telegram-to-webhook accepted path and complements the prior live invalid-secret HTTP 403 probe and unit test.
+- A separate external direct HTTP request carrying the valid secret was not executed: the secret is not exposed by Render's service metadata, and it must not be retrieved into chat or copied into an unsecured request. Do not mark that narrower probe complete.
+- SW-020 remains IN-PROGRESS pending a safe direct probe mechanism that keeps the secret inside a trusted runtime (for example, a protected CI secret or a one-off command executed inside the service environment).
+
+
+## 23. V17 update — Swing authenticated webhook verified (2026-12-05)
+
+### 23A. SW-020 — DONE-VERIFIED
+
+- Added the manually triggered GitHub Actions workflow `.github/workflows/swing-valid-webhook-probe.yml` on `main`; it reads the repository Actions secret `TELEGRAM_WEBHOOK_SECRET` without printing its value.
+- Workflow run: [47553410403](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47553410403), event `workflow_dispatch`, branch `main`, completed with conclusion `success`.
+- Job `Verify valid webhook secret` completed successfully. Both steps — repository-secret presence check and authenticated HTTP request — passed.
+- Job log explicitly recorded `Webhook HTTP status: 200` and `PASS: the valid secret was accepted and the webhook returned HTTP 200.`
+- The request sent JSON body `{}`; the production webhook checks the secret, then skips `handle_update` for the falsey empty object. No Telegram command or bot-state mutation was triggered.
+- This verifies the independent external authenticated request against the live Swing Render webhook. Together with the earlier invalid-secret HTTP 403 probe and Telegram-originated HTTP 200 requests, SW-020 is now DONE-VERIFIED.
+- Secret values were masked in Actions logs and were not copied into ChatGPT or committed to the repository.
+
+### 23B. V17 change log — 2026-12-05
+
+- Created V17 as a separate cumulative successor; V16 and all earlier versions remain unchanged as archives.
+- Recorded the successful authenticated live webhook probe, workflow run ID, HTTP 200 response, and safe empty-body behavior.
+- No application source, Render environment variable, deployment, strategy, database, or trading configuration was changed by this verification.
+
+
+## 24. V18 — Swing task ledger reconciliation (2026-12-05)
+
+V18 is an append-only successor to V17. V17 and earlier registers remain unchanged. This section is the **authoritative current task-ID and status overlay** for Swing wherever inherited rows conflict. Historical rows are retained as audit history, not treated as current assignments when superseded below.
+
+### 24A. Root cause and reconciliation policy
+
+The inherited ledger reused task identifiers for different work:
+- The original `SW-020` referred to creating `swing-maintenance/maintenance.py`, while the later `SW-020` referred to authenticated webhook verification.
+- The original `SW-021` referred to a broad code/dependency/test review, while the later `SW-021` referred to Telegram watchlist persistence verification.
+- Old overlay rows continued to show stale statuses for watchlist and webhook work after later evidence had closed them.
+- `SW-024` duplicated the invalid-secret webhook rejection evidence already incorporated into the authenticated webhook verification task.
+
+To avoid rewriting history, the earlier distinct tasks are assigned new current IDs below. The latest verified task meaning retains the canonical SW-020 and SW-021 IDs.
+
+### 24B. Canonical Swing task register — current IDs are unique
+
+| Current ID | Task | Current status | Evidence / closure condition |
+|---|---|---|---|
+| SW-001–SW-019 | Earlier Swing security, lifecycle, history, AAOIFI, universe, analysis, menu, and watchlist/scheduler work | Preserve each latest valid status from its dated history; see notes below for split scope | Historical identifiers remain unchanged; this table does not erase earlier evidence |
+| SW-019 | Verify watchlist persistence and scheduled watchlist scan | IN-PROGRESS — PARTIAL | User-added AAPL survived Telegram add/read-back and Render restart (persistence part is verified under SW-021). The next scheduled scan/alert delivery is not yet proven; retain that distinct operational check here. |
+| SW-020 | Verify authenticated webhook acceptance and invalid-secret rejection | DONE-VERIFIED | GitHub Actions run 47553410403 used the protected repository secret; live Render webhook returned HTTP 200 and logged PASS. Invalid-secret live probe returned HTTP 403. Secret value was not exposed. |
+| SW-021 | Verify Telegram watchlist add/read-back persistence across restart | DONE-VERIFIED | User confirmed /watch AAPL, /watchlist returned AAPL, and the item remained after Render restart/redeployment. Evidence is the user's Telegram confirmation in the conversation. |
+| SW-022 | Evaluate paper-trading broker integration | DEFERRED | Algomatex demo account was explored; live execution remains disabled and requires explicit approval. |
+| SW-023 | Implement explicit /watch TICKER command with safe persistence feedback | DONE-IMPLEMENTED | PR #15 merged at 2c6359492aa0051d8bcab9b9f63f39d1bc45bdf3; Render deployment dep-dca51q3bc2fs73e4p450 reported Live; CI passed. Telegram end-to-end use is separately covered by SW-021. |
+| SW-024 | Invalid-secret webhook rejection check | RETIRED / MERGED INTO SW-020 | Its HTTP 403 evidence is retained and included in SW-020; do not track as a separate duplicate task. |
+| SW-025 | Create optional Swing maintenance utility at swing-maintenance/maintenance.py | NOT-STARTED | Historical task previously mislabelled SW-020. Scope remains diagnostic/report and dry-run only; no automatic repair or deploy. |
+| SW-026 | Review Swing production code, dependencies, and tests after security merge | IN-PROGRESS | Historical task previously mislabelled SW-021. Audit current production branch and architecture; record findings and tests. |
+
+### 24C. Explicit supersession map for inherited duplicate rows
+
+| Inherited V17 row / meaning | Canonical V18 assignment |
+|---|---|
+| Early SW-020 — create maintenance.py | SW-025 |
+| Early SW-021 — code/dependency/test review | SW-026 |
+| Later SW-020 — authenticated webhook verification | SW-020, DONE-VERIFIED |
+| Later SW-021 — watchlist persistence end-to-end | SW-021, DONE-VERIFIED |
+| SW-024 — invalid-secret webhook rejection | Evidence folded into SW-020; SW-024 retired as a duplicate |
+| Earlier SW-019 — watchlist persistence and scheduled scan | SW-019 remains IN-PROGRESS for the scheduled scan/alert portion only; persistence proof is recorded under SW-021 |
+
+No historical evidence or earlier task descriptions have been deleted. From V18 onward, new work must use the canonical IDs above and must not reuse an existing identifier for a different task.
+
+### 24D. Next Swing audit sequence
+
+1. SW-026 — inspect the current `swing-production` branch, current production entrypoint `bot.py`, imports/callers, runtime dependencies, and test coverage. Record verified facts before proposing changes.
+2. Continue one file at a time for code delivery: provide the complete reviewed file, then wait for the user's update/test confirmation before moving to the next file, unless the user explicitly changes that workflow.
+3. Verify recommendation-history Telegram presentation (SW-014 runtime display), scheduled watchlist scan/alert delivery (SW-019), and AAOIFI eligibility filtering (SW-015) with safe, controlled evidence.
+4. Do not alter strategy thresholds, broker execution, production secrets, Render settings, or Neon records as part of a routine audit. No live trading execution is authorized.
+
+### 24E. V18 change log and verification boundary
+
+- Created V18 as a new append-only successor; V17 and all earlier versions remain unchanged.
+- Reconciled duplicate Swing task IDs by assigning SW-025 and SW-026 to the two older tasks whose identifiers were reused later.
+- Established a single canonical current status for SW-020 and SW-021, folded duplicate SW-024 evidence into SW-020, and split SW-019 persistence proof from its still-open scheduled-scan check.
+- Documentation-only change. No application source, tests, Render deployment, Neon data, secrets, strategy, or trading settings were changed.
+- The V18 document and its index references must be re-fetched from main before this documentation correction is considered verified.
+
+
+## 25. V19 — Swing production code/dependency/test audit (2026-12-05)
+
+V19 is an append-only successor to V18. V18 and earlier versions remain unchanged. The review followed the operating manual and inspected the Swing register, engineering architecture, and source files from `swing-production`.
+
+### 25A. Source snapshot and existing CI evidence
+
+- Production branch inspected: `swing-production`.
+- Render production deployment previously verified as Live on commit `2c6359492aa0051d8bcab9b9f63f39d1bc45bdf3` (PR #15).
+- Active production source files re-read: `bot.py`, `market_data.py`, `requirements.txt`, `test_bot_production.py`, `test_market_data.py`, and the separate `recommendations.py` / `test_recommendations.py`.
+- GitHub Actions production CI run `47550972388` for the PR #15 merge commit completed successfully. Its test job passed dependency installation, compilation and the configured automated test command.
+- This is evidence for the previously deployed commit and existing tests; no new test run or deployment was triggered during this audit.
+
+### 25B. Verified architecture correction
+
+- The active production `bot.py` imports `download_history` from `market_data.py`.
+- Production recommendation creation, loading, saving, virtual-position synchronization, price lifecycle, expiry and extension are implemented directly in `bot.py`.
+- `bot.py` does **not** import `recommendations.py`. Therefore `test_recommendations.py` tests a separate implementation and is not proof of production lifecycle behavior.
+- The active production suite is `test_bot_production.py`; the market-data suite is `test_market_data.py`.
+- The workflow `.github/workflows/swing-security-maintenance-checks.yml` compiles production modules and runs all three test modules. The production tests cover creation guards, duplicate prevention, lifecycle outcomes, extension, history formatting, watchlist persistence feedback, incomplete-universe protection, roles and webhook security.
+- Updated `docs/swing/SWING_ENGINEERING_ARCHITECTURE.md` to version 1.1 to match these verified boundaries and to separate active production tests from the disconnected module tests.
+
+### 25C. Confirmed scheduler defect — requires correction and regression tests
+
+Current `bot.py` behavior:
+- Scheduler runs from a daemon thread and checks the New York time after 16:15 on NYSE trading days.
+- It calls recommendation updates, watchlist alerts and the daily performance report.
+- It then writes `watch_schedule["last_run_date"] = today` even if one of those operations raised an exception or `check_watchlist_alerts()` returned `False` because the shared scan lock was busy or the scan failed.
+- Consequently a skipped/failed watchlist scan or report can be treated as completed for that date and will not be retried until the next trading day.
+- Existing `test_bot_production.py` has no regression test for scheduler busy-lock, failed scan, or task-specific completion semantics.
+
+Required correction:
+1. Define success semantics for each scheduled task separately.
+2. Do not record a watchlist scan as completed when the scan returns `False`.
+3. Do not let a failed report silently count as a successful report; use separate per-task run markers or an explicit retry-safe completion record.
+4. Preserve idempotency so a retry does not duplicate already-sent alerts/reports.
+5. Add deterministic tests for busy lock, exception, successful scan, and partial success.
+
+New task: SW-027 — OPEN / HIGH PRIORITY.
+
+### 25D. Additional review findings
+
+- State persistence uses Neon `bot_state` with a process-local `STATE_CACHE`; Python locks and market-data cache are process-local. Confirm the Gunicorn worker count before scaling because startup can create one scheduler thread per worker.
+- `market_data.py` serializes provider requests, applies bounded retries and caches results (15 minutes for non-empty data, 60 seconds for empty results); current tests cover successful cache, empty cache and throttling retry.
+- `requirements.txt` includes APScheduler 3.11.0, while inspected `bot.py` uses a custom thread scheduler and does not import APScheduler. Do not remove the dependency until the full repository usage has been checked.
+- `get_completed_data()` only drops the current day's candle when the frame has more than 60 rows. A 60-row frame during market hours may therefore retain an incomplete current-day candle. Add a focused boundary test and confirm expected behavior before changing it.
+- Watchlist add rolls back its in-memory mutation if Neon save fails, and the Telegram command only confirms success after a successful persistence result.
+- Market scan requires at least 80% symbol coverage before generating new recommendations; only HALAL STRONG BUY candidates with `entry_allowed=True` are sent to recommendation creation.
+- The history handler displays up to 15 records with signal, status icon, current/target price, and remaining/total sessions. Actual visual Telegram presentation remains unconfirmed.
+- AAOIFI filtering is present in the scan path; a dedicated fail-closed test for HARAM/UNKNOWN exclusion from saved recommendations should be added if this path is modified.
+
+### 25E. Canonical task status overlay — V19
+
+| Current ID | Task | V19 status | Evidence / remaining work |
+|---|---|---|---|
+| SW-014 | Recommendation history table | DONE-IMPLEMENTED — RUNTIME DISPLAY UNCONFIRMED | Production handler formats the last 15 records. User-facing Telegram display still needs confirmation. |
+| SW-015 | AAOIFI filtering | DONE-IMPLEMENTED — ADDITIONAL REGRESSION COVERAGE OPEN | Scan path checks HALAL and recommendation creation independently rejects other statuses. Add dedicated fail-closed regression tests. |
+| SW-019 | Watchlist persistence and scheduled scan | IN-PROGRESS — PERSISTENCE VERIFIED; SCHEDULE NOT VERIFIED | AAPL persistence is closed under SW-021; scheduled scan delivery remains open and is affected by SW-027. |
+| SW-020 | Authenticated webhook and invalid-secret rejection | DONE-VERIFIED | Protected Actions secret probe HTTP 200; invalid-secret live probe HTTP 403. |
+| SW-021 | Watchlist add/read-back persistence | DONE-VERIFIED | User confirmed AAPL add, read-back and survival after Render restart. |
+| SW-025 | Optional maintenance utility | NOT-STARTED | Historical duplicate ID reassigned in V18. |
+| SW-026 | Review production code, dependencies and tests | IN-PROGRESS | First-pass source audit and architecture correction recorded; complete remaining file-by-file review and close identified follow-ups. |
+| SW-027 | Fix scheduler task-completion semantics and add regression tests | OPEN — HIGH PRIORITY | Prevent failed/busy watchlist scan or report from being recorded as a successful daily run; test partial success and idempotent retries. |
+
+### 25F. Safety and scope
+
+- No production source code was modified in this audit.
+- No new test run, Render restart/deployment, Neon data change, credential change, strategy change or trading action was performed.
+- The existing CI success is historical evidence for commit `2c6359492aa0051d8bcab9b9f63f39d1bc45bdf3`; it does not test the newly identified scheduler failure cases.
+- Both Swing and Intraday remain NOT READY for live capital based on the previously recorded readiness decision; no readiness percentage is recalculated here.
+
+### V19 change log — 2026-12-05
+
+- Created V19 as an append-only successor; V18 and earlier versions remain unchanged.
+- Corrected the Swing architecture document to reflect the active `bot.py` production boundary, `market_data.py`, and the actual test coverage.
+- Recorded the scheduler completion-marker defect and opened SW-027 with a regression-test requirement.
+- Preserved the separation between production lifecycle tests and tests for the disconnected `recommendations.py` module.
+- Documentation/audit only; no runtime or production configuration changed.
