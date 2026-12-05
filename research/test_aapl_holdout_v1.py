@@ -49,7 +49,7 @@ class AAPLHoldoutV1Tests(unittest.TestCase):
                 "symbol": "AAPL", "feed": feed, "timeframe": "1Min",
             })
         pd.DataFrame(rows).to_csv(self.bars_path, index=False)
-        pd.DataFrame([{"session_date": "2026-12-07", "expected_minutes": 60}]).to_csv(
+        pd.DataFrame([{"session_date": "2026-12-07", "expected_minutes": 60, "calendar": "XNYS", "calendar_version": "test-fixture"}]).to_csv(
             self.manifest_path, index=False
         )
         qts = [start + pd.Timedelta(minutes=i, seconds=1) for i in range(61)]
