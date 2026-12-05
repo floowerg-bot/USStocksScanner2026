@@ -180,3 +180,19 @@
 - تم تحديث Workflow على `main` ليشغل اختبارات الوحدات قبل الاستعلام البحثي.
 - **لا تزال حالة التنفيذ: PENDING.** لا يوجد حتى الآن سجل تشغيل ناجح أو artifact V3 يمكن التحقق منه. لا تُسجل أرقام أداء قبل ذلك.
 - 1.8 — 2026-12-06: تدقيق Connors RSI/session continuity، إضافة اختبارات no-lookahead وVWAP reset، وتوثيق مراجع V3.
+
+
+## نتائج بحث مؤشرات AAPL SIP — V3 (2026-12-06)
+
+- التقرير النهائي: [AAPL_INDICATOR_RESEARCH_V3.md](AAPL_INDICATOR_RESEARCH_V3.md).
+- GitHub Actions run `47569319965`: SUCCESS. Compile passed; 3 unit tests passed (indicator outputs, prefix invariance/no future data dependency, session VWAP reset); read-only data query passed; report/CSV artifact uploaded.
+- التحقق من البيانات: 49,350 صفاً؛ 127 جلسة؛ 49,350 timestamp فريداً؛ صفر أخطاء OHLCV؛ الفترة 2026-06-05 09:30 ET إلى 2026-12-04 15:59 ET.
+- أفضل متوسط خام: Choppiness + EMA20 trend عند 30 دقيقة، +2.2730 bps، 436 حدثاً، 124 يوماً نشطاً، Win 51.15%، PF 1.165؛ بعد حساسية 4 bps = -1.7270 bps، وبعد 10 bps = -7.7270 bps.
+- ثاني أفضل متوسط خام: KAMA + Choppiness + RVOL عند 30 دقيقة، +2.0444 bps؛ بعد 4 bps = -1.9556 bps.
+- عند 15 دقيقة، Choppiness + EMA20 = +1.2623 bps gross؛ بعد 4 bps = -2.7377 bps.
+- **لم تحقق أي إشارة من الـ24 المختبرة متوسطاً موجباً بعد خصم 4 bps؛ وجميع المتوسطات بعد 10 bps سالبة.** لا توجد إشارة معتمدة للإنتاج.
+- الاختبار Event Study مع cooldown لكل إشارة؛ ليس محاكاة محفظة ولا يحاكي spread/slippage/market impact/queue/actual fills.
+- نافذة البيانات نفسها شوهدت في V1/V2؛ V3 ليست holdout جديداً. يلزم جمع بيانات مستقبلية جديدة بعد تجميد البروتوكول.
+- MAMA/FAMA مؤجلان للتحقق المستقل من Hilbert transform؛ TAMA مؤجل حتى تثبيت تعريف منشور قابل لإعادة الإنتاج.
+- لم يتم تعديل محرك ODR أو Intraday Production أو Render أو قواعد التداول. لم يبدأ اختبار SIP الموحد لـ30 سهماً.
+- 1.9 — 2026-12-06: تسجيل V3 بعد نجاح التشغيل والاختبارات، ونشر النتائج الكاملة مع قرار عدم اعتماد أي إشارة.
