@@ -479,7 +479,7 @@ def handle_telegram_message(message):
             f"عدد الأسهم: {len(symbols)}\n"
             f"Feed: {feed.upper()}\n"
             f"Job: {job_id}\n"
-            "📊 سيتم حفظ النتائج في قاعدة بيانات Neon، وسيصلك كود مرجعي للمهمة.\\n📩 أرسل الكود إلى ChatGPT لاسترجاع التقرير الكامل وتحليل النتائج.\\n🔒 محاكاة تاريخية فقط — لا توجد أوامر تداول فعلية.",
+            "📊 سيتم حفظ النتائج في قاعدة بيانات Neon، وسيصلك كود مرجعي للمهمة.\n📩 أرسل الكود إلى ChatGPT لاسترجاع التقرير الكامل وتحليل النتائج.\n🔒 محاكاة تاريخية فقط — لا توجد أوامر تداول فعلية.",
             chat_id=chat_id,
         )
         return
@@ -2012,7 +2012,7 @@ def send_intraday_daily_report():
     if not finalized:
         message = (
             "⏳ LIVE SNAPSHOT — السوق لم يُغلق بعد؛ "
-            "التوصيات النشطة لم تُنهَ صلاحيتها.\\n\\n"
+            "التوصيات النشطة لم تُنهَ صلاحيتها.\n\n"
             + message
         )
 
@@ -2047,10 +2047,10 @@ def send_intraday_daily_report():
             f"{total} recs | Targets {targets} | Stops {stops} | Success {rate}"
         )
 
-    message += "\\n\\n" + "\\n".join(
+    message += "\n\n" + "\n".join(
         _recommendation_details_text(session_date, report_time=now)
     )
-    message += "\\n" + "\\n".join(rolling_sections)
+    message += "\n" + "\n".join(rolling_sections)
 
     photo_sent = False
     try:
@@ -2326,10 +2326,10 @@ def _run_odr_backtest_job(job_id, symbols, feed):
                     update.get("pages_received"), update.get("bars_received"))
         if event == "symbol_complete":
             send_telegram_message(
-                f"⏳ ODR — {update['completed']}/{update['total']}\\n"
-                f"السهم: {update['current_symbol']}\\n"
-                f"التغطية: {'مكتملة' if update.get('coverage_ok') else 'غير مكتملة'}\\n"
-                f"الصفقات المسجلة: {update.get('symbol_trades', 0)}\\n"
+                f"⏳ ODR — {update['completed']}/{update['total']}\n"
+                f"السهم: {update['current_symbol']}\n"
+                f"التغطية: {'مكتملة' if update.get('coverage_ok') else 'غير مكتملة'}\n"
+                f"الصفقات المسجلة: {update.get('symbol_trades', 0)}\n"
                 f"المرجع: {job_id}",
                 chat_id=TELEGRAM_CHAT_ID,
             )
@@ -2381,13 +2381,13 @@ def _run_odr_backtest_job(job_id, symbols, feed):
             for item in result["coverage_errors"][:3]:
                 lines.append(str(item.get("symbol", "N/A")) + ": " + str(item.get("error", "Insufficient six-month coverage")))
         send_telegram_message(
-            "✅ اكتمل اختبار ODR التاريخي.\\n"
-            f"الحالة: {status}\\n"
-            f"الأسهم: {result.get('symbols_backtested')}/{result.get('symbols_requested')}\\n"
-            f"الصفقات: {result.get('total_trades')} | نسبة النجاح: {win_rate if win_rate is not None else 'N/A'}%\\n"
-            f"Expectancy: {expectancy if expectancy is not None else 'N/A'}%\\n"
-            f"المرجع: {job_id}\\n"
-            "أرسل الرقم المرجعي إلى ChatGPT لاسترجاع التقرير التفصيلي وتحليله.\\n"
+            "✅ اكتمل اختبار ODR التاريخي.\n"
+            f"الحالة: {status}\n"
+            f"الأسهم: {result.get('symbols_backtested')}/{result.get('symbols_requested')}\n"
+            f"الصفقات: {result.get('total_trades')} | نسبة النجاح: {win_rate if win_rate is not None else 'N/A'}%\n"
+            f"Expectancy: {expectancy if expectancy is not None else 'N/A'}%\n"
+            f"المرجع: {job_id}\n"
+            "أرسل الرقم المرجعي إلى ChatGPT لاسترجاع التقرير التفصيلي وتحليله.\n"
             "🔒 محاكاة فقط — لا توجد أوامر تداول.",
             chat_id=TELEGRAM_CHAT_ID,
         )
@@ -2404,8 +2404,8 @@ def _run_odr_backtest_job(job_id, symbols, feed):
         except Exception:
             logger.exception("ODR failed task status could not be persisted job=%s", job_id)
         send_telegram_message(
-            "❌ تعذر إكمال اختبار ODR.\\n"
-            f"الحالة: failed\\nالمرجع: {job_id}",
+            "❌ تعذر إكمال اختبار ODR.\n"
+            f"الحالة: failed\nالمرجع: {job_id}",
             chat_id=TELEGRAM_CHAT_ID,
         )
 
