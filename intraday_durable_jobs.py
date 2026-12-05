@@ -212,7 +212,10 @@ def record_progress(
     current: int,
     total: int | None = None,
     message: str = "",
+    lease_seconds: int = 120,
 ) -> bool:
+    if not 10 <= lease_seconds <= 3600:
+        raise ValueError("lease_seconds must be between 10 and 3600")
     if not isinstance(current, int) or current < 0:
         raise ValueError("current progress must be a non-negative integer")
     if total is not None and (not isinstance(total, int) or total < current):
@@ -222,10 +225,10 @@ def record_progress(
         cursor.execute(
             """UPDATE intraday_jobs
                SET progress_current=%s, progress_total=%s, progress_message=%s,
-                   lease_expires_at=NOW() + (120 * INTERVAL '1 second'), updated_at=NOW()
+                   lease_expires_at=NOW() + (%s * INTERVAL '1 second'), updated_at=NOW()
                WHERE id=%s::uuid AND status='running' AND lease_token=%s::uuid
                RETURNING id""",
-            (current, total, detail, job_id, lease_token),
+            (current, total, detail, lease_seconds, job_id, lease_token),
         )
         if cursor.fetchone() is None:
             return False
