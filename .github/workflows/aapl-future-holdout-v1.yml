@@ -1,4 +1,5 @@
 name: AAPL Future Holdout V1 — Offline Validation
+# Includes strict SIP NBBO quote provenance and frozen V5 reference regression.
 
 on:
   push:
