@@ -84,6 +84,21 @@ class DurableJobsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             jobs.mark_notification_failed(None, "id", "lease", "error", retry_delay_seconds=90000)
 
+    def test_job_status_formatter_hides_payload_and_error(self):
+        formatted = jobs.format_job_status({
+            "reference_code": jobs.REFERENCE_PREFIX + "-ABC123",
+            "job_type": "report", "status": "succeeded",
+            "progress_current": 3, "progress_total": 3,
+            "attempts": 1, "max_attempts": 3,
+            "payload": {"secret_data": "do-not-show"},
+            "error": "private-error",
+            "result": {"summary": "finished", "private": "do-not-show"},
+        })
+        self.assertIn("3/3 (100%)", formatted)
+        self.assertIn("finished", formatted)
+        self.assertNotIn("do-not-show", formatted)
+        self.assertNotIn("private-error", formatted)
+
 
 if __name__ == "__main__":
     unittest.main()
