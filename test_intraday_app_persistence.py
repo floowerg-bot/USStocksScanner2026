@@ -95,6 +95,25 @@ class ODRPersistenceOutcomeTests(unittest.TestCase):
         self.assertEqual(finish.call_args.args[:2], ("job-test", "completed"))
         self.assertIn("✅ اكتمل اختبار ODR التاريخي", notices[-1])
 
+    def test_task_registry_finalization_failure_never_sends_success_notice(self):
+        notices = []
+        with (
+            patch.object(app, "run_odr_six_month_backtest", side_effect=self._runner),
+            patch.object(app, "save_odr_backtest_symbol", return_value=True),
+            patch.object(app, "update_task_progress", return_value=True),
+            patch.object(app, "finish_task", side_effect=RuntimeError("task registry unavailable")) as finish,
+            patch.object(app, "send_telegram_message", side_effect=lambda message, **kwargs: notices.append(message)),
+        ):
+            app._run_odr_backtest_job("job-test", ["AAPL"], "sip")
+
+        self.assertEqual(finish.call_count, 2)
+        self.assertEqual(finish.call_args_list[0].args[:2], ("job-test", "completed"))
+        self.assertEqual(finish.call_args_list[1].args[:2], ("job-test", "failed"))
+        self.assertEqual(app.ODR_BACKTEST_JOBS["job-test"]["status"], "failed")
+        self.assertTrue(notices)
+        self.assertIn("Failed", notices[-1])
+        self.assertNotIn("✅ اكتمل اختبار ODR التاريخي", notices[-1])
+
 
 if __name__ == "__main__":
     unittest.main()
