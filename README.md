@@ -4,8 +4,14 @@
 
 - [Project Operating Manual](docs/PROJECT_OPERATING_MANUAL.md) — shared working rules, testing, deployment, and handoff.
 - [Project Master Register](docs/PROJECT_MASTER_REGISTER.md) — central index of projects, tasks, and decisions.
-- [Current Master Task Register V29](docs/MASTER_TASK_REGISTER_V29.md) — cumulative project ledger and verified AAPL V5 formula audit.\n- [Master Task Register V28 Archive](docs/MASTER_TASK_REGISTER_V28.md) — preserved cumulative ledger and V4 research results.
-- [AAPL Indicator Audit V5 Results](docs/intraday/AAPL_INDICATOR_AUDIT_V5.md) — TA-Lib 0.8.4 parity audit, 10 verified tests, V4/V5 formula and signal comparison.\n- [AAPL Indicator Audit V5 Protocol](docs/intraday/AAPL_INDICATOR_AUDIT_V5_PROTOCOL.md) — reference formulas, edge cases, and read-only safeguards.\n- [AAPL Indicator Audit V5 Workflow](.github/workflows/aapl-indicator-audit-v5.yml) — isolated read-only GitHub Actions audit.\n- [AAPL Indicator Audit V5 Runner](https://github.com/floowerg-bot/USStocksScanner2026/blob/research/aapl-indicator-audit-v5/research/aapl_indicator_audit_v5.py) — corrected research runner using TA-Lib 0.8.4.\n- [AAPL Indicator Audit V5 Tests](https://github.com/floowerg-bot/USStocksScanner2026/blob/research/aapl-indicator-audit-v5/research/test_aapl_indicator_audit_v5.py) — reference parity, edge cases, no-lookahead, and session reset tests.\n- [AAPL Indicator Research V4 Results](docs/intraday/AAPL_INDICATOR_RESEARCH_V4.md) — expanded 1m/5m indicator research, 60 comparisons, bootstrap intervals, and decision.
+- [Current Master Task Register V29](docs/MASTER_TASK_REGISTER_V29.md) — cumulative project ledger and verified AAPL V5 formula audit.
+- [Master Task Register V28 Archive](docs/MASTER_TASK_REGISTER_V28.md) — preserved cumulative ledger and V4 research results.
+- [AAPL Indicator Audit V5 Results](docs/intraday/AAPL_INDICATOR_AUDIT_V5.md) — TA-Lib 0.8.4 parity audit, 10 verified tests, V4/V5 formula and signal comparison.
+- [AAPL Indicator Audit V5 Protocol](docs/intraday/AAPL_INDICATOR_AUDIT_V5_PROTOCOL.md) — reference formulas, edge cases, and read-only safeguards.
+- [AAPL Indicator Audit V5 Workflow](.github/workflows/aapl-indicator-audit-v5.yml) — isolated read-only GitHub Actions audit.
+- [AAPL Indicator Audit V5 Runner](https://github.com/floowerg-bot/USStocksScanner2026/blob/research/aapl-indicator-audit-v5/research/aapl_indicator_audit_v5.py) — corrected research runner using TA-Lib 0.8.4.
+- [AAPL Indicator Audit V5 Tests](https://github.com/floowerg-bot/USStocksScanner2026/blob/research/aapl-indicator-audit-v5/research/test_aapl_indicator_audit_v5.py) — reference parity, edge cases, no-lookahead, and session reset tests.
+- [AAPL Indicator Research V4 Results](docs/intraday/AAPL_INDICATOR_RESEARCH_V4.md) — expanded 1m/5m indicator research, 60 comparisons, bootstrap intervals, and decision.
 - [AAPL Indicator Research V4 Protocol](docs/intraday/AAPL_INDICATOR_RESEARCH_V4_PROTOCOL.md) — fixed indicators, method, and references.
 - [AAPL Indicator Research V4 Workflow](.github/workflows/aapl-indicator-research-v4.yml) — isolated read-only GitHub Actions workflow.
 - [AAPL Indicator Research V4 Runner](research/aapl_indicator_research_v4.py) — expanded read-only research runner.
