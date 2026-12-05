@@ -65,6 +65,13 @@ class DurableJobsTests(unittest.TestCase):
         self.assertIn("attempts >= 5", source)
         self.assertIn("state='failed'", source)
 
+    def test_worker_lease_heartbeat_is_supported(self):
+        source = inspect.getsource(jobs.renew_job_lease).lower()
+        self.assertIn("lease_expires_at=now()", source)
+        self.assertIn("lease_token=%s::uuid", source)
+        progress_source = inspect.getsource(jobs.record_progress).lower()
+        self.assertIn("lease_expires_at=now()", progress_source)
+
 
 if __name__ == "__main__":
     unittest.main()
