@@ -208,7 +208,8 @@ def record_progress(
     with connection_factory() as conn, conn.cursor() as cursor:
         cursor.execute(
             """UPDATE intraday_jobs
-               SET progress_current=%s, progress_total=%s, progress_message=%s, updated_at=NOW()
+               SET progress_current=%s, progress_total=%s, progress_message=%s,
+                   lease_expires_at=NOW() + (120 * INTERVAL '1 second'), updated_at=NOW()
                WHERE id=%s::uuid AND status='running' AND lease_token=%s::uuid
                RETURNING id""",
             (current, total, detail, job_id, lease_token),
