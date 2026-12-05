@@ -313,6 +313,12 @@ def get_odr_observations(session_date=None, limit=100):
 def monitor_odr_outcomes(now=None):
     import intraday_state as state
     now=_ny(now)
+    expired_watch=0
+    if now.time()>=dt_time(16,0):
+        with state._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE intraday_odr_observations SET status='EXPIRED',updated_at=NOW() WHERE account_scope=%s AND session_date=%s AND status='WATCH'",(state._account_scope(),now.date()))
+                expired_watch=cur.rowcount
     with state._connect() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT symbol,entry_price,target_price,stop_loss,COALESCE(signal_at,observed_at),highest_price,lowest_price FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND status='CONFIRMED'",(state._account_scope(),now.date()))
@@ -347,7 +353,7 @@ def monitor_odr_outcomes(now=None):
                 resolved.append({"symbol":symbol,"status":"EXPIRED","return_pct":None})
         except Exception:
             log.exception("ODR outcome monitor failed for %s",symbol)
-    return {"success":True,"checked":len(rows),"resolved":resolved}
+    return {"success":True,"checked":len(rows),"resolved":resolved,"expired_watch":expired_watch}
 
 def scan_odr_market(symbols, now=None):
     now=_ny(now)
