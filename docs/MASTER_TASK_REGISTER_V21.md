@@ -1198,3 +1198,11 @@ Latest CI run: `47555627937`, 58 tests, all passed. This is automated regression
 - Created V21 as an append-only successor; V20 and all earlier task-register archives remain unchanged.
 - Verified Render deployment `dep-dca5o3463mjs73a92omg` is Live on commit `262a3ce`.
 - Updated SW-026 and SW-027 to DONE-VERIFIED; retained SW-019 as IN-PROGRESS pending real scheduled Telegram delivery.
+
+
+### 27D. Follow-up verification attempt — 2026-12-05 21:54 Asia/Riyadh
+- Rechecked the Swing Render service and latest deployment: service remains unsuspended; latest deploy `dep-dca5o3463mjs73a92omg` remains `live` on `262a3ce688d18fa6b6c0472e15511169595472cc`.
+- Queried application logs from 2026-12-05 18:47:45Z through 18:54:36Z. Logs show successful startup, Neon synchronization, webhook already configured, scheduler thread started, Gunicorn listening on port 10000, and HTTP 200 health checks. No scheduled-task execution or Telegram delivery is evidenced in that interval.
+- Inspected the deployed scheduler source: it runs only on an NYSE trading day and only from 16:15 America/New_York onward. 2026-12-05 is Saturday, so no scheduled run was expected today; absence of a run is not treated as a scheduler failure.
+- Next eligible scheduled window is Monday 2026-12-07 at/after 16:15 America/New_York (21:15 UTC / 2026-12-08 00:15 Asia/Riyadh), subject to NYSE trading-day check.
+- SW-019 remains IN-PROGRESS. Do not force a run or mark delivery successful. Verify Telegram delivery and persisted completion markers after the next eligible scheduled run.
