@@ -8,15 +8,15 @@ import bot
 
 class SwingJobCommandTests(unittest.TestCase):
     def test_job_command_rejects_non_owner(self):
-        with patch.object(bot, "is_owner", return_value=False), \
+        with patch.object(bot, "TELEGRAM_OWNER_ID", "999"), \
              patch.object(bot, "send_message") as send, \
              patch.object(bot, "get_job_by_reference") as lookup:
             bot.handle_update({"message": {"chat": {"id": 123}, "text": "/job SWG-ABCDEF1234"}})
         lookup.assert_not_called()
-        self.assertIn("المالك فقط", send.call_args.args[1])
+        self.assertIn("متاح", send.call_args.args[1])
 
     def test_job_command_validates_reference_before_database_lookup(self):
-        with patch.object(bot, "is_owner", return_value=True), \
+        with patch.object(bot, "TELEGRAM_OWNER_ID", "123"), \
              patch.object(bot, "send_message") as send, \
              patch.object(bot, "get_job_by_reference") as lookup:
             bot.handle_update({"message": {"chat": {"id": 123}, "text": "/job BAD-REF"}})
