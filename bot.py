@@ -1360,6 +1360,7 @@ def check_open_positions(analysis_results):
 
 def update_recommendation_prices():
     updated = 0
+    failed = 0
 
     today = datetime.now(NY).date().isoformat()
 
@@ -1605,19 +1606,22 @@ def update_recommendation_prices():
                 updated += 1
 
             except Exception:
+                failed += 1
                 logger.exception(
                     "Price update failed for %s",
                     symbol
                 )
 
     logger.info(
-        "V10 recommendation updates completed: %s",
-        updated
+        "V10 recommendation updates completed: %s updated, %s failed",
+        updated,
+        failed,
     )
 
     sync_virtual_positions()
 
-    return updated
+    # A partial failure must remain retryable by the daily scheduler.
+    return False if failed else updated
 
 
 # ==========================================================
@@ -1927,12 +1931,13 @@ def send_recommendation_card(chat_id, item):
             "<i>مستويات نظرية وليست ضماناً للنتيجة. لا يتم إرسال أوامر تداول فعلية.</i>"
         )
 
-    send_message(
+    result = send_message(
         chat_id,
         message,
         recommendation_keyboard(symbol),
         "HTML"
     )
+    return bool(result and result.get("ok"))
 
 
 # ==========================================================
@@ -2276,10 +2281,17 @@ def check_watchlist_alerts():
                     eligible
                     and not previous.get("entry_allowed", False)
                 ):
-                    send_recommendation_card(
+                    delivered = send_recommendation_card(
                         chat_id,
                         analysis
                     )
+                    if not delivered:
+                        logger.warning(
+                            "Watchlist alert delivery failed for %s to chat %s",
+                            symbol,
+                            chat_id,
+                        )
+                        return False
 
                 watch_alert_state[key] = {
                     "entry_allowed": bool(eligible),
@@ -2289,7 +2301,9 @@ def check_watchlist_alerts():
                     "sharia": analysis["sharia"]
                 }
 
-        save_json(WATCH_STATE_FILE, watch_alert_state)
+        if not save_json(WATCH_STATE_FILE, watch_alert_state):
+            logger.error("Watchlist alert state could not be persisted")
+            return False
 
         return True
 
@@ -3195,7 +3209,16 @@ def send_daily_performance_report():
         logger.exception("Swing daily performance image generation failed")
 
     sent = 0
+    delivery_state = watch_schedule.get("daily_report_delivery", {})
+    if not isinstance(delivery_state, dict):
+        delivery_state = {}
+    sent_for_day = set(delivery_state.get(today_text, []))
+
     for chat_id in list(chat_ids):
+        chat_key = str(chat_id)
+        if chat_key in sent_for_day:
+            continue
+
         chat_sent = False
         if photo is not None:
             try:
@@ -3215,28 +3238,108 @@ def send_daily_performance_report():
                 break
         if chat_sent or text_sent:
             sent += 1
+            previous_day_state = delivery_state.get(today_text)
+            sent_for_day.add(chat_key)
+            delivery_state[today_text] = sorted(sent_for_day)
+            watch_schedule["daily_report_delivery"] = delivery_state
+
+            if not save_json(WATCH_SCHEDULE_FILE, watch_schedule):
+                if previous_day_state is None:
+                    delivery_state.pop(today_text, None)
+                else:
+                    delivery_state[today_text] = previous_day_state
+                logger.error(
+                    "Daily report delivery marker could not be persisted for chat %s",
+                    chat_key,
+                )
+                return False
 
     logger.info(
-        "Swing Analytics daily Telegram report sent to %s chats; chunks=%s",
-        sent,
+        "Swing Analytics daily Telegram report sent to %s/%s chats; chunks=%s",
+        len(sent_for_day),
+        len(chat_ids),
         len(chunks),
     )
-    return sent
+    return len(sent_for_day) >= len({str(chat_id) for chat_id in chat_ids})
 
 
 # ==========================================================
 # SCHEDULER
 # ==========================================================
 
+def _run_scheduled_task(marker, today, callback, success_check):
+    if watch_schedule.get(marker) == today:
+        return True
+
+    try:
+        result = callback()
+    except Exception:
+        logger.exception("Scheduled task failed: %s", marker)
+        return False
+
+    if not success_check(result):
+        logger.warning("Scheduled task did not complete: %s", marker)
+        return False
+
+    previous = watch_schedule.get(marker)
+    watch_schedule[marker] = today
+
+    if not save_json(WATCH_SCHEDULE_FILE, watch_schedule):
+        if previous is None:
+            watch_schedule.pop(marker, None)
+        else:
+            watch_schedule[marker] = previous
+        logger.error("Could not persist scheduler completion marker: %s", marker)
+        return False
+
+    return True
+
+
+def run_scheduled_tasks(today):
+    """
+    Run each daily task independently and persist its completion only after
+    successful execution. Failed or busy tasks remain eligible for retry.
+    """
+    recommendation_ok = _run_scheduled_task(
+        "recommendation_update_date",
+        today,
+        update_recommendation_prices,
+        lambda result: result is not False,
+    )
+    watchlist_ok = _run_scheduled_task(
+        "watchlist_scan_date",
+        today,
+        check_watchlist_alerts,
+        lambda result: result is True,
+    )
+    report_ok = _run_scheduled_task(
+        "daily_report_date",
+        today,
+        send_daily_performance_report,
+        lambda result: result is True,
+    )
+
+    all_complete = recommendation_ok and watchlist_ok and report_ok
+    if all_complete and watch_schedule.get("last_run_date") != today:
+        previous = watch_schedule.get("last_run_date")
+        watch_schedule["last_run_date"] = today
+        if not save_json(WATCH_SCHEDULE_FILE, watch_schedule):
+            if previous is None:
+                watch_schedule.pop("last_run_date", None)
+            else:
+                watch_schedule["last_run_date"] = previous
+            return False
+
+    return all_complete
+
+
 def scheduler_loop():
     logger.info("V10 scheduler started")
 
     while True:
-
         try:
             now = datetime.now(NY)
             today = now.strftime("%Y-%m-%d")
-
             due = (
                 now.hour > WATCH_SCAN_HOUR
                 or (
@@ -3245,45 +3348,8 @@ def scheduler_loop():
                 )
             )
 
-            if (
-                is_nyse_trading_day(now.date())
-                and due
-                and watch_schedule.get("last_run_date") != today
-            ):
-
-                # Recommendation tracking is independent
-                # from watchlist scanning.
-
-                try:
-                    update_recommendation_prices()
-
-                except Exception:
-                    logger.exception(
-                        "Recommendation updater failed"
-                    )
-
-                try:
-                    check_watchlist_alerts()
-
-                except Exception:
-                    logger.exception(
-                        "Watchlist scheduler failed"
-                    )
-
-                try:
-                    send_daily_performance_report()
-
-                except Exception:
-                    logger.exception(
-                        "Daily performance report failed"
-                    )
-
-                watch_schedule["last_run_date"] = today
-
-                save_json(
-                    WATCH_SCHEDULE_FILE,
-                    watch_schedule
-                )
+            if is_nyse_trading_day(now.date()) and due:
+                run_scheduled_tasks(today)
 
         except Exception:
             logger.exception("Scheduler loop error")

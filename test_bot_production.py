@@ -511,6 +511,166 @@ class ProductionScannerTests(unittest.TestCase):
         send_photo.assert_called_once()
 
 
+    def test_scheduler_retries_watchlist_when_scan_returns_false(self):
+        original = bot.watch_schedule.copy()
+        bot.watch_schedule.clear()
+        try:
+            with (
+                patch.object(bot, "save_json", return_value=True),
+                patch.object(bot, "update_recommendation_prices") as update,
+                patch.object(bot, "check_watchlist_alerts", side_effect=[False, True]) as watch,
+                patch.object(bot, "send_daily_performance_report", return_value=True) as report,
+            ):
+                first = bot.run_scheduled_tasks("2026-12-07")
+                self.assertFalse(first)
+                self.assertNotIn("watchlist_scan_date", bot.watch_schedule)
+                self.assertEqual(bot.watch_schedule.get("recommendation_update_date"), "2026-12-07")
+                self.assertEqual(bot.watch_schedule.get("daily_report_date"), "2026-12-07")
+
+                second = bot.run_scheduled_tasks("2026-12-07")
+                self.assertTrue(second)
+
+            update.assert_called_once()
+            self.assertEqual(watch.call_count, 2)
+            report.assert_called_once()
+            self.assertEqual(bot.watch_schedule.get("watchlist_scan_date"), "2026-12-07")
+            self.assertEqual(bot.watch_schedule.get("last_run_date"), "2026-12-07")
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original)
+
+    def test_watchlist_scan_retries_when_alert_delivery_fails(self):
+        class AvailableScanLock:
+            def acquire(self, blocking=False):
+                return True
+
+            def release(self):
+                return None
+
+        eligible = {
+            "symbol": "AAPL", "price": 100.0, "signal": "STRONG BUY",
+            "entry_allowed": True, "score": 90, "rsi": 60.0,
+            "volume_ratio": 1.5, "rsi_label": "READY",
+        }
+        with (
+            patch.object(bot, "scan_lock", AvailableScanLock()),
+            patch.object(bot, "watchlists", {"chat-1": ["AAPL"]}),
+            patch.object(bot, "watch_alert_state", {}),
+            patch.object(bot, "analyze_stock", return_value=eligible),
+            patch.object(bot, "check_sharia", return_value="HALAL"),
+            patch.object(bot, "send_recommendation_card", return_value=False),
+            patch.object(bot, "save_json") as save,
+        ):
+            self.assertFalse(bot.check_watchlist_alerts())
+            self.assertNotIn("chat-1:AAPL", bot.watch_alert_state)
+            save.assert_not_called()
+
+    def test_recommendation_updater_reports_partial_symbol_failure(self):
+        record = {
+            "id": "failed-update", "symbol": "AAPL", "status": "ACTIVE",
+            "entry_price": 100.0, "target_price": 110.0, "stop_price": 95.0,
+            "created_at": "2026-12-01T15:00:00+00:00",
+        }
+        with (
+            patch.object(bot, "load_recommendations", return_value=[record]),
+            patch.object(bot, "download_history", side_effect=RuntimeError("provider unavailable")),
+            patch.object(bot, "sync_virtual_positions"),
+        ):
+            self.assertIs(bot.update_recommendation_prices(), False)
+
+    def test_watchlist_scan_fails_when_alert_state_persistence_fails(self):
+        class AvailableScanLock:
+            def acquire(self, blocking=False):
+                return True
+
+            def release(self):
+                return None
+
+        with (
+            patch.object(bot, "scan_lock", AvailableScanLock()),
+            patch.object(bot, "watchlists", {}),
+            patch.object(bot, "save_json", return_value=False),
+        ):
+            self.assertFalse(bot.check_watchlist_alerts())
+
+    def test_daily_report_does_not_resend_to_chat_already_recorded(self):
+        original_schedule = bot.watch_schedule.copy()
+        original_chats = list(bot.chat_ids)
+        bot.watch_schedule.clear()
+        bot.chat_ids[:] = ["chat-1"]
+        try:
+            with (
+                patch.object(bot, "load_recommendations", return_value=[]),
+                patch.object(bot, "get_recommendation_summary", return_value={
+                    "total": 0, "active": 0, "target_hit": 0,
+                    "stop_hit": 0, "expired": 0, "ambiguous": 0,
+                    "success_rate": 0.0,
+                }),
+                patch.object(bot, "create_swing_daily_report_image", return_value=None),
+                patch.object(bot, "send_message", return_value={"ok": True}) as send,
+                patch.object(bot, "save_json", return_value=True),
+            ):
+                self.assertTrue(bot.send_daily_performance_report())
+                self.assertTrue(bot.send_daily_performance_report())
+            send.assert_called_once()
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original_schedule)
+            bot.chat_ids[:] = original_chats
+
+    def test_scheduler_retries_task_after_exception(self):
+        original = bot.watch_schedule.copy()
+        bot.watch_schedule.clear()
+        try:
+            with (
+                patch.object(bot, "save_json", return_value=True),
+                patch.object(bot, "update_recommendation_prices", side_effect=[RuntimeError("temporary"), 0]) as update,
+                patch.object(bot, "check_watchlist_alerts", return_value=True),
+                patch.object(bot, "send_daily_performance_report", return_value=True),
+            ):
+                self.assertFalse(bot.run_scheduled_tasks("2026-12-08"))
+                self.assertNotIn("recommendation_update_date", bot.watch_schedule)
+                self.assertTrue(bot.run_scheduled_tasks("2026-12-08"))
+                self.assertEqual(update.call_count, 2)
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original)
+
+    def test_scheduler_does_not_mark_task_complete_when_state_save_fails(self):
+        original = bot.watch_schedule.copy()
+        bot.watch_schedule.clear()
+        try:
+            with (
+                patch.object(bot, "save_json", return_value=False),
+                patch.object(bot, "update_recommendation_prices", return_value=1),
+                patch.object(bot, "check_watchlist_alerts", return_value=False),
+                patch.object(bot, "send_daily_performance_report", return_value=False),
+            ):
+                self.assertFalse(bot.run_scheduled_tasks("2026-12-09"))
+                self.assertNotIn("recommendation_update_date", bot.watch_schedule)
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original)
+
+    def test_scheduler_skips_tasks_already_completed_for_the_day(self):
+        original = bot.watch_schedule.copy()
+        bot.watch_schedule.clear()
+        try:
+            with (
+                patch.object(bot, "save_json", return_value=True),
+                patch.object(bot, "update_recommendation_prices", return_value=1) as update,
+                patch.object(bot, "check_watchlist_alerts", return_value=True) as watch,
+                patch.object(bot, "send_daily_performance_report", return_value=True) as report,
+            ):
+                self.assertTrue(bot.run_scheduled_tasks("2026-12-10"))
+                self.assertTrue(bot.run_scheduled_tasks("2026-12-10"))
+            update.assert_called_once()
+            watch.assert_called_once()
+            report.assert_called_once()
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original)
+
     def test_webhook_rejects_requests_when_secret_is_not_configured(self):
         client = bot.app.test_client()
         with patch.object(bot, "TELEGRAM_WEBHOOK_SECRET", ""):
