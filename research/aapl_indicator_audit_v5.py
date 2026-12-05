@@ -30,7 +30,7 @@ def _session_vwap(group: pd.DataFrame) -> np.ndarray:
 
 def add_indicators(frame: pd.DataFrame) -> pd.DataFrame:
     """Compute named indicators with TA-Lib 0.8.4 or explicit session-safe formulas."""
-    required = {"high", "low", "close", "volume", "session_date", "bar_slot"}
+    required = {"open", "high", "low", "close", "volume", "session_date", "bar_slot"}
     missing = required.difference(frame.columns)
     if missing:
         raise ValueError(f"Missing required columns: {sorted(missing)}")
