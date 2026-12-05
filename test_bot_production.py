@@ -381,6 +381,42 @@ class ProductionScannerTests(unittest.TestCase):
             "Could not save AAPL; try again",
         )
 
+    def test_watch_command_adds_valid_ticker_only_after_persistence_confirmation(self):
+        with (
+            patch.object(bot, "add_to_watchlist", return_value=True) as add,
+            patch.object(bot, "send_message") as send,
+        ):
+            bot.handle_update({
+                "message": {"chat": {"id": 12345}, "text": "/watch AAPL"}
+            })
+
+        add.assert_called_once_with(12345, "AAPL")
+        self.assertIn("تمت إضافة AAPL", send.call_args.args[1])
+
+    def test_watch_command_rejects_invalid_ticker_without_writing(self):
+        with (
+            patch.object(bot, "add_to_watchlist") as add,
+            patch.object(bot, "send_message") as send,
+        ):
+            bot.handle_update({
+                "message": {"chat": {"id": 12345}, "text": "/watch AAPL/XYZ"}
+            })
+
+        add.assert_not_called()
+        self.assertIn("غير صحيح", send.call_args.args[1])
+
+    def test_watch_command_does_not_claim_success_when_neon_save_fails(self):
+        with (
+            patch.object(bot, "add_to_watchlist", return_value=None) as add,
+            patch.object(bot, "send_message") as send,
+        ):
+            bot.handle_update({
+                "message": {"chat": {"id": 12345}, "text": "/watch NVDA"}
+            })
+
+        add.assert_called_once_with(12345, "NVDA")
+        self.assertIn("لم يتم تأكيد الإضافة", send.call_args.args[1])
+
     def test_incomplete_universe_scan_does_not_issue_recommendations(self):
         universe = {symbol: ["NASDAQ-100"] for symbol in ["AAA", "BBB", "CCC", "DDD", "EEE"]}
         analyzed = {
