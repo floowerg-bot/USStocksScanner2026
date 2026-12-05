@@ -34,7 +34,7 @@ class SwingJobCommandTests(unittest.TestCase):
         self.assertIn("SUCCEEDED", send.call_args.args[1])
 
     def test_job_command_handles_inactive_queue_without_leaking_error(self):
-        with patch.object(bot, "is_owner", return_value=True), \
+        with patch.object(bot, "TELEGRAM_OWNER_ID", "123"), \
              patch.object(bot, "get_job_by_reference", side_effect=RuntimeError("private database detail")), \
              patch.object(bot, "send_message") as send:
             bot.handle_update({"message": {"chat": {"id": 123}, "text": "/job SWG-ABCDEF1234"}})
