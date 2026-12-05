@@ -11,6 +11,15 @@ UTC = ZoneInfo("UTC")
 TABLE = "intraday_odr_observations"
 DATA_URL = os.getenv("ALPACA_DATA_URL", "https://data.alpaca.markets").rstrip("/")
 FEED = os.getenv("ALPACA_DATA_FEED", "iex").strip().lower()
+
+
+def _resolve_feed(feed=None):
+    value = str(feed if feed is not None else FEED).strip().lower()
+    if value not in {"iex", "sip"}:
+        raise ValueError("feed must be either 'iex' or 'sip'")
+    return value
+
+
 PAGE_LIMIT = 10000
 MAX_PAGES = 20
 HISTORY_DAYS = 183
@@ -53,7 +62,7 @@ def _frame(bars):
     return df.sort_values("Timestamp").drop_duplicates("Timestamp", keep="last").set_index("Timestamp")[required[:-1]].sort_index()
 
 
-def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_PAGES, progress_callback=None):
+def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_PAGES, progress_callback=None, feed=None):
     """Paginated historical 1-minute bars; fails closed on pagination gaps."""
     symbol = str(symbol).strip().upper()
     if not symbol or not symbol.replace(".", "").replace("-", "").isalnum():
@@ -63,9 +72,10 @@ def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_P
         raise ValueError("Timezone-aware start/end with start < end required")
     if not 1 <= int(page_limit) <= PAGE_LIMIT:
         raise ValueError("page_limit must be 1..10000")
+    selected_feed = _resolve_feed(feed)
     params = {"timeframe":"1Min","start":start.tz_convert("UTC").isoformat().replace("+00:00","Z"),
               "end":end.tz_convert("UTC").isoformat().replace("+00:00","Z"),
-              "limit":int(page_limit),"feed":FEED,"adjustment":"raw","sort":"asc"}
+              "limit":int(page_limit),"feed":selected_feed,"adjustment":"raw","sort":"asc"}
     url = f"{DATA_URL}/v2/stocks/{symbol}/bars"
     bars, tokens, pages = [], set(), 0
     while True:
@@ -103,15 +113,15 @@ def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_P
     df = _frame(bars)
     if not df.empty:
         df = df[(df.index >= start.tz_convert("UTC")) & (df.index < end.tz_convert("UTC"))]
-    return df, {"symbol":symbol,"feed":FEED,"pages":pages,"bars":len(df),
+    return df, {"symbol":symbol,"feed":selected_feed,"pages":pages,"bars":len(df),
                 "first_bar":df.index[0].isoformat() if len(df) else None,
                 "last_bar":df.index[-1].isoformat() if len(df) else None}
 
 
-def fetch_alpaca_1m_history(symbol, now=None, days=HISTORY_DAYS, progress_callback=None):
+def fetch_alpaca_1m_history(symbol, now=None, days=HISTORY_DAYS, progress_callback=None, feed=None):
     end = pd.Timestamp(_ny(now))
     start = end - pd.Timedelta(days=int(days))
-    df, diag = fetch_alpaca_bars(symbol, start, end, progress_callback=progress_callback)
+    df, diag = fetch_alpaca_bars(symbol, start, end, progress_callback=progress_callback, feed=feed)
     if not df.empty:
         ny = df.index.tz_convert(NY)
         mins = ny.hour * 60 + ny.minute
@@ -517,8 +527,9 @@ def get_odr_backtest_symbol(job_id, symbol):
     return None if not row else {"status":row[0],"coverage":row[1],"result":row[2],"updated_at":row[3]}
 
 
-def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
-    """Run the unchanged ODR simulation and optionally report per-symbol progress."""
+def run_odr_six_month_backtest(symbols, now=None, progress_callback=None, feed=None):
+    """Run the unchanged ODR simulation with an explicitly selectable historical feed."""
+    selected_feed = _resolve_feed(feed)
     now=_ny(now)
     symbols=list(dict.fromkeys(str(s).strip().upper() for s in symbols if s))[:30]
     per,errors=[],[]
@@ -540,7 +551,8 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
                 progress_callback=(lambda event: progress_callback({
                     **event,"completed":index-1,"total":total,"current_symbol":symbol,
                     "phase":"history_download","coverage_ok":False,"symbol_trades":0
-                })) if progress_callback else None
+                })) if progress_callback else None,
+                feed=selected_feed,
             )
             coverage_ok=bool(coverage.get("coverage_complete"))
             if not coverage_ok:
@@ -595,7 +607,7 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
         }
     return {
         "success":bool(per) and not errors,
-        "period_days":HISTORY_DAYS,"feed":FEED,
+        "period_days":HISTORY_DAYS,"feed":selected_feed,
         "symbols_requested":len(symbols),"symbols_backtested":len(per),
         "coverage_errors":errors,
         "total_trades":len(trades),"resolved_trades":len(resolved),
