@@ -2,7 +2,7 @@ name: Swing Maintenance Checks
 
 on:
   push:
-    branches: [swing-maintenance]
+    branches: [swing-maintenance, swing-maintenance-review-20261205]
   workflow_dispatch:
 
 jobs:
