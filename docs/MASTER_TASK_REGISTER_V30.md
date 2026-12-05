@@ -2,7 +2,7 @@
 
 - **Register version:** 30.0
 - **Supersedes:** V29. V1–V29 retained as historical archives; do not overwrite/delete
-- **Updated:** 2026-12-06 (V30 AAPL future holdout V1 preregistered; isolated evaluator and 12 tests verified; IN-024 remains in progress)
+- **Updated:** 2026-12-06 (V30 AAPL future holdout V1 preregistered; isolated evaluator and 22 tests verified; IN-024 remains in progress)
 - **Created:** 2026-12-06
 - **Policy:** Append-only task history. Never delete rows. Update status and append dated notes; preserve prior decisions and evidence.
 - **Status vocabulary:** DONE-VERIFIED = executed and evidence observed; DONE-IMPLEMENTED = code/config change made but runtime verification incomplete; IN-PROGRESS = active work; PENDING = planned; BLOCKED = dependency or access issue; DEFERRED = intentionally postponed; NOT-STARTED = not begun; NEEDS-RECHECK = previously known fact whose state may have changed.
@@ -1607,7 +1607,7 @@ V30 is the complete cumulative successor to V29. V1–V29 remain preserved. This
 | ID | Project | Task | Status | Evidence / remaining condition |
 |---|---|---|---|---|
 | IN-024 | ODR Research | Controlled AAPL indicator research | IN-PROGRESS | V1–V5 discovery and V1 holdout harness are prepared; still requires a fresh 60-session holdout, SIP quote/fee evidence, full 60-candidate Holm analysis, and completed measured-cost portfolio result |
-| IN-028 | ODR Research | Preregister and implement isolated AAPL future-holdout evaluator | DONE-VERIFIED | Run 47575673886 SUCCESS; compile passed; 12 holdout tests and 10 V5 regression tests passed; protocol and evaluator committed on research/aapl-holdout-v1 |
+| IN-028 | ODR Research | Preregister and implement isolated AAPL future-holdout evaluator | DONE-VERIFIED | Run 47575673886 SUCCESS; compile passed; 12 holdout tests and 10 V5 regression tests passed; protocol and evaluator committed on research/aapl-holdout-v1-main |
 | IN-027 | ODR Research | Independent formula parity audit and correction of AAPL V4 indicator calculations | DONE-VERIFIED | Run 47574203158 SUCCESS; 10 tests passed; TA-Lib 0.8.4 parity and artifact 15955432155 verified |
 | IN-020 | Intraday / ODR | Unified 30-symbol SIP backtest | BLOCKED BY IN-019 | Protected historical ODR gate unchanged |
 
