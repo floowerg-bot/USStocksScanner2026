@@ -474,13 +474,22 @@ def handle_telegram_message(message):
             daemon=True,
         )
         worker.start()
+        if symbols == list(DEFAULT_SYMBOLS):
+            scope_label = f"نطاق الاختبار: السوق بالكامل ({len(symbols)} سهم)"
+        elif len(symbols) == 1:
+            scope_label = f"السهم المحدد: {symbols[0]}"
+        else:
+            scope_label = "الأسهم المحددة: " + ", ".join(symbols)
         send_telegram_message(
-            "🧪 بدأ اختبار ODR لآخر 6 أشهر.\n"
+            "🧪 بدأ اختبار ODR التاريخي لآخر 6 أشهر.\n"
+            f"{scope_label}\n"
             f"عدد الأسهم: {len(symbols)}\n"
             f"Feed: {feed.upper()}\n"
-            f"Job: {job_id}\n"
-            "📊 سيتم حفظ النتائج في قاعدة بيانات Neon، وسيصلك كود مرجعي للمهمة.\n📩 أرسل الكود إلى ChatGPT لاسترجاع التقرير الكامل وتحليل النتائج.\n🔒 محاكاة تاريخية فقط — لا توجد أوامر تداول فعلية.",
+            f"الرقم المرجعي: <code>{job_id}</code>\n"
+            "📩 عند الاكتمال أرسل الرقم المرجعي إلى ChatGPT لاسترجاع التقرير الكامل.\n"
+            "🔒 محاكاة تاريخية فقط — لا توجد أوامر تداول فعلية.",
             chat_id=chat_id,
+            parse_mode="HTML",
         )
         return
 
@@ -1194,6 +1203,7 @@ def send_telegram_message(
     message,
     chat_id=None,
     reply_markup=None,
+    parse_mode=None,
 ):
     if not TELEGRAM_BOT_TOKEN:
         logger.error("Telegram bot token is missing.")
@@ -1216,6 +1226,8 @@ def send_telegram_message(
 
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
+    if parse_mode is not None:
+        payload["parse_mode"] = parse_mode
 
     try:
         response = requests.post(
@@ -2326,12 +2338,13 @@ def _run_odr_backtest_job(job_id, symbols, feed):
                     update.get("pages_received"), update.get("bars_received"))
         if event == "symbol_complete":
             send_telegram_message(
-                f"⏳ ODR — {update['completed']}/{update['total']}\n"
-                f"السهم: {update['current_symbol']}\n"
+                f"⏳ تقدم اختبار ODR — {update['completed']}/{update['total']}\n"
+                f"السهم المكتمل: {update['current_symbol']}\n"
                 f"التغطية: {'مكتملة' if update.get('coverage_ok') else 'غير مكتملة'}\n"
                 f"الصفقات المسجلة: {update.get('symbol_trades', 0)}\n"
-                f"المرجع: {job_id}",
+                f"الرقم المرجعي: <code>{job_id}</code>",
                 chat_id=TELEGRAM_CHAT_ID,
+                parse_mode="HTML",
             )
     try:
         result = run_odr_six_month_backtest(symbols, progress_callback=on_progress, feed=feed)
@@ -2380,16 +2393,22 @@ def _run_odr_backtest_job(job_id, symbols, feed):
             lines.append("Coverage notes:")
             for item in result["coverage_errors"][:3]:
                 lines.append(str(item.get("symbol", "N/A")) + ": " + str(item.get("error", "Insufficient six-month coverage")))
+        if symbols == list(DEFAULT_SYMBOLS):
+            completion_scope = f"نطاق السوق بالكامل ({len(symbols)} سهم)"
+        elif len(symbols) == 1:
+            completion_scope = f"السهم: {symbols[0]}"
+        else:
+            completion_scope = "الأسهم: " + ", ".join(symbols)
         send_telegram_message(
             "✅ اكتمل اختبار ODR التاريخي.\n"
+            f"{completion_scope}\n"
             f"الحالة: {status}\n"
-            f"الأسهم: {result.get('symbols_backtested')}/{result.get('symbols_requested')}\n"
-            f"الصفقات: {result.get('total_trades')} | نسبة النجاح: {win_rate if win_rate is not None else 'N/A'}%\n"
-            f"Expectancy: {expectancy if expectancy is not None else 'N/A'}%\n"
-            f"المرجع: {job_id}\n"
-            "أرسل الرقم المرجعي إلى ChatGPT لاسترجاع التقرير التفصيلي وتحليله.\n"
+            "الرقم المرجعي:\n"
+            f"<code>{job_id}</code>\n"
+            "📩 انسخ الرقم المرجعي وأرسله إلى ChatGPT لاسترجاع التقرير الكامل.\n"
             "🔒 محاكاة فقط — لا توجد أوامر تداول.",
             chat_id=TELEGRAM_CHAT_ID,
+            parse_mode="HTML",
         )
     except Exception as exc:
         logger.exception("ODR six-month backtest job failed.")
@@ -2403,10 +2422,18 @@ def _run_odr_backtest_job(job_id, symbols, feed):
             finish_task(job_id, "failed", error=str(exc)[:500])
         except Exception:
             logger.exception("ODR failed task status could not be persisted job=%s", job_id)
+        if len(symbols) == 1:
+            failure_scope = f"السهم: {symbols[0]}"
+        else:
+            failure_scope = "الأسهم: " + ", ".join(symbols)
         send_telegram_message(
             "❌ تعذر إكمال اختبار ODR.\n"
-            f"الحالة: failed\nالمرجع: {job_id}",
+            f"{failure_scope}\n"
+            "الحالة: Failed\n"
+            "الرقم المرجعي:\n"
+            f"<code>{job_id}</code>",
             chat_id=TELEGRAM_CHAT_ID,
+            parse_mode="HTML",
         )
 
 
