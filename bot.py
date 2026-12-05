@@ -517,8 +517,10 @@ def save_json(filename, data):
             if STATE_CACHE is None:
                 STATE_CACHE = {}
             STATE_CACHE[filename] = data
+        return True
     except Exception:
         logger.exception("Neon state save failed for %s", filename)
+        return False
 
 
 chat_ids = load_json(CHAT_FILE, [])
@@ -657,15 +659,27 @@ def get_watchlist(chat_id):
 
 def add_to_watchlist(chat_id, symbol):
     key = str(chat_id)
+    symbol = str(symbol).upper().strip()
+
+    if not symbol:
+        return False
 
     watchlists.setdefault(key, [])
 
-    if symbol not in watchlists[key]:
-        watchlists[key].append(symbol)
-        save_json(WATCHLIST_FILE, watchlists)
+    if symbol in watchlists[key]:
+        return False
+
+    watchlists[key].append(symbol)
+
+    if save_json(WATCHLIST_FILE, watchlists):
         return True
 
-    return False
+    # Roll back the in-memory change when Neon did not confirm persistence.
+    watchlists[key].remove(symbol)
+    if not watchlists[key]:
+        watchlists.pop(key, None)
+
+    return None
 
 
 def send_watchlist(chat_id):
@@ -2644,10 +2658,12 @@ def handle_callback(callback):
 
         added = add_to_watchlist(chat, symbol)
 
-        answer_callback(
-            callback_id,
-            f"Added {symbol}" if added else f"{symbol} already exists"
-        )
+        if added is True:
+            answer_callback(callback_id, f"Added {symbol}")
+        elif added is False:
+            answer_callback(callback_id, f"{symbol} already exists")
+        else:
+            answer_callback(callback_id, f"Could not save {symbol}; try again")
 
     else:
         answer_callback(callback_id, "Unknown request")
