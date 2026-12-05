@@ -7,6 +7,7 @@ on:
     paths:
       - research/aapl_holdout_v1.py
       - research/test_aapl_holdout_v1.py
+      - research/test_aapl_indicator_audit_v5.py
       - research/aapl_indicator_audit_v5.py
       - research/aapl_indicator_research_v4.py
       - .github/workflows/aapl-future-holdout-v1.yml
@@ -41,6 +42,8 @@ jobs:
       - name: Install pinned offline research dependencies
         run: python -m pip install --disable-pip-version-check numpy pandas "TA-Lib==0.8.4"
       - name: Compile evaluator and tests
-        run: python -m py_compile research/aapl_holdout_v1.py research/test_aapl_holdout_v1.py
+        run: python -m py_compile research/aapl_indicator_audit_v5.py research/aapl_indicator_research_v4.py research/aapl_holdout_v1.py research/test_aapl_indicator_audit_v5.py research/test_aapl_holdout_v1.py
+      - name: Run V5 indicator reference regression tests
+        run: PYTHONPATH=research python -m unittest discover -s research -p 'test_aapl_indicator_audit_v5.py' -v
       - name: Run holdout safety and accounting tests
         run: PYTHONPATH=research python -m unittest discover -s research -p 'test_aapl_holdout_v1.py' -v
