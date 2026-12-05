@@ -120,8 +120,14 @@ def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_P
 
 def fetch_alpaca_1m_history(symbol, now=None, days=HISTORY_DAYS, progress_callback=None, feed=None):
     end = pd.Timestamp(_ny(now))
+    selected_feed = _resolve_feed(feed)
+    # Alpaca Basic can access historical SIP data only when the requested
+    # end time is outside the most recent 15-minute SIP window. Keep a
+    # one-minute safety margin; IEX behavior remains unchanged.
+    if selected_feed == "sip":
+        end -= pd.Timedelta(minutes=16)
     start = end - pd.Timedelta(days=int(days))
-    df, diag = fetch_alpaca_bars(symbol, start, end, progress_callback=progress_callback, feed=feed)
+    df, diag = fetch_alpaca_bars(symbol, start, end, progress_callback=progress_callback, feed=selected_feed)
     if not df.empty:
         ny = df.index.tz_convert(NY)
         mins = ny.hour * 60 + ny.minute
