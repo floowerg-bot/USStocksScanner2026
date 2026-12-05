@@ -260,7 +260,11 @@ def initialize_odr_storage():
     CHECK(entry_price IS NULL OR target_price>entry_price))""",
     "ALTER TABLE intraday_odr_observations ADD COLUMN IF NOT EXISTS signal_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS idx_odr_session ON intraday_odr_observations(account_scope,session_date,status)",
-    "CREATE INDEX IF NOT EXISTS idx_odr_status ON intraday_odr_observations(account_scope,status,observed_at)"]
+    "CREATE INDEX IF NOT EXISTS idx_odr_status ON intraday_odr_observations(account_scope,status,observed_at)",
+    """CREATE TABLE IF NOT EXISTS intraday_odr_backtest_symbols(
+    job_id TEXT NOT NULL, symbol TEXT NOT NULL, status TEXT NOT NULL,
+    coverage JSONB NOT NULL DEFAULT '{}'::jsonb, result JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(job_id,symbol))"""]
     with state._connect() as conn:
         with conn.cursor() as cur:
             for sql in sqls: cur.execute(sql)
@@ -473,6 +477,32 @@ def backtest_odr_symbol(symbol, frame):
             "sessions":int(temp["_session"].nunique()),"bars":len(df)}
 
 
+def save_odr_backtest_symbol(job_id, symbol, status, coverage=None, result=None):
+    """Persist completed ODR backtest results per symbol across service restarts."""
+    import intraday_state as state
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO intraday_odr_backtest_symbols(job_id,symbol,status,coverage,result,updated_at)
+                VALUES(%s,%s,%s,%s::jsonb,%s::jsonb,NOW())
+                ON CONFLICT(job_id,symbol) DO UPDATE SET status=EXCLUDED.status,
+                coverage=EXCLUDED.coverage,result=EXCLUDED.result,updated_at=NOW()""",
+                (str(job_id),str(symbol).upper(),str(status),
+                 json.dumps(coverage or {},default=str),json.dumps(result or {},default=str))
+            )
+    return True
+
+
+def get_odr_backtest_symbol(job_id, symbol):
+    import intraday_state as state
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT status,coverage,result,updated_at FROM intraday_odr_backtest_symbols WHERE job_id=%s AND symbol=%s",
+                        (str(job_id),str(symbol).upper()))
+            row=cur.fetchone()
+    return None if not row else {"status":row[0],"coverage":row[1],"result":row[2],"updated_at":row[3]}
+
+
 def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
     """Run the unchanged ODR simulation and optionally report per-symbol progress."""
     now=_ny(now)
@@ -503,6 +533,9 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None):
                 "completed":index,"total":total,"current_symbol":symbol,
                 "coverage_ok":coverage_ok,"symbol_trades":symbol_trades,
                 "error":symbol_error,
+                "coverage":coverage if "coverage" in locals() else {},
+                "result":result if "result" in locals() and coverage_ok else None,
+                "phase":"symbol_complete",
             }
             log.info("ODR backtest progress %s/%s symbol=%s coverage_ok=%s trades=%s error=%s",
                      index,total,symbol,coverage_ok,symbol_trades,symbol_error or "-")
