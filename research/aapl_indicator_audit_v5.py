@@ -35,10 +35,10 @@ def add_indicators(frame: pd.DataFrame) -> pd.DataFrame:
     if missing:
         raise ValueError(f"Missing required columns: {sorted(missing)}")
     x = frame.copy().reset_index(drop=True)
-    h, l, c, v = (_arr(x[k]) for k in ("high", "low", "close", "volume"))
-    if not all(np.isfinite(z).all() for z in (h, l, c, v)):
+    o, h, l, c, v = (_arr(x[k]) for k in ("open", "high", "low", "close", "volume"))
+    if not all(np.isfinite(z).all() for z in (o, h, l, c, v)):
         raise ValueError("OHLCV contains non-finite values")
-    if (h < l).any() or (h < np.maximum(x.open.to_numpy(float), c)).any() or (l > np.minimum(x.open.to_numpy(float), c)).any():
+    if (h < l).any() or (h < np.maximum(o, c)).any() or (l > np.minimum(o, c)).any():
         raise ValueError("OHLC values are internally inconsistent")
     if (v < 0).any():
         raise ValueError("Volume must be non-negative")
@@ -59,8 +59,8 @@ def add_indicators(frame: pd.DataFrame) -> pd.DataFrame:
 
     # TA-Lib Donchian includes the current bar in its channel; breakout compares to t-1.
     don_upper, don_mid, don_lower = talib.DONCHIAN(h, l, timeperiod=20)
-    x["donchian_high20"] = pd.Series(don_upper).shift(1)
-    x["donchian_low20"] = pd.Series(don_lower).shift(1)
+    x["donchian_high20"] = pd.Series(don_upper).shift(1).where(pd.Series(np.arange(len(x)) >= 20))
+    x["donchian_low20"] = pd.Series(don_lower).shift(1).where(pd.Series(np.arange(len(x)) >= 20))
     x["donchian_breakout"] = c > x["donchian_high20"].to_numpy(float)
 
     # Modern Keltner definition: EMA(typical price,20) +/- 1.5 * ATR(14).
