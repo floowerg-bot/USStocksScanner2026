@@ -234,6 +234,87 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertIn("المتبقي: 0", message)
         self.assertNotIn("/extend", message)
 
+
+    def _extension_frame(self, falling_macd=False, low_volume=False):
+        rising = [50 + (50 * i / 59) for i in range(60)]
+        if falling_macd:
+            closes = rising + [100 - (5 * i / 7) for i in range(8)]
+        else:
+            closes = rising
+        volumes = [1_000_000.0] * len(closes)
+        if low_volume:
+            volumes[-1] = 500_000.0
+        return pd.DataFrame({
+            "Close": closes,
+            "High": [value + 1 for value in closes],
+            "Low": [value - 1 for value in closes],
+            "Volume": volumes,
+        }, index=pd.bdate_range("2025-01-01", periods=len(closes)))
+
+    def _run_extension(self, frame, rsi_value=60, elapsed=2, validity=6):
+        record = {
+            "id": "extension-test",
+            "symbol": "AAPL",
+            "status": "ACTIVE",
+            "created_at": "2025-01-01T15:00:00+00:00",
+            "entry_session": "2025-01-01",
+            "extension_count": 0,
+            "extended": False,
+            "trading_days_elapsed": elapsed,
+            "valid_trading_days": validity,
+            "days_remaining": max(0, validity - elapsed),
+        }
+        rsi_series = pd.Series([rsi_value] * len(frame), index=frame.index)
+        with (
+            patch.object(bot, "active_recommendation", return_value=record),
+            patch.object(bot, "download_history", return_value=frame),
+            patch.object(bot, "normalize_data", side_effect=lambda value: value),
+            patch.object(bot, "get_completed_data", side_effect=lambda value: value),
+            patch.object(bot, "calculate_rsi", return_value=rsi_series),
+            patch.object(bot, "trading_days_between", return_value=elapsed),
+            patch.object(bot, "save_recommendation") as save,
+        ):
+            result = bot.extend_recommendation("AAPL")
+        return result, record, save
+
+    def test_extension_requires_all_four_technical_conditions(self):
+        frame = self._extension_frame()
+        low_volume = self._extension_frame(low_volume=True)
+        bearish_macd = self._extension_frame(falling_macd=True)
+
+        with patch.object(
+            bot,
+            "calculate_rsi",
+            side_effect=lambda close: pd.Series(60.0, index=close.index),
+        ):
+            self.assertTrue(bot.recommendation_extension_conditions(frame))
+            self.assertFalse(bot.recommendation_extension_conditions(low_volume))
+            self.assertFalse(bot.recommendation_extension_conditions(bearish_macd))
+
+    def test_production_extension_uses_six_to_ten_session_window(self):
+        result, record, save = self._run_extension(self._extension_frame())
+        self.assertTrue(result[0])
+        self.assertEqual(record["valid_trading_days"], 10)
+        self.assertEqual(record["days_remaining"], 8)
+        self.assertEqual(record["extension_count"], 1)
+        save.assert_called_once_with(record)
+
+    def test_production_extension_rejects_rsi_outside_50_to_68(self):
+        result, record, save = self._run_extension(
+            self._extension_frame(), rsi_value=49
+        )
+        self.assertFalse(result[0])
+        self.assertEqual(record["valid_trading_days"], 6)
+        save.assert_not_called()
+
+    def test_production_extension_rejects_expired_recommendation(self):
+        result, record, save = self._run_extension(
+            self._extension_frame(), elapsed=6, validity=6
+        )
+        self.assertFalse(result[0])
+        self.assertIn("انتهت صلاحية", result[1])
+        save.assert_not_called()
+
     def test_incomplete_universe_scan_does_not_issue_recommendations(self):
         universe = {symbol: ["NASDAQ-100"] for symbol in ["AAA", "BBB", "CCC", "DDD", "EEE"]}
         analyzed = {
