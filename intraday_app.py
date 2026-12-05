@@ -1244,27 +1244,16 @@ def run_intraday_scan(source="automatic"):
     try:
         logger.info("Starting Intraday scan: %s", source)
 
-        result = scan_watchlist()
-
-        # ODR is an independent opening-reversal scanner. It does not alter
-        # BUY / STRONG BUY signals, risk gates, or recommendation storage.
+        # ODR runs independently from the existing signal scanner and risk gates.
         odr_result = {
             "success": False, "skipped": True,
             "reason": "ODR scan has not run", "orders_submitted": 0,
         }
         try:
-            odr_symbols = [
-                item.get("symbol")
-                for item in result.get("results", [])
-                if isinstance(item, dict) and item.get("symbol")
-            ]
-            odr_result = scan_odr_market(odr_symbols)
-            odr_monitor = monitor_odr_outcomes()
-            odr_result["outcome_monitor"] = odr_monitor
+            odr_result = scan_odr_market(DEFAULT_SYMBOLS)
+            odr_result["outcome_monitor"] = monitor_odr_outcomes()
             for odr_alert in odr_result.get("alerts", []):
-                sent = _send_intraday_report_text(
-                    format_odr_alert(odr_alert)
-                )
+                sent = _send_intraday_report_text(format_odr_alert(odr_alert))
                 logger.info(
                     "ODR confirmed alert delivery: %s",
                     {"symbol": odr_alert.get("symbol"), "sent": sent},
@@ -1272,12 +1261,11 @@ def run_intraday_scan(source="automatic"):
         except Exception as odr_exc:
             logger.exception("Independent ODR scan failed; standard Intraday scan continues.")
             odr_result = {
-                "success": False,
-                "reason": str(odr_exc)[:500],
-                "orders_submitted": 0,
-                "execution_mode": "READ_ONLY",
+                "success": False, "reason": str(odr_exc)[:500],
+                "orders_submitted": 0, "execution_mode": "READ_ONLY",
             }
 
+        result = scan_watchlist()
         recommendation_storage = (
             persist_intraday_recommendations(result)
         )
@@ -1321,6 +1309,10 @@ def run_intraday_scan(source="automatic"):
         return {
             "success": False,
             "reason": str(exc),
+            "odr": odr_result if "odr_result" in locals() else {
+                "success": False, "reason": "ODR did not run",
+                "orders_submitted": 0, "execution_mode": "READ_ONLY",
+            },
         }
 
     finally:
