@@ -45,10 +45,10 @@ class DurableJobsPostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(first["id"], duplicate["id"])
         self.assertTrue(first["reference_code"].startswith(jobs.REFERENCE_PREFIX + "-"))
 
-        claimed = jobs.claim_next_job(self.connect, "worker-a")
+        claimed = jobs.claim_next_job(self.connect, "worker-a", lease_seconds=600)
         self.assertEqual(claimed["id"], first["id"])
         self.assertTrue(jobs.record_progress(
-            self.connect, claimed["id"], claimed["lease_token"], 1, 2, "processed symbol A"
+            self.connect, claimed["id"], claimed["lease_token"], 1, 2, "processed symbol A", lease_seconds=600
         ))
         self.assertTrue(jobs.complete_job(
             self.connect, claimed["id"], claimed["lease_token"],
