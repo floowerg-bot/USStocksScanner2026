@@ -110,7 +110,7 @@ class AAPLHoldoutV1Tests(unittest.TestCase):
         }])
         ledger, summary = simulate_portfolio(candidates, self.fees)
         self.assertEqual(len(ledger), 1)
-        self.assertEqual(int(ledger.iloc[0].shares), int(ledger.iloc[0].shares))
+        self.assertTrue(float(ledger.iloc[0].shares).is_integer())
         self.assertGreater(ledger.iloc[0].shares, 0)
         self.assertGreater(ledger.iloc[0].entry_fees_usd, 0)
         self.assertGreater(ledger.iloc[0].exit_fees_usd, 0)
@@ -125,6 +125,32 @@ class AAPLHoldoutV1Tests(unittest.TestCase):
     def test_holm_bonferroni_rejects_invalid_pvalues(self):
         with self.assertRaisesRegex(ValueError, "between zero and one"):
             holm_bonferroni([0.01, 1.2])
+
+    def test_holm_correction_is_monotonic_and_bounded(self):
+        adjusted = holm_bonferroni([0.04, 0.01, 0.03])
+        self.assertEqual(adjusted, [0.06, 0.03, 0.06])
+
+    def test_mark_to_market_equity_includes_intratrade_quote_drawdown(self):
+        candidates = pd.DataFrame([{
+            "session_date": "2026-12-07",
+            "signal_ts": pd.Timestamp("2026-12-07T14:30:00Z"),
+            "entry_decision_ts": pd.Timestamp("2026-12-07T14:35:00Z"),
+            "entry_quote_ts": pd.Timestamp("2026-12-07T14:35:01Z"),
+            "exit_decision_ts": pd.Timestamp("2026-12-07T15:05:00Z"),
+            "exit_quote_ts": pd.Timestamp("2026-12-07T15:05:01Z"),
+            "entry_ask": 100.02, "exit_bid": 101.00,
+            "status": "QUOTE_VALID",
+        }])
+        quotes = pd.DataFrame({
+            "ts": pd.to_datetime(["2026-12-07T14:35:01Z", "2026-12-07T14:50:00Z", "2026-12-07T15:05:01Z"], utc=True),
+            "bid": [100.00, 98.00, 101.00],
+            "ask": [100.02, 98.02, 101.02],
+            "session_date": ["2026-12-07"] * 3,
+        })
+        ledger, summary = simulate_portfolio(candidates, self.fees, quotes)
+        self.assertEqual(summary["equity_marks"], 5)
+        self.assertLess(summary["max_drawdown_pct"], 0)
+        self.assertEqual(len(ledger), 1)
 
     def test_empty_portfolio_is_not_profitable(self):
         ledger, summary = simulate_portfolio(pd.DataFrame(columns=[
