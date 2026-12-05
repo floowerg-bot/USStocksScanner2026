@@ -35,6 +35,7 @@ import threading
 import uuid
 import hmac
 import io
+import re
 from datetime import datetime, timedelta
 from PIL import Image, ImageDraw, ImageFont
 import requests
