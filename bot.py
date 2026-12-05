@@ -7,7 +7,6 @@ import threading
 import time
 import uuid
 import io
-import re
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -20,7 +19,7 @@ import yfinance as yf
 from market_data import download_history
 import psycopg
 
-from durable_jobs import get_job_by_reference, format_job_status
+from durable_jobs import get_job_by_reference, format_job_status, validate_job_lookup
 
 from psycopg.types.json import Jsonb
 from flask import Flask, request
@@ -2711,14 +2710,16 @@ def handle_update(update):
             return
 
         if command == "/job":
-            if not is_owner(chat):
+            parts = text.split(maxsplit=1)
+            supplied_reference = parts[1].strip() if len(parts) == 2 else ""
+            validation = validate_job_lookup(chat, TELEGRAM_OWNER_ID, supplied_reference)
+            if validation == "FORBIDDEN":
                 send_message(chat, "⛔ هذا الأمر متاح للمالك فقط.")
                 return
-            parts = text.split(maxsplit=1)
-            reference = parts[1].strip().upper() if len(parts) == 2 else ""
-            if not re.fullmatch(r"SWG-[A-F0-9]{10}", reference):
+            if validation == "INVALID_REFERENCE":
                 send_message(chat, "الاستخدام: /job SWG-XXXXXXXXXX")
                 return
+            reference = validation
             try:
                 job = get_job_by_reference(db_connect, reference)
             except Exception:
