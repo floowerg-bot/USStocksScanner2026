@@ -531,13 +531,53 @@ class ProductionScannerTests(unittest.TestCase):
                 self.assertTrue(second)
 
             update.assert_called_once()
-            watch.assert_has_calls([unittest.mock.call(), unittest.mock.call()])
+            self.assertEqual(watch.call_count, 2)
             report.assert_called_once()
             self.assertEqual(bot.watch_schedule.get("watchlist_scan_date"), "2026-12-07")
             self.assertEqual(bot.watch_schedule.get("last_run_date"), "2026-12-07")
         finally:
             bot.watch_schedule.clear()
             bot.watch_schedule.update(original)
+
+    def test_watchlist_scan_fails_when_alert_state_persistence_fails(self):
+        class AvailableScanLock:
+            def acquire(self, blocking=False):
+                return True
+
+            def release(self):
+                return None
+
+        with (
+            patch.object(bot, "scan_lock", AvailableScanLock()),
+            patch.object(bot, "watchlists", {}),
+            patch.object(bot, "save_json", return_value=False),
+        ):
+            self.assertFalse(bot.check_watchlist_alerts())
+
+    def test_daily_report_does_not_resend_to_chat_already_recorded(self):
+        original_schedule = bot.watch_schedule.copy()
+        original_chats = list(bot.chat_ids)
+        bot.watch_schedule.clear()
+        bot.chat_ids[:] = ["chat-1"]
+        try:
+            with (
+                patch.object(bot, "load_recommendations", return_value=[]),
+                patch.object(bot, "get_recommendation_summary", return_value={
+                    "total": 0, "active": 0, "target_hit": 0,
+                    "stop_hit": 0, "expired": 0, "ambiguous": 0,
+                    "success_rate": 0.0,
+                }),
+                patch.object(bot, "create_swing_daily_report_image", return_value=None),
+                patch.object(bot, "send_message", return_value={"ok": True}) as send,
+                patch.object(bot, "save_json", return_value=True),
+            ):
+                self.assertTrue(bot.send_daily_performance_report())
+                self.assertTrue(bot.send_daily_performance_report())
+            send.assert_called_once()
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original_schedule)
+            bot.chat_ids[:] = original_chats
 
     def test_scheduler_retries_task_after_exception(self):
         original = bot.watch_schedule.copy()
