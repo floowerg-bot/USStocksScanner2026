@@ -32,6 +32,7 @@ import json
 import logging
 import math
 import threading
+import uuid
 import hmac
 import io
 from datetime import datetime, timedelta
@@ -102,6 +103,8 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("intraday")
 
 scan_lock = threading.Lock()
+ODR_BACKTEST_LOCK = threading.Lock()
+ODR_BACKTEST_JOBS = {}
 
 scheduler = None
 scheduler_lock = threading.Lock()
@@ -2155,6 +2158,23 @@ def odr_history():
         return jsonify({"success": False, "error": str(exc)[:400]}), 500
 
 
+def _run_odr_backtest_job(job_id, symbols):
+    try:
+        result = run_odr_six_month_backtest(symbols)
+        with ODR_BACKTEST_LOCK:
+            ODR_BACKTEST_JOBS[job_id] = {
+                "status": "completed" if result.get("success") else "completed_with_coverage_gaps",
+                "result": result,
+            }
+    except Exception as exc:
+        logger.exception("ODR six-month backtest job failed.")
+        with ODR_BACKTEST_LOCK:
+            ODR_BACKTEST_JOBS[job_id] = {
+                "status": "failed",
+                "error": str(exc)[:500],
+            }
+
+
 @app.route("/intraday/odr/backtest", methods=["POST"])
 def odr_backtest():
     if not INTRADAY_SHARED_SECRET:
@@ -2168,18 +2188,47 @@ def odr_backtest():
         return jsonify({"success": False, "error": "symbols must be a non-empty list."}), 400
     if len(symbols) > 30:
         return jsonify({"success": False, "error": "Maximum 30 symbols per backtest."}), 400
-    try:
-        result = run_odr_six_month_backtest(symbols)
-        status = 200 if result.get("success") else 206
-        return app.response_class(
-            json.dumps(result, default=str),
-            status=status,
-            mimetype="application/json",
-        )
-    except Exception as exc:
-        logger.exception("ODR six-month backtest endpoint failed.")
-        return jsonify({"success": False, "error": str(exc)[:500]}), 500
+    with ODR_BACKTEST_LOCK:
+        for existing_id, job in ODR_BACKTEST_JOBS.items():
+            if job.get("status") in ("queued", "running"):
+                return jsonify({
+                    "success": False, "status": job.get("status"),
+                    "job_id": existing_id, "error": "An ODR backtest is already running.",
+                }), 409
+        job_id = uuid.uuid4().hex
+        ODR_BACKTEST_JOBS[job_id] = {
+            "status": "running", "symbols": [str(s).upper() for s in symbols],
+            "started_at": datetime.now(NEW_YORK).isoformat(),
+        }
+    worker = threading.Thread(
+        target=_run_odr_backtest_job,
+        args=(job_id, symbols),
+        name="odr-six-month-backtest",
+        daemon=True,
+    )
+    worker.start()
+    return jsonify({
+        "success": True, "status": "running", "job_id": job_id,
+        "symbols_requested": len(symbols),
+        "status_url": "/intraday/odr/backtest/" + job_id,
+    }), 202
 
+
+@app.route("/intraday/odr/backtest/<job_id>", methods=["GET"])
+def odr_backtest_status(job_id):
+    if not INTRADAY_SHARED_SECRET:
+        return jsonify({"success": False, "error": "Server secret is not configured."}), 503
+    supplied_secret = request.headers.get("X-Intraday-Secret", "")
+    if not hmac.compare_digest(supplied_secret, INTRADAY_SHARED_SECRET):
+        return jsonify({"success": False, "error": "Unauthorized."}), 401
+    with ODR_BACKTEST_LOCK:
+        job = ODR_BACKTEST_JOBS.get(job_id)
+    if job is None:
+        return jsonify({"success": False, "error": "Backtest job not found; it may have been cleared by a service restart."}), 404
+    return app.response_class(
+        json.dumps({"success": True, "job_id": job_id, **job}, default=str),
+        mimetype="application/json",
+    )
 
 # ==========================================================
 # PROTECTED TELEGRAM CONNECTION TEST
