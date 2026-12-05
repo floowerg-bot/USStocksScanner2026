@@ -32,15 +32,16 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install research dependencies
-        run: python -m pip install --disable-pip-version-check requests pandas "psycopg[binary]==3.2.12"
+        run: python -m pip install --disable-pip-version-check requests pandas exchange-calendars==4.13.1 "psycopg[binary]==3.2.12"
       - name: Fetch AAPL SIP candles and persist raw bars
         run: |
           python - <<'PY'
           import os, sys, time
-          from datetime import datetime, timedelta, timezone
+          from datetime import datetime, timedelta, timezone, time as dt_time
           from zoneinfo import ZoneInfo
           import requests
           import pandas as pd
+          import exchange_calendars as xcals
           import psycopg
 
           key = os.environ.get("ALPACA_API_KEY")
@@ -53,7 +54,9 @@ jobs:
           
           ny = ZoneInfo("America/New_York")
           end = datetime.now(ny).astimezone(timezone.utc) - timedelta(minutes=16)
-          start = end - timedelta(days=183)
+          # Start at midnight ET so the first trading session is not truncated.
+          start_date = (end.astimezone(ny) - timedelta(days=183)).date()
+          start = datetime.combine(start_date, dt_time.min, tzinfo=ny).astimezone(timezone.utc)
           params = {
               "timeframe": "1Min",
               "start": start.isoformat().replace("+00:00", "Z"),
@@ -98,12 +101,50 @@ jobs:
           for col in ["open","high","low","close","volume"]:
               df[col] = pd.to_numeric(df[col], errors="coerce")
           df = df.dropna(subset=required).drop_duplicates("ts", keep="last").sort_values("ts")
+          # Use the official XNYS session schedule, including early closes.
+          # Only keep completed exchange sessions and timestamps in [open, close).
+          calendar = xcals.get_calendar("XNYS")
+          schedule = calendar.schedule.loc[str(start_date):str(end.astimezone(ny).date())]
+          schedule = schedule[schedule["close"] <= pd.Timestamp(end)]
+          if schedule.empty:
+              raise RuntimeError("No completed XNYS sessions in requested range")
+          opens = {idx.date(): row["open"] for idx, row in schedule.iterrows()}
+          closes = {idx.date(): row["close"] for idx, row in schedule.iterrows()}
+          expected_by_date = {
+              day: int((closes[day] - opens[day]).total_seconds() // 60)
+              for day in opens
+          }
           ny_ts = df["ts"].dt.tz_convert("America/New_York")
-          minutes = ny_ts.dt.hour * 60 + ny_ts.dt.minute
-          df = df[(minutes >= 570) & (minutes < 960)]
+          df["session_date"] = ny_ts.dt.date
+          df["market_open"] = df["session_date"].map(opens)
+          df["market_close"] = df["session_date"].map(closes)
+          df = df[
+              df["market_open"].notna()
+              & (df["ts"] >= df["market_open"])
+              & (df["ts"] < df["market_close"])
+          ].copy()
           if df.empty:
-              raise RuntimeError("No regular-session SIP candles after validation")
-          sessions = int(df["ts"].dt.tz_convert("America/New_York").dt.date.nunique())
+              raise RuntimeError("No completed regular-session SIP candles after calendar filtering")
+          observed_by_date = df.groupby("session_date").size().to_dict()
+          coverage_errors = [
+              (day.isoformat(), expected, int(observed_by_date.get(day, 0)))
+              for day, expected in expected_by_date.items()
+              if int(observed_by_date.get(day, 0)) != expected
+          ]
+          if coverage_errors:
+              raise RuntimeError(
+                  "Per-session minute coverage mismatch (date, expected, actual): "
+                  + repr(coverage_errors[:20])
+              )
+          sessions = len(observed_by_date)
+          expected_sessions = len(expected_by_date)
+          expected_bars = sum(expected_by_date.values())
+          if sessions != expected_sessions or len(df) != expected_bars:
+              raise RuntimeError(
+                  f"Coverage failed: bars={len(df)}/{expected_bars}, "
+                  f"sessions={sessions}/{expected_sessions}"
+              )
+          df = df.drop(columns=["session_date", "market_open", "market_close"])
           span_days = int((df["ts"].iloc[-1] - df["ts"].iloc[0]).total_seconds() // 86400)
           if len(df) < 30000 or sessions < 100 or span_days < 150:
               raise RuntimeError(f"Coverage failed: bars={len(df)}, sessions={sessions}, span_days={span_days}")
@@ -148,8 +189,39 @@ jobs:
                           recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                       )
                   """)
+                  cur.execute("""
+                      CREATE TABLE IF NOT EXISTS research.odr_market_bars_rth
+                      (LIKE research.odr_market_bars INCLUDING ALL)
+                  """)
+                  cur.execute("""
+                      CREATE TABLE IF NOT EXISTS research.odr_dataset_runs_rth (
+                          run_id TEXT PRIMARY KEY,
+                          symbol TEXT NOT NULL,
+                          feed TEXT NOT NULL,
+                          timeframe TEXT NOT NULL,
+                          requested_start TIMESTAMPTZ NOT NULL,
+                          requested_end TIMESTAMPTZ NOT NULL,
+                          first_bar TIMESTAMPTZ NOT NULL,
+                          last_bar TIMESTAMPTZ NOT NULL,
+                          bars_received INTEGER NOT NULL,
+                          expected_bars INTEGER NOT NULL,
+                          sessions_found INTEGER NOT NULL,
+                          expected_sessions INTEGER NOT NULL,
+                          span_days INTEGER NOT NULL,
+                          coverage_complete BOOLEAN NOT NULL,
+                          recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                      )
+                  """)
                   cur.executemany("""
                       INSERT INTO research.odr_market_bars
+                      (symbol,feed,timeframe,ts,open,high,low,close,volume)
+                      VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                      ON CONFLICT(symbol,feed,timeframe,ts) DO UPDATE SET
+                        open=EXCLUDED.open, high=EXCLUDED.high, low=EXCLUDED.low,
+                        close=EXCLUDED.close, volume=EXCLUDED.volume
+                  """, rows)
+                  cur.executemany("""
+                      INSERT INTO research.odr_market_bars_rth
                       (symbol,feed,timeframe,ts,open,high,low,close,volume)
                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                       ON CONFLICT(symbol,feed,timeframe,ts) DO UPDATE SET
@@ -167,8 +239,19 @@ jobs:
                         span_days=EXCLUDED.span_days, coverage_complete=TRUE, recorded_at=NOW()
                   """, (run_id,start,end,df["ts"].iloc[0].to_pydatetime(),df["ts"].iloc[-1].to_pydatetime(),
                         len(df),sessions,span_days))
+                  cur.execute("""
+                      INSERT INTO research.odr_dataset_runs_rth
+                      (run_id,symbol,feed,timeframe,requested_start,requested_end,first_bar,last_bar,
+                       bars_received,expected_bars,sessions_found,expected_sessions,span_days,coverage_complete)
+                      VALUES (%s,'AAPL','sip','1Min',%s,%s,%s,%s,%s,%s,%s,%s,%s,TRUE)
+                      ON CONFLICT(run_id) DO UPDATE SET
+                        bars_received=EXCLUDED.bars_received, expected_bars=EXCLUDED.expected_bars,
+                        sessions_found=EXCLUDED.sessions_found, expected_sessions=EXCLUDED.expected_sessions,
+                        span_days=EXCLUDED.span_days, coverage_complete=TRUE, recorded_at=NOW()
+                  """, (run_id,start,end,df["ts"].iloc[0].to_pydatetime(),df["ts"].iloc[-1].to_pydatetime(),
+                        len(df),expected_bars,sessions,expected_sessions,span_days))
               conn.commit()
-          print(f"SUCCESS symbol=AAPL feed=SIP timeframe=1Min bars={len(df)} sessions={sessions} span_days={span_days}")
+          print(f"SUCCESS symbol=AAPL feed=SIP timeframe=1Min bars={len(df)} expected_bars={expected_bars} sessions={sessions}/{expected_sessions} span_days={span_days}")
           print(f"first_bar={df['ts'].iloc[0].isoformat()} last_bar={df['ts'].iloc[-1].isoformat()}")
-          print("Stored raw candles in research.odr_market_bars; metadata in research.odr_dataset_runs")
+          print("Stored validated RTH candles in research.odr_market_bars_rth; metadata in research.odr_dataset_runs_rth")
           PY
