@@ -231,8 +231,11 @@ class ProductionScannerTests(unittest.TestCase):
             bot.handle_recommendations("test-chat")
 
         message = send.call_args[0][1]
-        self.assertIn("المتبقي: 0", message)
+        self.assertIn("0/6", message)
+        self.assertIn("🎯", message)
+        self.assertIn("BUY", message)
         self.assertNotIn("/extend", message)
+        self.assertIn("NOW/TARGET", message)
 
 
     def _extension_frame(self, falling_macd=False, low_volume=False):

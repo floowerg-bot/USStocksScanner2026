@@ -2296,30 +2296,28 @@ def handle_recommendations(chat_id):
         )
         return
 
-    for record in sorted(
+    selected = sorted(
         records,
-        key=lambda x: x.get("created_at", ""),
+        key=lambda item: item.get("created_at", ""),
         reverse=True
-    )[:15]:
+    )[:15]
 
-        entry = float(record.get("entry_price", 0) or 0)
+    closed_statuses = {
+        "TARGET_HIT", "STOP_HIT", "EXPIRED", "AMBIGUOUS"
+    }
 
-        current = float(
-            record.get("current_price", entry) or entry
-        )
+    header = (
+        f"{'SYMBOL':<7} {'SIGNAL':<10} {'STATUS':<12} "
+        f"{'NOW/TARGET':<17} {'DAYS':<5}"
+    )
+    lines = [header, "-" * len(header)]
 
-        target = float(record.get("target_price", 0) or 0)
-        stop = float(record.get("stop_price", 0) or 0)
+    for record in selected:
+        symbol = str(record.get("symbol", "-")).upper()[:7]
+        signal = str(record.get("signal", "BUY")).upper()
+        signal = "STRONG BUY" if signal == "STRONG BUY" else "BUY"
 
         status = str(record.get("status", "-")).upper()
-        closed_statuses = {
-            "TARGET_HIT", "STOP_HIT", "EXPIRED", "AMBIGUOUS"
-        }
-        days_remaining = (
-            0 if status in closed_statuses
-            else int(record.get("days_remaining", 0) or 0)
-        )
-
         icon = (
             "🎯" if status == "TARGET_HIT"
             else "🛑" if status == "STOP_HIT"
@@ -2328,30 +2326,56 @@ def handle_recommendations(chat_id):
             else "⌛"
         )
 
-        message = (
-            f"{icon} <b>{html.escape(record['symbol'])} — {status}</b>\n"
-            f"الدخول: ${entry:.2f} | الحالي: ${current:.2f}\n"
-            f"الهدف: ${target:.2f} | الوقف: ${stop:.2f}\n"
-            f"النتيجة: {float(record.get('profit_loss_pct', 0)):+.2f}%\n"
-            f"المدة: {int(record.get('trading_days_elapsed', 0))}/"
-            f"{int(record.get('valid_trading_days', 6))} جلسات\n"
-            f"المتبقي: {days_remaining}\n"
+        current = float(
+            record.get("current_price", record.get("price", record.get("entry_price", 0))) or 0
+        )
+        target = float(record.get("target_price", 0) or 0)
+
+        remaining = (
+            0 if status in closed_statuses
+            else int(record.get("days_remaining", 0) or 0)
+        )
+        validity = int(
+            record.get(
+                "valid_trading_days",
+                record.get("validity_days", DEFAULT_VALIDITY_DAYS)
+            ) or DEFAULT_VALIDITY_DAYS
         )
 
-        if (
-            is_admin(chat_id)
-            and status == "ACTIVE"
-            and int(record.get("extension_count", 0)) < 1
-        ):
-            message += (
-                "يمكن طلب تمديد مشروط عبر /extend SYMBOL."
-            )
-
-        send_message(
-            chat_id,
-            message,
-            parse_mode="HTML"
+        price_pair = (
+            f"{current:.2f}/{target:.2f}"
+            if current > 0 and target > 0
+            else "-"
         )
+        days_pair = f"{remaining}/{validity}"
+
+        lines.append(
+            f"{symbol:<7} {signal:<10} "
+            f"{(icon + ' ' + status):<12} "
+            f"{price_pair:<17} {days_pair:<5}"
+        )
+
+    message = (
+        "📚 <b>سجل التوصيات — آخر 15 توصية</b>\n"
+        "<pre>" + html.escape("\n".join(lines)) + "</pre>\n"
+        "السعر: الحالي/الهدف | الأيام: المتبقي/الصلاحية"
+    )
+
+    if is_admin(chat_id) and any(
+        str(record.get("status", "")).upper() == "ACTIVE"
+        and int(record.get("extension_count", 0)) < 1
+        for record in selected
+    ):
+        message += (
+            "\nيمكن طلب التمديد المشروط قبل انتهاء الصلاحية: "
+            "/extend SYMBOL"
+        )
+
+    send_message(
+        chat_id,
+        message,
+        parse_mode="HTML"
+    )
 
 
 # ==========================================================
