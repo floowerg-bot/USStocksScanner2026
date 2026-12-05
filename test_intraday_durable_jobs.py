@@ -72,6 +72,12 @@ class DurableJobsTests(unittest.TestCase):
         progress_source = inspect.getsource(jobs.record_progress).lower()
         self.assertIn("lease_expires_at=now()", progress_source)
 
+    def test_secret_field_names_are_rejected(self):
+        with self.assertRaises(ValueError):
+            jobs._validate_job("maintenance", {"nested": {"TELEGRAM_BOT_TOKEN": "x"}}, 3)
+        with self.assertRaises(ValueError):
+            jobs._assert_no_sensitive_keys({"DATABASE_URL": "postgres://example"}, "result")
+
 
 if __name__ == "__main__":
     unittest.main()
