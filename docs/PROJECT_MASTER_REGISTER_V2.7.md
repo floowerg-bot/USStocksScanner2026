@@ -69,7 +69,7 @@
 - الجدول التراكمي الحالي: [Master Task Register V30](MASTER_TASK_REGISTER_V30.md).
 - سجل ODR الحالي: [ODR Project Register V1.12](intraday/ODR_PROJECT_REGISTER_V1.12.md).
 - بروتوكول الاختبار التأكيدي: [AAPL_FUTURE_HOLDOUT_V1_PROTOCOL.md](intraday/AAPL_FUTURE_HOLDOUT_V1_PROTOCOL.md).
-- المشغل والاختبارات موجودان في الفرع المعزول `research/aapl-holdout-v1`.
-- CI run 47575216364 نجح مع 12 اختباراً.
+- المشغل والاختبارات موجودان في الفرع المعزول `research/aapl-holdout-v1-main`.
+- CI run 47575673886 نجح مع 22 اختباراً (12 holdout + 10 V5).
 - IN-028 DONE-VERIFIED؛ IN-024 لا تزال IN-PROGRESS حتى تكتمل بيانات المستقبل وNBBO والرسوم والتصحيح الإحصائي الكامل.
 - 2.7 — 2026-12-06: اعتماد V30 وسجل ODR V1.12 وإضافة بروتوكول AAPL holdout V1 دون تغيير الإنتاج.
