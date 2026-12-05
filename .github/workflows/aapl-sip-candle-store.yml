@@ -1,4 +1,5 @@
 name: AAPL SIP six-month candle archive
+# Research-only workflow. Never deploys or changes the Intraday service.
 
 on:
   push:
