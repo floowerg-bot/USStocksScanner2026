@@ -39,7 +39,7 @@ Use a separate worker process (not a Flask request and not the market-scan sched
 For a worker that sends completion messages, pass the configured owner/chat ID as `notification_recipient`. A separate outbox sender should call `send_claimed_telegram_notification` with the Swing token supplied at runtime. Tokens are never stored in queue tables. Telegram delivery is at-least-once: a crash after Telegram accepts a message but before the outbox is marked sent can produce a duplicate message.
 
 ## Tracking and references
-Use `get_job_by_reference(connection_factory, "SWG-…")` for the status/result and `list_job_events` for persisted progress/error history. Share the reference code, not raw payloads or secrets.
+The owner-only Telegram command `/job SWG-XXXXXXXXXX` is implemented in the isolated PR branch. It calls `get_job_by_reference` and displays a safe summary without raw payloads or errors. It will report that the queue is inactive until the matching migration is applied. Use `list_job_events` for persisted progress/error history. Share the reference code, not raw payloads or secrets.
 
 ## Before production integration
 1. Confirm the Swing database identity without printing the URL.
