@@ -414,6 +414,8 @@ def mark_notification_failed(
     max_attempts: int = 5,
     retry_delay_seconds: int = 120,
 ) -> str | None:
+    if not 1 <= max_attempts <= 20 or not 1 <= retry_delay_seconds <= 86400:
+        raise ValueError("notification retry limits are out of range")
     safe_error = str(error).replace("\x00", "")[:1000]
     with connection_factory() as conn, conn.cursor() as cursor:
         cursor.execute(
