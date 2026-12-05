@@ -336,6 +336,12 @@ def claim_notification(connection_factory: Callable[[], Any], lease_seconds: int
     token = str(uuid.uuid4())
     with connection_factory() as conn, conn.cursor() as cursor:
         cursor.execute(
+            """UPDATE swing_notification_outbox
+               SET state='failed', last_error=COALESCE(last_error, 'Notification lease expired after final attempt'),
+                   lease_token=NULL, lease_expires_at=NULL
+               WHERE state='sending' AND lease_expires_at < NOW() AND attempts >= 5"""
+        )
+        cursor.execute(
             """WITH candidate AS (
                  SELECT id FROM swing_notification_outbox
                  WHERE (state IN ('queued','retry') AND available_at <= NOW())
