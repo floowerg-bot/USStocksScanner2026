@@ -60,6 +60,11 @@ class DurableJobsTests(unittest.TestCase):
         self.assertIn("created_at timestamptz", schema)
         self.assertIn(jobs.EVENTS_TABLE.lower(), schema)
 
+    def test_outbox_has_bounded_expired_lease_recovery(self):
+        source = inspect.getsource(jobs.claim_notification).lower()
+        self.assertIn("attempts >= 5", source)
+        self.assertIn("state='failed'", source)
+
 
 if __name__ == "__main__":
     unittest.main()
