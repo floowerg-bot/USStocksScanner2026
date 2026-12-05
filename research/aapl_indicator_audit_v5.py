@@ -267,13 +267,22 @@ def main() -> None:
         "positive_after_8bps_combinations_v5": int((result["mean_after_8bps"] > 0).sum()),
         "positive_after_12bps_combinations_v5": int((result["mean_after_12bps"] > 0).sum()),
     }
+    indicator_summary = {
+        "indicator_timeframe_series_compared": int(len(indicator_comparison)),
+        "indicator_series_changed_gt_1e_7": int((indicator_comparison["changed_values_gt_1e_7"] > 0).sum()),
+        "individual_values_changed_gt_1e_7": int(indicator_comparison["changed_values_gt_1e_7"].sum()),
+        "warmup_nan_mask_mismatches": int(indicator_comparison["nan_mask_mismatches"].sum()),
+    }
+    talib_c_version = getattr(talib, "__ta_version__", "unknown")
+    if isinstance(talib_c_version, bytes):
+        talib_c_version = talib_c_version.decode("ascii", errors="replace")
     meta = {
         "symbol": "AAPL", "source_rows_1m": len(df), "sessions": int(df.session_date.nunique()),
         "rows_5m": len(five_df), "first_bar": str(df.ts.min()), "last_bar": str(df.ts.max()),
         "unique_timestamps": int(df.ts.nunique()), "invalid_ohlcv": int(bad.sum()),
         "partial_5m_groups_dropped": int(df.groupby("session_date").size().mod(5).gt(0).sum()),
         "talib_python_version": getattr(talib, "__version__", "unknown"),
-        "talib_c_version": str(getattr(talib, "__ta_version__", "unknown")),
+        "talib_c_version": talib_c_version,
     }
     report = [
         "# AAPL Indicator Audit & Corrected Research V5", "",
@@ -292,6 +301,8 @@ def main() -> None:
         "",
         "## V4-to-V5 comparison",
         *[f"- **{k}:** {v}" for k, v in signal_summary.items()],
+        *[f"- **{k}:** {v}" for k, v in indicator_summary.items()],
+        "- The V4-to-V5 audit found material differences in EMA/ATR/DI/ADX seeding, Aroon lookback/tie handling, MFI edge handling, and the explicitly standardized Keltner centre convention. CMF, Donchian, VWAP, same-slot RVOL and ORB matched within 1e-7; BBands differences were below this tolerance.",
         "- Per-indicator numerical differences are recorded in `aapl_v4_v5_indicator_comparison.csv` using an absolute tolerance of 1e-7 to avoid counting insignificant floating-point noise; per-signal performance changes are in `aapl_v4_v5_signal_comparison.csv`.",
         "",
         "## Evaluation method",
