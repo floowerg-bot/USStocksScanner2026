@@ -468,6 +468,7 @@ def handle_telegram_message(message):
         send_telegram_message(
             "🧪 بدأ اختبار ODR لآخر 6 أشهر.\n"
             f"عدد الأسهم: {len(symbols)}\n"
+            f"Feed: {feed.upper()}\n"
             f"Job: {job_id}\n"
             "سأرسل لك النتائج هنا عند الانتهاء. لا توجد أوامر تداول.",
             chat_id=chat_id,
