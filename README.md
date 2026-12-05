@@ -4,8 +4,8 @@
 
 - [Project Operating Manual](docs/PROJECT_OPERATING_MANUAL.md) — shared working rules, testing, deployment, and handoff.
 - [Project Master Register](docs/PROJECT_MASTER_REGISTER.md) — central index of projects, tasks, and decisions.
-- [Current Master Task Register V29](docs/MASTER_TASK_REGISTER_V29.md) — cumulative project ledger and verified AAPL V5 formula audit.
-- [Master Task Register V28 Archive](docs/MASTER_TASK_REGISTER_V28.md) — preserved cumulative ledger and V4 research results.
+- [Current Master Task Register V31](docs/MASTER_TASK_REGISTER_V31.md) — cumulative project ledger with the complete AAPL V5 60-family Holm correction.
+- [Master Task Register V30 Archive](docs/MASTER_TASK_REGISTER_V30.md) — preserved cumulative ledger with the AAPL future-holdout protocol.
 - [AAPL Indicator Audit V5 Results](docs/intraday/AAPL_INDICATOR_AUDIT_V5.md) — TA-Lib 0.8.4 parity audit, 10 verified tests, V4/V5 formula and signal comparison.
 - [AAPL Indicator Audit V5 Protocol](docs/intraday/AAPL_INDICATOR_AUDIT_V5_PROTOCOL.md) — reference formulas, edge cases, and read-only safeguards.
 - [AAPL Indicator Audit V5 Workflow](.github/workflows/aapl-indicator-audit-v5.yml) — isolated read-only GitHub Actions audit.
@@ -66,3 +66,5 @@ The AAPL future-holdout evaluator is isolated on `research/aapl-holdout-v1-main`
 - Latest CI run [47576707110](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47576707110), artifact 15956980274.
 
 The discovery-family correction covered all 60 fixed V5 combinations and found zero Holm-significant candidates at family-wise alpha 0.05. This remains research-only; IN-024 awaits a future untouched holdout and measured execution validation.
+
+- [AAPL Discovery Multiple Testing V1](docs/intraday/AAPL_DISCOVERY_MULTIPLE_TESTING_V1.md) — complete 60-candidate session-cluster bootstrap and Holm results.
