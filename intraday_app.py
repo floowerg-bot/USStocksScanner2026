@@ -416,18 +416,22 @@ def handle_telegram_message(message):
         if not TELEGRAM_OWNER_ID or str(chat_id) != str(TELEGRAM_OWNER_ID):
             send_telegram_message("⛔ هذا الأمر متاح للمالك فقط.", chat_id=chat_id)
             return
-        parts = text.split(maxsplit=1)
+        parts = text.split(maxsplit=2)
+        feed = os.getenv("ALPACA_DATA_FEED", "iex").strip().lower()
+        symbols_text = parts[1] if len(parts) > 1 else ""
+        if symbols_text.lower() in ("iex", "sip"):
+            feed = symbols_text.lower()
+            symbols_text = parts[2] if len(parts) > 2 else ""
+        if feed not in ("iex", "sip"):
+            send_telegram_message("إعداد مصدر بيانات ODR غير صالح؛ استخدم iex أو sip.", chat_id=chat_id)
+            return
         symbols = (
-            [item.strip().upper() for item in parts[1].replace(";", ",").split(",") if item.strip()]
-            if len(parts) > 1 else list(DEFAULT_SYMBOLS)
+            [item.strip().upper() for item in symbols_text.replace(";", ",").split(",") if item.strip()]
+            if symbols_text else list(DEFAULT_SYMBOLS)
         )
         symbols = list(dict.fromkeys(symbols))
         if not symbols or len(symbols) > 30:
-            send_telegram_message("استخدم: /odr_backtest AAPL,NVDA,TSLA (حد أقصى 30 سهماً).", chat_id=chat_id)
-            return
-        feed = os.getenv("ALPACA_DATA_FEED", "iex").strip().lower()
-        if feed not in ("iex", "sip"):
-            send_telegram_message("إعداد مصدر بيانات ODR غير صالح؛ استخدم iex أو sip.", chat_id=chat_id)
+            send_telegram_message("استخدم: /odr_backtest sip AAPL,NVDA,TSLA أو /odr_backtest sip (كل الأسهم).", chat_id=chat_id)
             return
         with ODR_BACKTEST_LOCK:
             active_job = next(
