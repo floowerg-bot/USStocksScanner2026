@@ -1526,8 +1526,8 @@ V29 is the complete cumulative successor to V28. V1–V28 remain preserved. V5 v
 - Created isolated research branch `research/aapl-indicator-audit-v5`.
 - Added corrected research runner `research/aapl_indicator_audit_v5.py` and 10 focused tests `research/test_aapl_indicator_audit_v5.py`.
 - Added isolated workflow `.github/workflows/aapl-indicator-audit-v5.yml`; TA-Lib Python 0.8.4 is pinned. Workflow reads only `research.odr_market_bars_rth` and forces PostgreSQL `default_transaction_read_only=on`.
-- Successful final run: [47574120881](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47574120881), conclusion SUCCESS. Compile passed, all 10 unit tests passed, read-only query and artifact upload passed.
-- Final artifact: [V5 report and comparison CSVs](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47574120881/artifacts/15954858177).
+- Successful final run: [47574203158](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47574203158), conclusion SUCCESS. Compile passed, all 10 unit tests passed, read-only query and artifact upload passed.
+- Final artifact: [V5 report and comparison CSVs](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47574203158/artifacts/15955432155).
 - Data verified: 49,350 AAPL SIP 1m RTH bars, 127 sessions, 9,870 derived 5m bars, 49,350 unique timestamps, zero invalid OHLCV rows, zero partial 5m groups dropped.
 - PR #19, which adds the pull-request CI trigger for this research-only workflow, merged successfully as `b5447616689756d31a9c0afabe9a8bdf1d0bc9fa`.
 
@@ -1561,7 +1561,7 @@ V29 is the complete cumulative successor to V28. V1–V28 remain preserved. V5 v
 | ID | Project | Task | Status | Evidence / remaining condition |
 |---|---|---|---|---|
 | IN-024 | ODR Research | Controlled AAPL indicator research | IN-PROGRESS | V1–V5 formula/research phases recorded; still requires future untouched holdout, multiple-testing adjustment, measured execution costs, and shared-capital portfolio simulation |
-| IN-027 | ODR Research | Independent formula parity audit and correction of AAPL V4 indicator calculations | DONE-VERIFIED | Run 47574120881 SUCCESS; 10 tests passed; TA-Lib 0.8.4 parity, edge cases, read-only data validation, V4/V5 comparison, and artifact 15954858177 verified |
+| IN-027 | ODR Research | Independent formula parity audit and correction of AAPL V4 indicator calculations | DONE-VERIFIED | Run 47574203158 SUCCESS; 10 tests passed; TA-Lib 0.8.4 parity, edge cases, read-only data validation, V4/V5 comparison, and artifact 15955432155 verified |
 | IN-020 | Intraday / ODR | Unified 30-symbol SIP backtest | BLOCKED BY IN-019 | Protected historical ODR gate unchanged |
 
 ### V29 change log — 2026-12-06
