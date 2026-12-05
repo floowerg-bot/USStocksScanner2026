@@ -2286,19 +2286,36 @@ def odr_history():
 
 
 def _run_odr_backtest_job(job_id, symbols, feed):
+    # A backtest is not complete unless each per-symbol result can be recovered.
+    symbol_persistence_errors = []
+
     def on_progress(update):
         now_text = datetime.now(NEW_YORK).isoformat()
         event = update.get("event", "symbol_complete")
         if event == "symbol_complete":
-            try:
-                save_odr_backtest_symbol(
-                    job_id, update["current_symbol"],
-                    "completed" if update.get("coverage_ok") else "coverage_gap",
-                    coverage=update.get("coverage"), result=update.get("result"),
-                )
-            except Exception:
-                logger.exception("ODR per-symbol persistence failed job=%s symbol=%s",
-                                 job_id, update.get("current_symbol"))
+            symbol = str(update.get("current_symbol") or "UNKNOWN")
+            persisted = False
+            last_error = None
+            for attempt in range(1, 3):
+                try:
+                    save_odr_backtest_symbol(
+                        job_id, symbol,
+                        "completed" if update.get("coverage_ok") else "coverage_gap",
+                        coverage=update.get("coverage"), result=update.get("result"),
+                    )
+                    persisted = True
+                    break
+                except Exception as exc:
+                    last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+                    logger.exception(
+                        "ODR per-symbol persistence failed job=%s symbol=%s attempt=%s",
+                        job_id, symbol, attempt,
+                    )
+            if not persisted:
+                symbol_persistence_errors.append({
+                    "symbol": symbol,
+                    "error": last_error or "Unknown persistence error",
+                })
         with ODR_BACKTEST_LOCK:
             job = ODR_BACKTEST_JOBS.get(job_id)
             if job is None:
@@ -2326,6 +2343,7 @@ def _run_odr_backtest_job(job_id, symbols, feed):
                 progress["coverage_gap_count"] = progress.get("coverage_gap_count", 0) + int(not update.get("coverage_ok", False))
                 progress["trades_found"] = progress.get("trades_found", 0) + int(update.get("symbol_trades", 0))
                 progress["last_error"] = update.get("error")
+                progress["symbol_persistence_error_count"] = len(symbol_persistence_errors)
                 progress["phase"] = "symbol_complete"
             job["progress"] = progress
             job["updated_at"] = now_text
@@ -2348,14 +2366,23 @@ def _run_odr_backtest_job(job_id, symbols, feed):
             )
     try:
         result = run_odr_six_month_backtest(symbols, progress_callback=on_progress, feed=feed)
-        status = "completed" if result.get("success") else "completed_with_coverage_gaps"
+        if symbol_persistence_errors:
+            result["symbol_persistence_errors"] = list(symbol_persistence_errors)
+            status = "failed"
+            persistence_error = (
+                f"{len(symbol_persistence_errors)} per-symbol result(s) could not be saved; "
+                "the historical report is not durably complete."
+            )
+        else:
+            status = "completed" if result.get("success") else "completed_with_coverage_gaps"
+            persistence_error = None
         with ODR_BACKTEST_LOCK:
             previous = ODR_BACKTEST_JOBS.get(job_id, {})
             ODR_BACKTEST_JOBS[job_id] = {
                 **previous, "status": status, "result": result,
                 "updated_at": datetime.now(NEW_YORK).isoformat(),
             }
-        finish_task(job_id, status, result=result)
+        finish_task(job_id, status, result=result, error=persistence_error)
         win_rate = result.get("win_rate_pct")
         expectancy = result.get("expectancy_pct_per_trade")
         average = result.get("average_return_pct")
@@ -2399,14 +2426,32 @@ def _run_odr_backtest_job(job_id, symbols, feed):
             completion_scope = f"السهم: {symbols[0]}"
         else:
             completion_scope = "الأسهم: " + ", ".join(symbols)
+        if symbol_persistence_errors:
+            persistence_lines = [
+                "⚠️ انتهى الحساب التاريخي لكن تعذر حفظ بعض نتائج الأسهم في Neon.",
+                f"عدد النتائج غير المحفوظة: {len(symbol_persistence_errors)}",
+                "الحالة: FAILED — لا تعتمد التقرير كسجل مكتمل.",
+            ]
+            for item in symbol_persistence_errors[:5]:
+                persistence_lines.append(f"{item['symbol']}: {item['error']}")
+            persistence_lines.extend([
+                f"الرقم المرجعي: <code>{job_id}</code>",
+                "لم يتم إعلان المهمة مكتملة لأن استرجاع النتائج غير مضمون.",
+                "ODR فقط | READ_ONLY | لا توجد أوامر تداول.",
+            ])
+            notice = "\n".join(persistence_lines)
+        else:
+            notice = (
+                "✅ اكتمل اختبار ODR التاريخي.\n"
+                f"{completion_scope}\n"
+                f"الحالة: {status}\n"
+                "الرقم المرجعي:\n"
+                f"<code>{job_id}</code>\n"
+                "📩 انسخ الرقم المرجعي وأرسله إلى ChatGPT لاسترجاع التقرير الكامل.\n"
+                "🔒 محاكاة فقط — لا توجد أوامر تداول."
+            )
         send_telegram_message(
-            "✅ اكتمل اختبار ODR التاريخي.\n"
-            f"{completion_scope}\n"
-            f"الحالة: {status}\n"
-            "الرقم المرجعي:\n"
-            f"<code>{job_id}</code>\n"
-            "📩 انسخ الرقم المرجعي وأرسله إلى ChatGPT لاسترجاع التقرير الكامل.\n"
-            "🔒 محاكاة فقط — لا توجد أوامر تداول.",
+            notice,
             chat_id=TELEGRAM_CHAT_ID,
             parse_mode="HTML",
         )
@@ -2706,44 +2751,40 @@ def start_scheduler():
 # STARTUP
 # ==========================================================
 
-try:
-    state_result = initialize_intraday_state()
-    logger.info("Intraday state initialization: %s", state_result)
+# Importing the Flask app in unit tests must not connect to Neon, register a
+# Telegram webhook, or start scheduled market scans.
+if os.getenv("DISABLE_STARTUP_FOR_TESTS", "").strip() != "1":
+    try:
+        state_result = initialize_intraday_state()
+        logger.info("Intraday state initialization: %s", state_result)
+    except Exception:
+        logger.exception("Intraday state initialization failed.")
 
-except Exception:
-    logger.exception("Intraday state initialization failed.")
+    try:
+        task_store_result = initialize_task_store()
+        logger.info("Task store initialization: %s", task_store_result)
+    except Exception:
+        logger.exception("Task store initialization failed.")
 
+    try:
+        odr_storage_result = initialize_odr_storage()
+        logger.info("ODR storage initialization: %s", odr_storage_result)
+    except Exception:
+        logger.exception("ODR storage initialization failed; ODR persistence is unavailable.")
 
-try:
-    task_store_result = initialize_task_store()
-    logger.info("Task store initialization: %s", task_store_result)
-except Exception:
-    logger.exception("Task store initialization failed.")
+    try:
+        recommendations_result = initialize_intraday_recommendations()
+        logger.info("Intraday recommendations initialization: %s", recommendations_result)
+    except Exception:
+        logger.exception(
+            "Intraday recommendations initialization failed. "
+            "Scanning can continue, but recommendation storage is unavailable."
+        )
 
-try:
-    odr_storage_result = initialize_odr_storage()
-    logger.info("ODR storage initialization: %s", odr_storage_result)
-except Exception:
-    logger.exception("ODR storage initialization failed; ODR persistence is unavailable.")
+    register_telegram_webhook()
 
-try:
-    recommendations_result = initialize_intraday_recommendations()
-    logger.info(
-        "Intraday recommendations initialization: %s",
-        recommendations_result,
-    )
-
-except Exception:
-    logger.exception(
-        "Intraday recommendations initialization failed. "
-        "Scanning can continue, but recommendation storage is unavailable."
-    )
-
-
-register_telegram_webhook()
-
-if ENABLE_SCHEDULER:
-    start_scheduler()
+    if ENABLE_SCHEDULER:
+        start_scheduler()
 
 
 if __name__ == "__main__":
