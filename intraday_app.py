@@ -558,7 +558,8 @@ def handle_telegram_message(message):
             "/role - Show your role\n"
             "/testphoto - Send a sample daily report image\n"
             "/odr_backtest - Run the six-month ODR backtest (owner only)\n"
-            "/odr_status - Show ODR backtest progress",
+            "/odr_status - Show ODR backtest progress\\n"
+            "/job INT-XXXXXXXXXX - Retrieve a job status (owner only)",
             chat_id=chat_id,
             reply_markup=telegram_main_keyboard(),
         )
