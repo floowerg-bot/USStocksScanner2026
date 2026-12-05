@@ -99,6 +99,11 @@ class DurableJobsTests(unittest.TestCase):
         self.assertNotIn("do-not-show", formatted)
         self.assertNotIn("private-error", formatted)
 
+    def test_job_lookup_requires_owner_and_project_reference(self):
+        self.assertEqual(jobs.validate_job_lookup(1, 2, jobs.REFERENCE_PREFIX + "-ABCDEF1234"), "FORBIDDEN")
+        self.assertEqual(jobs.validate_job_lookup(1, 1, "BAD-REF"), "INVALID_REFERENCE")
+        self.assertEqual(jobs.validate_job_lookup(1, 1, jobs.REFERENCE_PREFIX.lower() + "-abcdef1234"), jobs.REFERENCE_PREFIX + "-ABCDEF1234")
+
 
 if __name__ == "__main__":
     unittest.main()
