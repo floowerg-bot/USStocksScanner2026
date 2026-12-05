@@ -2,10 +2,10 @@ name: Swing Durable Jobs CI
 on:
   push:
     branches: ['swing-durable-jobs-*']
-    paths: ['swing-durable-jobs.yml','test_durable_jobs.py','test_durable_jobs_postgres.py','durable_jobs.py','bot.py','migrations/**','.github/workflows/swing-durable-jobs.yml']
+    paths: ['swing-durable-jobs.yml','test_durable_jobs.py','test_durable_jobs_postgres.py','durable_jobs.py','bot.py','migrations/**','.github/workflows/swing-durable-jobs.yml','test_swing_job_command.py']
   pull_request:
     branches: [swing-production]
-    paths: ['test_durable_jobs.py','test_durable_jobs_postgres.py','durable_jobs.py','migrations/**','.github/workflows/swing-durable-jobs.yml']
+    paths: ['test_durable_jobs.py','test_durable_jobs_postgres.py','durable_jobs.py','migrations/**','.github/workflows/swing-durable-jobs.yml','test_swing_job_command.py']
 jobs:
   tests:
     runs-on: ubuntu-latest
@@ -32,5 +32,5 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install --upgrade pip
       - run: pip install -r requirements.txt
-      - run: python -m unittest -v test_recommendations.py test_market_data.py test_bot_production.py test_durable_jobs.py test_durable_jobs_postgres.py
-      - run: python -m py_compile bot.py recommendations.py market_data.py durable_jobs.py test_durable_jobs.py test_durable_jobs_postgres.py
+      - run: python -m unittest -v test_recommendations.py test_market_data.py test_bot_production.py test_durable_jobs.py test_durable_jobs_postgres.py test_swing_job_command.py
+      - run: python -m py_compile bot.py recommendations.py market_data.py durable_jobs.py test_durable_jobs.py test_durable_jobs_postgres.py test_swing_job_command.py
