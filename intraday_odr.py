@@ -102,12 +102,14 @@ def fetch_alpaca_1m_history(symbol, now=None, days=HISTORY_DAYS):
         ny = df.index.tz_convert(NY)
         mins = ny.hour * 60 + ny.minute
         df = df.loc[(mins >= 570) & (mins < 960)]
-    sessions = int(df.index.tz_convert(NY).date.nunique()) if len(df) else 0
+    sessions = int(pd.Index(df.index.tz_convert(NY).date).nunique()) if len(df) else 0
     span_days = int((df.index[-1] - df.index[0]).total_seconds() // 86400) if len(df) > 1 else 0
     diag.update({"calendar_days_requested":int(days),"sessions_found":sessions,"span_days":span_days,
                  "coverage_complete":sessions >= MIN_HISTORY_SESSIONS and len(df) >= MIN_HISTORY_BARS and span_days >= MIN_HISTORY_SPAN_DAYS,
                  "minimum_sessions_required":MIN_HISTORY_SESSIONS,"minimum_bars_required":MIN_HISTORY_BARS,
                  "minimum_span_days_required":MIN_HISTORY_SPAN_DAYS})
+    # DatetimeIndex.date returns a NumPy array, not a pandas Series.
+    # Convert it to an Index before counting unique NYSE sessions.
     return df, diag
 
 
