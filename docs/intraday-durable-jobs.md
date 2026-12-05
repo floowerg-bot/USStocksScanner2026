@@ -5,7 +5,7 @@ This package owns only the `intraday_jobs`, `intraday_job_events`, and `intraday
 
 ## Protected rollout boundary
 This PR is isolated from `intraday-production`. It does **not**:
-- import the queue into `intraday_app.py` or change ODR behavior;
+- start a worker, create schema during app startup, or change ODR behavior;
 - create schema during app startup;
 - run a worker or scheduler;
 - apply SQL or query Neon;
@@ -40,7 +40,7 @@ Use a dedicated worker process, separate from the live market scheduler. Handler
 Pass the Intraday owner/chat ID as `notification_recipient` only after authorization is checked. Deliver outbox messages with the Intraday token supplied at runtime. Telegram outbox delivery is at-least-once; duplicate notifications are possible if a process crashes after Telegram accepts a message but before the database marks it sent.
 
 ## Tracking and references
-Use `get_job_by_reference(connection_factory, "INT-…")` for job status/result and `list_job_events` for durable per-symbol progress/error history. The result payload should include the backtest report location/summary, not secrets.
+The owner-only Telegram command `/job INT-XXXXXXXXXX` is implemented in this isolated PR branch. It calls `get_job_by_reference` and displays a safe summary without raw payloads or errors; it reports queue-inactive until the migration is applied. Use `list_job_events` for durable per-symbol progress/error history. The result payload should include the backtest report location/summary, not secrets.
 
 ## Required rollout gates
 1. Finish and review the current ODR paired historical test without touching the live service.
@@ -48,5 +48,5 @@ Use `get_job_by_reference(connection_factory, "INT-…")` for job status/result 
 3. Review and apply `migrations/001_intraday_durable_jobs.sql` only to Intraday.
 4. Test on a disposable Postgres database: enqueue idempotency, parallel claims, lease expiry/recovery, bounded retries, progress history, and outbox retries.
 5. Add a dedicated worker with explicit concurrency/resource limits; do not run heavy backtests inside the Flask web process.
-6. Add authorized Telegram enqueue/status commands and completion notifications.
+6. The owner-only `/job INT-XXXXXXXXXX` status lookup is implemented in this branch; verify it after migration. Add authorized enqueue commands and completion notification delivery separately.
 7. Deploy only after a separate approval and a rollback plan. Keep all Swing resources and credentials separate.
