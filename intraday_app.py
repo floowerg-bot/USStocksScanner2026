@@ -35,7 +35,6 @@ import threading
 import uuid
 import hmac
 import io
-import re
 from datetime import datetime, timedelta
 from PIL import Image, ImageDraw, ImageFont
 import requests
@@ -61,7 +60,7 @@ from intraday_odr import (
     save_odr_backtest_symbol,
 )
 from intraday_state import initialize_intraday_state, _connect as intraday_db_connect
-from intraday_durable_jobs import get_job_by_reference, format_job_status
+from intraday_durable_jobs import get_job_by_reference, format_job_status, validate_job_lookup
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
@@ -504,14 +503,16 @@ def handle_telegram_message(message):
         return
 
     if command == "/job":
-        if not TELEGRAM_OWNER_ID or str(chat_id) != str(TELEGRAM_OWNER_ID):
+        parts = text.split(maxsplit=1)
+        supplied_reference = parts[1].strip() if len(parts) == 2 else ""
+        validation = validate_job_lookup(chat_id, TELEGRAM_OWNER_ID, supplied_reference)
+        if validation == "FORBIDDEN":
             send_telegram_message("⛔ هذا الأمر متاح للمالك فقط.", chat_id=chat_id)
             return
-        parts = text.split(maxsplit=1)
-        reference = parts[1].strip().upper() if len(parts) == 2 else ""
-        if not re.fullmatch(r"INT-[A-F0-9]{10}", reference):
+        if validation == "INVALID_REFERENCE":
             send_telegram_message("الاستخدام: /job INT-XXXXXXXXXX", chat_id=chat_id)
             return
+        reference = validation
         try:
             job = get_job_by_reference(intraday_db_connect, reference)
         except Exception:
