@@ -1485,7 +1485,7 @@ This V28 is a complete cumulative successor to V27. V1–V27 remain preserved. V
 - 60 fixed signal/timeframe/horizon combinations; no parameter optimization.
 - Bootstrap: 2,000 resamples of active-session mean returns, seed 42. Illustrative costs: 4/8/12 bps round trip.
 
-### 34C. Results and decision
+- Full report: [AAPL_INDICATOR_RESEARCH_V4.md](intraday/AAPL_INDICATOR_RESEARCH_V4.md); protocol: [AAPL_INDICATOR_RESEARCH_V4_PROTOCOL.md](intraday/AAPL_INDICATOR_RESEARCH_V4_PROTOCOL.md); artifact: [V4 Markdown + CSV](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47570158667/artifacts/15953478770).\n\n### 34C. Results and decision
 
 - Best observed candidate: 5-minute Bollinger %B breakout + ADX at 30-minute horizon: 105 events / 82 active days; gross mean +8.0768 bps; win rate 57.14%; PF 1.582; after 4 bps +4.0768; after 8 bps +0.0768; after 12 bps -3.9232.
 - Its 95% gross daily-cluster bootstrap interval was [-3.6832, +15.2322] bps and therefore includes zero. The after-cost intervals also include zero.
