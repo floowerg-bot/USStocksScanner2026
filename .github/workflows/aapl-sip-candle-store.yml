@@ -110,7 +110,7 @@ jobs:
           
           rows = [
               ("AAPL", "sip", "1Min", row.ts.to_pydatetime(), float(row.open),
-               float(row.low), float(row.close), int(row.volume))
+               float(row.high), float(row.low), float(row.close), int(row.volume))
               for row in df.itertuples(index=False)
           ]
           with psycopg.connect(db_url, connect_timeout=15) as conn:
