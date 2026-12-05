@@ -58,6 +58,7 @@ class AAPLHoldoutV1Tests(unittest.TestCase):
             "ts": [x.isoformat() for x in qts],
             "bid": [100.0 + i * 0.01 for i in range(61)],
             "ask": [100.02 + i * 0.01 for i in range(61)],
+            "symbol": ["AAPL"] * 61, "feed": ["sip"] * 61, "quote_type": ["NBBO"] * 61,
         })
         quotes.to_csv(self.quotes_path, index=False)
         self.fees_path.write_text(json.dumps(self.fees), encoding="utf-8")
@@ -74,6 +75,13 @@ class AAPLHoldoutV1Tests(unittest.TestCase):
     def test_rejects_pre_cutoff_discovery_rows(self):
         self.write_fixture(pre_cutoff=True)
         with self.assertRaisesRegex(ValueError, "Pre-cutoff"):
+            load_and_validate_inputs(self.bars_path, self.manifest_path, self.quotes_path, self.fees_path)
+
+    def test_rejects_non_nbbo_quote_feed(self):
+        quotes = pd.read_csv(self.quotes_path)
+        quotes["quote_type"] = "venue_quote"
+        quotes.to_csv(self.quotes_path, index=False)
+        with self.assertRaisesRegex(ValueError, "consolidated NBBO"):
             load_and_validate_inputs(self.bars_path, self.manifest_path, self.quotes_path, self.fees_path)
 
     def test_rejects_iex_or_mixed_feed(self):
