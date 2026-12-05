@@ -40,7 +40,6 @@ jobs:
           import requests
           import pandas as pd
           import psycopg
-          from psycopg.extras import execute_values
 
           key = os.environ.get("ALPACA_API_KEY")
           secret = os.environ.get("ALPACA_SECRET_KEY")
@@ -147,14 +146,14 @@ jobs:
                           recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                       )
                   """)
-                  execute_values(cur, """
+                  cur.executemany("""
                       INSERT INTO research.odr_market_bars
                       (symbol,feed,timeframe,ts,open,high,low,close,volume)
-                      VALUES %s
+                      VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                       ON CONFLICT(symbol,feed,timeframe,ts) DO UPDATE SET
                         open=EXCLUDED.open, high=EXCLUDED.high, low=EXCLUDED.low,
                         close=EXCLUDED.close, volume=EXCLUDED.volume
-                  """, [("AAPL","sip","1Min",r[2],r[3],r[4],r[5],r[6],r[7]) for r in rows], page_size=2000)
+                  """, rows)
                   run_id = os.environ.get("GITHUB_RUN_ID", "manual")
                   cur.execute("""
                       INSERT INTO research.odr_dataset_runs
