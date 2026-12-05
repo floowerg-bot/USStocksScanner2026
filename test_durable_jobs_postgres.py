@@ -1,5 +1,6 @@
 import concurrent.futures
 import os
+from pathlib import Path
 import unittest
 import uuid
 
@@ -26,6 +27,13 @@ class DurableJobsPostgresIntegrationTests(unittest.TestCase):
             cur.execute(f"DROP TABLE IF EXISTS {jobs.OUTBOX_TABLE} CASCADE")
             cur.execute(f"DROP TABLE IF EXISTS {jobs.EVENTS_TABLE} CASCADE")
             cur.execute(f"DROP TABLE IF EXISTS {jobs.TABLE} CASCADE")
+        migration = (Path(__file__).parent / "migrations" / "001_swing_durable_jobs.sql").read_text(encoding="utf-8")
+        with self.connect() as conn, conn.cursor() as cur:
+            for statement in migration.split(";"):
+                if statement.strip():
+                    cur.execute(statement)
+        # The Python schema helper must be idempotent with the explicit SQL migration.
+        jobs.initialize_schema(self.connect)
         jobs.initialize_schema(self.connect)
 
     def test_enqueue_idempotency_progress_completion_and_outbox(self):
