@@ -14,8 +14,9 @@ FEED = os.getenv("ALPACA_DATA_FEED", "iex").strip().lower()
 PAGE_LIMIT = 10000
 MAX_PAGES = 20
 HISTORY_DAYS = 183
-MIN_HISTORY_SESSIONS = 90
-MIN_HISTORY_BARS = 20000
+MIN_HISTORY_SESSIONS = 100
+MIN_HISTORY_BARS = 30000
+MIN_HISTORY_SPAN_DAYS = 150
 
 
 def _ny(value=None):
@@ -100,9 +101,11 @@ def fetch_alpaca_1m_history(symbol, now=None, days=HISTORY_DAYS):
         mins = ny.hour * 60 + ny.minute
         df = df.loc[(mins >= 570) & (mins < 960)]
     sessions = int(df.index.tz_convert(NY).date.nunique()) if len(df) else 0
-    diag.update({"calendar_days_requested":int(days),"sessions_found":sessions,
-                 "coverage_complete":sessions >= MIN_HISTORY_SESSIONS and len(df) >= MIN_HISTORY_BARS,
-                 "minimum_sessions_required":MIN_HISTORY_SESSIONS,"minimum_bars_required":MIN_HISTORY_BARS})
+    span_days = int((df.index[-1] - df.index[0]).total_seconds() // 86400) if len(df) > 1 else 0
+    diag.update({"calendar_days_requested":int(days),"sessions_found":sessions,"span_days":span_days,
+                 "coverage_complete":sessions >= MIN_HISTORY_SESSIONS and len(df) >= MIN_HISTORY_BARS and span_days >= MIN_HISTORY_SPAN_DAYS,
+                 "minimum_sessions_required":MIN_HISTORY_SESSIONS,"minimum_bars_required":MIN_HISTORY_BARS,
+                 "minimum_span_days_required":MIN_HISTORY_SPAN_DAYS})
     return df, diag
 
 
@@ -195,6 +198,7 @@ def analyze_odr(data, now=None):
     rprev=float(rsis.iloc[-2]) if pd.notna(rsis.iloc[-2]) else None
     momentum=bool(rnow is not None and rprev is not None and rnow>rprev and close>float(df.Close.iloc[-2]))
     five=df.resample("5min",label="left",closed="left").agg({"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum"}).dropna()
+    five=five.loc[five.index+pd.Timedelta(minutes=5)<=df.index[-1]+pd.Timedelta(minutes=1)]
     e9=five.Close.ewm(span=9,adjust=False).mean()
     e20=five.Close.ewm(span=20,adjust=False).mean()
     trend=bool(len(five)>=3 and e9.iloc[-1]>e20.iloc[-1])
