@@ -19,6 +19,8 @@ import yfinance as yf
 from market_data import download_history
 import psycopg
 
+from durable_jobs import get_job_by_reference, format_job_status
+
 from psycopg.types.json import Jsonb
 from flask import Flask, request
 
