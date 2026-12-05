@@ -47,6 +47,15 @@ from intraday_engine import (
     capture_intraday_session_start,
     get_stock_bars,
     remove_unclosed_candle,
+    DEFAULT_SYMBOLS,
+)
+from intraday_odr import (
+    initialize_odr_storage,
+    scan_odr_market,
+    format_odr_alert,
+    monitor_odr_outcomes,
+    get_odr_observations,
+    run_odr_six_month_backtest,
 )
 from intraday_state import initialize_intraday_state
 from intraday_recommendations import (
@@ -1235,8 +1244,28 @@ def run_intraday_scan(source="automatic"):
     try:
         logger.info("Starting Intraday scan: %s", source)
 
-        result = scan_watchlist()
+        # ODR runs independently from the existing signal scanner and risk gates.
+        odr_result = {
+            "success": False, "skipped": True,
+            "reason": "ODR scan has not run", "orders_submitted": 0,
+        }
+        try:
+            odr_result = scan_odr_market(DEFAULT_SYMBOLS)
+            odr_result["outcome_monitor"] = monitor_odr_outcomes()
+            for odr_alert in odr_result.get("alerts", []):
+                sent = _send_intraday_report_text(format_odr_alert(odr_alert))
+                logger.info(
+                    "ODR state alert delivery: %s",
+                    {"symbol": odr_alert.get("symbol"), "sent": sent},
+                )
+        except Exception as odr_exc:
+            logger.exception("Independent ODR scan failed; standard Intraday scan continues.")
+            odr_result = {
+                "success": False, "reason": str(odr_exc)[:500],
+                "orders_submitted": 0, "execution_mode": "READ_ONLY",
+            }
 
+        result = scan_watchlist()
         recommendation_storage = (
             persist_intraday_recommendations(result)
         )
@@ -1270,6 +1299,7 @@ def run_intraday_scan(source="automatic"):
             "success": True,
             "telegram_sent": telegram_sent,
             "recommendation_storage": recommendation_storage,
+            "odr": odr_result,
             "result": result,
         }
 
@@ -1279,6 +1309,10 @@ def run_intraday_scan(source="automatic"):
         return {
             "success": False,
             "reason": str(exc),
+            "odr": odr_result if "odr_result" in locals() else {
+                "success": False, "reason": "ODR did not run",
+                "orders_submitted": 0, "execution_mode": "READ_ONLY",
+            },
         }
 
     finally:
@@ -2100,6 +2134,54 @@ def manual_scan():
 
 
 # ==========================================================
+# PROTECTED ODR HISTORY AND SIX-MONTH BACKTEST
+# ==========================================================
+
+@app.route("/intraday/odr/history", methods=["GET"])
+def odr_history():
+    if not INTRADAY_SHARED_SECRET:
+        return jsonify({"success": False, "error": "Server secret is not configured."}), 503
+    supplied_secret = request.headers.get("X-Intraday-Secret", "")
+    if not hmac.compare_digest(supplied_secret, INTRADAY_SHARED_SECRET):
+        return jsonify({"success": False, "error": "Unauthorized."}), 401
+    try:
+        rows = get_odr_observations(limit=500)
+        return app.response_class(
+            json.dumps({"success": True, "records": rows}, default=str),
+            mimetype="application/json",
+        )
+    except Exception as exc:
+        logger.exception("ODR history read failed.")
+        return jsonify({"success": False, "error": str(exc)[:400]}), 500
+
+
+@app.route("/intraday/odr/backtest", methods=["POST"])
+def odr_backtest():
+    if not INTRADAY_SHARED_SECRET:
+        return jsonify({"success": False, "error": "Server secret is not configured."}), 503
+    supplied_secret = request.headers.get("X-Intraday-Secret", "")
+    if not hmac.compare_digest(supplied_secret, INTRADAY_SHARED_SECRET):
+        return jsonify({"success": False, "error": "Unauthorized."}), 401
+    payload = request.get_json(silent=True) or {}
+    symbols = payload.get("symbols", DEFAULT_SYMBOLS)
+    if not isinstance(symbols, list) or not symbols:
+        return jsonify({"success": False, "error": "symbols must be a non-empty list."}), 400
+    if len(symbols) > 30:
+        return jsonify({"success": False, "error": "Maximum 30 symbols per backtest."}), 400
+    try:
+        result = run_odr_six_month_backtest(symbols)
+        status = 200 if result.get("success") else 206
+        return app.response_class(
+            json.dumps(result, default=str),
+            status=status,
+            mimetype="application/json",
+        )
+    except Exception as exc:
+        logger.exception("ODR six-month backtest endpoint failed.")
+        return jsonify({"success": False, "error": str(exc)[:500]}), 500
+
+
+# ==========================================================
 # PROTECTED TELEGRAM CONNECTION TEST
 # ==========================================================
 
@@ -2159,8 +2241,11 @@ def health():
 
     return jsonify({
         "service": "Intraday",
-        "version": "1.6",
+        "version": "1.7-odr",
         "status": "running",
+        "odr_enabled": True,
+        "odr_storage": "intraday_odr_observations",
+        "odr_data_feed": os.getenv("ALPACA_DATA_FEED", "iex").lower(),
         "execution_mode": "READ_ONLY",
         "orders_submitted": 0,
         "scheduler_enabled": ENABLE_SCHEDULER,
@@ -2312,6 +2397,12 @@ try:
 except Exception:
     logger.exception("Intraday state initialization failed.")
 
+
+try:
+    odr_storage_result = initialize_odr_storage()
+    logger.info("ODR storage initialization: %s", odr_storage_result)
+except Exception:
+    logger.exception("ODR storage initialization failed; ODR persistence is unavailable.")
 
 try:
     recommendations_result = initialize_intraday_recommendations()
