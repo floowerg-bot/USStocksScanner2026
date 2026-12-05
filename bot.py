@@ -2709,6 +2709,27 @@ def handle_update(update):
             handle_start(chat)
             return
 
+        if command == "/job":
+            if not is_owner(chat):
+                send_message(chat, "⛔ هذا الأمر متاح للمالك فقط.")
+                return
+            parts = text.split(maxsplit=1)
+            reference = parts[1].strip().upper() if len(parts) == 2 else ""
+            if not re.fullmatch(r"SWG-[A-F0-9]{10}", reference):
+                send_message(chat, "الاستخدام: /job SWG-XXXXXXXXXX")
+                return
+            try:
+                job = get_job_by_reference(db_connect, reference)
+            except Exception:
+                logger.warning("Swing job queue lookup unavailable; migration may not be active.")
+                send_message(chat, "⚠️ نظام المهام غير مفعّل في قاعدة الإنتاج حالياً.")
+                return
+            if not job:
+                send_message(chat, "لم يتم العثور على المهمة بهذا الرقم.")
+            else:
+                send_message(chat, format_job_status(job))
+            return
+
         if command == "/role":
             send_message(chat, f"صلاحيتك الحالية: {role_of(chat)}")
             return
