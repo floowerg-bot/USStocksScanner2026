@@ -2216,6 +2216,10 @@ def _run_odr_backtest_job(job_id, symbols):
         win_rate = result.get("win_rate_pct")
         expectancy = result.get("expectancy_pct_per_trade")
         average = result.get("average_return_pct")
+        failed_rate = result.get("failed_signal_rate_pct")
+        average_mfe = result.get("average_mfe_pct")
+        average_mae = result.get("average_mae_pct")
+        average_target_time = result.get("average_time_to_target_minutes")
         lines = [
             "📊 ODR — SIX-MONTH BACKTEST",
             "━━━━━━━━━━━━━━━━━━━━",
@@ -2229,10 +2233,17 @@ def _run_odr_backtest_job(job_id, symbols):
             "🛑 Stops: " + str(result.get("stop_hits")),
             "⌛ Expired: " + str(result.get("expired")),
             "Win rate: " + (str(win_rate) + "%" if win_rate is not None else "N/A"),
-            "Expectancy: " + (str(expectancy) + "%" if expectancy is not None else "N/A"),
-            "Average return: " + (str(average) + "%" if average is not None else "N/A"),
+            "Failed-signal proxy (stops/resolved): " + (str(failed_rate) + "%" if failed_rate is not None else "N/A"),
+            "Expectancy (net): " + (str(expectancy) + "%" if expectancy is not None else "N/A"),
+            "Average net return: " + (str(average) + "%" if average is not None else "N/A"),
+            "Average MFE: " + (str(average_mfe) + "%" if average_mfe is not None else "N/A"),
+            "Average MAE: " + (str(average_mae) + "%" if average_mae is not None else "N/A"),
+            "Average time to target: " + (str(average_target_time) + " min" if average_target_time is not None else "N/A"),
+            "Slippage/side: " + str(result.get("slippage_bps_per_side")) + " bps",
+            "Fees/side: " + str(result.get("fee_bps_per_side")) + " bps",
             "",
-            "Gross results; slippage and fees are not included.",
+            "Confidence buckets: " + json.dumps(result.get("confidence_breakdown", {}), ensure_ascii=False),
+            "Results include configured costs; they are historical simulations, not actual fills.",
             "ODR only | READ_ONLY | No orders submitted.",
         ]
         if result.get("coverage_errors"):
