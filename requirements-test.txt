@@ -1,6 +1,3 @@
 pandas
 requests
 psycopg[binary]==3.2.12
-Flask
-Pillow
-yfinance
