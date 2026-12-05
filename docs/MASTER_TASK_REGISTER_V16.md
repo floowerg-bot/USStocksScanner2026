@@ -928,10 +928,19 @@ This section is an append-only successor to V14. The complete V14 ledger and ear
 - This confirms the Telegram add/read-back flow and persistence across service restart for the tested ticker AAPL.
 - Evidence is the user's actual Telegram replies in the conversation. No claim is made that every ticker or every failure mode has been exhaustively tested.
 - SW-021 status changed from NEEDS USER TEST to DONE-VERIFIED.
-- Next Swing verification: SW-020 authenticated valid-secret direct HTTP webhook test; valid-secret behavior currently has unit-test coverage but not yet a direct live HTTP probe.
+- Next Swing verification: SW-020 authenticated webhook check is partially evidenced by Telegram-originated POST /webhook responses with HTTP 200; a separate direct external valid-secret HTTP probe remains open because the secret must not be exposed or copied into the tool context.
 
 ### 22B. V16 change log — 2026-12-05
 
 - Created V16 as a separate cumulative successor; V15 and earlier versions remain unchanged as archives.
 - Recorded user-confirmed Telegram watchlist add/read-back and persistence after Render restart for AAPL.
 - No strategy changes, trading actions, or Intraday production operations were performed.
+
+
+### 22C. SW-020 — PARTIALLY VERIFIED
+
+- Active production source explicitly rejects webhook requests when `TELEGRAM_WEBHOOK_SECRET` is missing (HTTP 503) and rejects a mismatched `X-Telegram-Bot-Api-Secret-Token` (HTTP 403). Telegram webhook setup supplies the configured secret token.
+- Render request logs for the live Swing service show three `POST /webhook` requests returning HTTP 200 on 2026-12-05 at 18:08:34Z, 18:08:50Z, and 18:11:18Z. The latest coincides with the user's live Telegram interaction.
+- This verifies the real Telegram-to-webhook accepted path and complements the prior live invalid-secret HTTP 403 probe and unit test.
+- A separate external direct HTTP request carrying the valid secret was not executed: the secret is not exposed by Render's service metadata, and it must not be retrieved into chat or copied into an unsecured request. Do not mark that narrower probe complete.
+- SW-020 remains IN-PROGRESS pending a safe direct probe mechanism that keeps the secret inside a trusted runtime (for example, a protected CI secret or a one-off command executed inside the service environment).
