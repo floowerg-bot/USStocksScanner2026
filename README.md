@@ -4,7 +4,8 @@
 
 - [Project Operating Manual](docs/PROJECT_OPERATING_MANUAL.md) — shared working rules, testing, deployment, and handoff.
 - [Project Master Register](docs/PROJECT_MASTER_REGISTER.md) — central index of projects, tasks, and decisions.
-- [Current Master Task Register V21](docs/MASTER_TASK_REGISTER_V21.md) — daily task progress, engineering maturity, pre-trading readiness, and next actions.
+- [Current Master Task Register V22](docs/MASTER_TASK_REGISTER_V22.md) — daily task progress, engineering maturity, pre-trading readiness, and latest AAPL SIP RTH research archive verification.
+- [Master Task Register V21 Archive](docs/MASTER_TASK_REGISTER_V21.md) — previous cumulative register, preserved unchanged.
 - [Master Task Register V20 Archive](docs/MASTER_TASK_REGISTER_V20.md) — previous cumulative register, preserved unchanged.
 - [Master Task Register V19 Archive](docs/MASTER_TASK_REGISTER_V19.md) — previous cumulative register, preserved unchanged.
 - [Master Task Register V18 Archive](docs/MASTER_TASK_REGISTER_V18.md) — historical cumulative register, preserved unchanged.
