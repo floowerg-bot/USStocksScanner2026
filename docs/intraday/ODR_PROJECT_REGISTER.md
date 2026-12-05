@@ -221,7 +221,7 @@
 - البروتوكول: [AAPL_INDICATOR_AUDIT_V5_PROTOCOL.md](AAPL_INDICATOR_AUDIT_V5_PROTOCOL.md).
 - فرع البحث: `research/aapl-indicator-audit-v5`; المشغّل `research/aapl_indicator_audit_v5.py` والاختبارات `research/test_aapl_indicator_audit_v5.py`.
 - مرجع الحسابات: TA-Lib Python/C 0.8.4 مثبت بإصدار محدد.
-- GitHub Actions run `47574120881`: SUCCESS؛ compile ناجح؛ 10 اختبارات وحدات ناجحة؛ قراءة AAPL SIP البحثية read-only ناجحة؛ artifact `15954858177` تم تنزيله وفحصه.
+- GitHub Actions run `47574203158`: SUCCESS؛ compile ناجح؛ 10 اختبارات وحدات ناجحة؛ قراءة AAPL SIP البحثية read-only ناجحة؛ artifact `15955432155` تم تنزيله وفحصه.
 - التغطية: 49,350 شمعة 1m / 127 جلسة / 9,870 شمعة 5m مشتقة؛ 49,350 timestamp فريداً؛ صفر أخطاء OHLCV؛ لا مجموعات 5m جزئية.
 - تم تدقيق EMA20/50، ATR/NATR، +DI/-DI/ADX، Aroon، MFI، CMF، Bollinger، Donchian، Keltner، VWAP، RVOL الموسمي، وORB، بما يشمل warm-up وedge cases وno-lookahead وsession reset.
 - مقارنة V4/V5: 42 سلسلة مؤشر/إطار؛ 22 تغيرت بما يتجاوز 1e-7؛ 83,720 قيمة مؤشر تغيرت؛ 43 اختلافاً في أقنعة القيم الصالحة/فترات warm-up. من 60 تركيبة، تغير عدد الصفقات في 19 وتغير المتوسط الخام في 22؛ أكبر فرق مطلق في المتوسط الخام 0.546 bps.
