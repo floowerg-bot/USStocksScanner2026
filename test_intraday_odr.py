@@ -105,4 +105,47 @@ class ODRTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             odr.fetch_alpaca_bars("AAPL",pd.Timestamp("2026-11-02T14:30:00Z"),pd.Timestamp("2026-11-02T14:32:00Z"),page_limit=1)
 
+
+    def test_feed_selection_accepts_iex_and_sip_and_rejects_unknown(self):
+        self.assertEqual(odr._resolve_feed("iex"), "iex")
+        self.assertEqual(odr._resolve_feed("SIP"), "sip")
+        with self.assertRaises(ValueError):
+            odr._resolve_feed("invalid")
+
+    @patch("intraday_odr._headers", return_value={})
+    @patch("intraday_odr.requests.get")
+    def test_historical_fetch_sends_explicit_sip_feed(self, mock_get, _headers):
+        response = Mock()
+        response.json.return_value = {"bars": []}
+        response.raise_for_status.return_value = None
+        mock_get.return_value = response
+        frame, diag = odr.fetch_alpaca_bars(
+            "AAPL",
+            pd.Timestamp("2026-11-02T14:30:00Z"),
+            pd.Timestamp("2026-11-02T14:32:00Z"),
+            feed="sip",
+        )
+        self.assertTrue(frame.empty)
+        self.assertEqual(diag["feed"], "sip")
+        self.assertEqual(mock_get.call_args.kwargs["params"]["feed"], "sip")
+
+    @patch("intraday_odr.fetch_alpaca_1m_history")
+    @patch("intraday_odr.backtest_odr_symbol")
+    def test_six_month_backtest_propagates_and_reports_sip_feed(self, mock_backtest, mock_history):
+        frame = make_bars([100 + i * 0.01 for i in range(25)])
+        mock_history.return_value = (
+            frame,
+            {"coverage_complete": True, "feed": "sip", "bars": 30000,
+             "sessions_found": 127, "span_days": 182},
+        )
+        mock_backtest.return_value = {"symbol": "AAPL", "trades": [], "sessions": 127, "bars": 30000}
+        result = odr.run_odr_six_month_backtest(
+            ["AAPL"],
+            now=pd.Timestamp("2026-12-05T12:00:00", tz=NY).to_pydatetime(),
+            feed="sip",
+        )
+        self.assertEqual(mock_history.call_args.kwargs["feed"], "sip")
+        self.assertEqual(result["feed"], "sip")
+        self.assertEqual(result["symbols_backtested"], 1)
+
 if __name__=="__main__": unittest.main()
