@@ -27,7 +27,9 @@ jobs:
       - name: Install research dependencies
         run: python -m pip install --disable-pip-version-check pandas numpy "psycopg[binary]==3.2.12" tabulate
       - name: Compile research runner
-        run: python -m py_compile research/aapl_indicator_research_v3.py
+        run: |
+          echo 'Using research branch runner revision 8d268128b48c402127c8750ec6ad5eb01cc0c79b'
+          python -m py_compile research/aapl_indicator_research_v3.py
       - name: Run indicator unit tests
         run: python -m unittest discover -s research -p 'test_aapl_indicator_research_v3.py'
       - name: Run read-only AAPL research
