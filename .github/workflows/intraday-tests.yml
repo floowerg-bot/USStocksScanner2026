@@ -12,12 +12,14 @@ on:
       - "intraday_runner.py"
       - "intraday_recommendations.py"
       - "intraday_odr.py"
+      - "intraday_tasks.py"
       - "test_intraday.py"
       - "test_intraday_state.py"
       - "test_intraday_runner.py"
       - "test_intraday_recommendations.py"
       - "test_intraday_cashflow.py"
       - "test_intraday_odr.py"
+      - "test_intraday_tasks.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-tests.yml"
 
@@ -44,7 +46,7 @@ jobs:
 
       - name: Check Intraday app syntax
         run: |
-          python -m py_compile intraday_app.py
+          python -m py_compile intraday_app.py intraday_tasks.py
 
       - name: Run Intraday tests
         run: |
@@ -55,4 +57,5 @@ jobs:
             test_intraday_recommendations.py \
             test_intraday_cashflow.py \
             test_intraday_odr.py \
+            test_intraday_tasks.py \
             -v
