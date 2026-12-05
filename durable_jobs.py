@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import secrets
-import time
 import uuid
 from typing import Any, Callable
 
@@ -101,12 +100,26 @@ def _row(cursor: Any) -> dict[str, Any] | None:
             result[key] = _decode(result[key])
     return result
 
+def _assert_no_sensitive_keys(value: Any, path: str = "payload") -> None:
+    forbidden = ("token", "secret", "password", "api_key", "authorization",
+                 "database_url", "connection_string", "private_key")
+    if isinstance(value, dict):
+        for key, child in value.items():
+            key_text = str(key).lower()
+            if any(marker in key_text for marker in forbidden):
+                raise ValueError(f"sensitive field is not allowed in persisted {path}")
+            _assert_no_sensitive_keys(child, path)
+    elif isinstance(value, list):
+        for child in value:
+            _assert_no_sensitive_keys(child, path)
+
 def _validate_job(job_type: str, payload: dict[str, Any], max_attempts: int) -> None:
     if not isinstance(job_type, str) or not job_type.strip() or len(job_type) > 120:
         raise ValueError("job_type must be a non-empty string of at most 120 characters")
     if not isinstance(payload, dict):
         raise ValueError("payload must be a JSON object")
     _json(payload)
+    _assert_no_sensitive_keys(payload)
     if not isinstance(max_attempts, int) or not 1 <= max_attempts <= 20:
         raise ValueError("max_attempts must be between 1 and 20")
 
@@ -251,6 +264,7 @@ def complete_job(
 ) -> bool:
     if not isinstance(result, dict):
         raise ValueError("result must be a JSON object")
+    _assert_no_sensitive_keys(result, "result")
     encoded = _json(result)
     with connection_factory() as conn, conn.cursor() as cursor:
         cursor.execute(
