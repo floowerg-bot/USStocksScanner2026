@@ -45,10 +45,7 @@ class ODRTests(unittest.TestCase):
             "Low": [99.0, 100.0], "Close": [100.5, 101.5],
             "Volume": [1000, 1200],
         }, index=idx)
-        with patch("intraday_odr.fetch_alpaca_bars", return_value=(frame, {"pages": 1, "bars": 2})), \\
-             patch.object(odr, "MIN_HISTORY_SESSIONS", 2), \\
-             patch.object(odr, "MIN_HISTORY_BARS", 2), \\
-             patch.object(odr, "MIN_HISTORY_SPAN_DAYS", 0):
+        with patch("intraday_odr.fetch_alpaca_bars", return_value=(frame, {"pages": 1, "bars": 2})), patch.object(odr, "MIN_HISTORY_SESSIONS", 2), patch.object(odr, "MIN_HISTORY_BARS", 2), patch.object(odr, "MIN_HISTORY_SPAN_DAYS", 0):
             result, diag = odr.fetch_alpaca_1m_history(
                 "AAPL", now=pd.Timestamp("2026-06-03T16:00:00", tz=NY).to_pydatetime(), days=3
             )
