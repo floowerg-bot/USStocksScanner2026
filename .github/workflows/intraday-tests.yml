@@ -18,6 +18,7 @@ on:
       - "test_intraday_recommendations.py"
       - "test_intraday_cashflow.py"
       - "test_intraday_odr.py"
+      - "test_intraday_read_api.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-tests.yml"
 
@@ -55,4 +56,5 @@ jobs:
             test_intraday_recommendations.py \
             test_intraday_cashflow.py \
             test_intraday_odr.py \
+            test_intraday_read_api.py \
             -v
