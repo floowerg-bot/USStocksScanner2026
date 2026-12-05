@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -21,6 +22,14 @@ MIN_TRADES = 60
 MIN_ACTIVE_SESSIONS = 40
 MIN_SESSIONS = 60
 STARTING_CASH = 100_000.0
+
+
+def _sha256_file(path: str | Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _read_csv(path: str | Path, required: set[str]) -> pd.DataFrame:
@@ -296,6 +305,7 @@ def run_holdout(bars_path: str, manifest_path: str, quotes_path: str, fees_path:
         "discovery_cutoff_utc": CUTOFF_UTC.isoformat(),
         "source": {"symbol": "AAPL", "feed": "SIP", "timeframe": "1Min", "bars": int(len(bars)), "sessions": sessions,
                    "quotes": int(len(quotes)), "calendar": bars.attrs.get("calendar"), "calendar_versions": bars.attrs.get("calendar_versions"), "first_bar_utc": bars.ts.min().isoformat(), "last_bar_utc": bars.ts.max().isoformat()},
+        "input_sha256": {"bars": _sha256_file(bars_path), "session_manifest": _sha256_file(manifest_path), "quotes": _sha256_file(quotes_path), "fees": _sha256_file(fees_path)},
         "trade_candidates": int(len(candidates)),
         "unexecutable_candidates": int(candidates.status.ne("QUOTE_VALID").sum()),
         "portfolio": portfolio,
