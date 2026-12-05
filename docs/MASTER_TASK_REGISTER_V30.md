@@ -1579,7 +1579,7 @@ V30 is the complete cumulative successor to V29. V1–V29 remain preserved. This
 ### 36A. Preregistered protocol
 
 - Protocol: [AAPL_FUTURE_HOLDOUT_V1_PROTOCOL.md](intraday/AAPL_FUTURE_HOLDOUT_V1_PROTOCOL.md).
-- Isolated branch: `research/aapl-holdout-v1`, based on the verified V5 research implementation.
+- Isolated branch: `research/aapl-holdout-v1-main`, based on the verified V5 research implementation.
 - Discovery cutoff is frozen at 2026-12-04 20:59 UTC, the last timestamp in the validated V5 archive. Every V1–V5 row is excluded from holdout scoring.
 - Exactly one primary candidate is frozen: AAPL 5m V5 `sig_bb_break_adx`, 30-minute horizon, signal after bar close, next-bar entry, long-only, one open position, six-bar cooldown.
 - Minimum confirmation sample: 60 completed executable trades, 40 active sessions, and 60 fully covered post-cutoff XNYS sessions.
@@ -1592,7 +1592,7 @@ V30 is the complete cumulative successor to V29. V1–V29 remain preserved. This
 - Added `research/aapl_holdout_v1.py`: offline-only CSV evaluator; no database, broker, Telegram, Render, or network calls.
 - Added `research/test_aapl_holdout_v1.py`: 12 tests covering post-cutoff enforcement, SIP-only feed, complete session manifest, quote freshness, fee provenance, whole-share accounting, intratrade drawdown, and Holm correction.
 - Added `.github/workflows/aapl-future-holdout-v1.yml`: isolated compile/test workflow; no secrets or production access.
-- Latest verified workflow run: [47575216364](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47575216364) — SUCCESS; compile passed and all 12 tests passed.
+- Latest verified workflow run: [47575673886](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/47575673886) — SUCCESS; compile passed and all 12 holdout tests and 10 V5 reference tests passed.
 - The evaluator writes source-input SHA-256 checksums, candidate table, trade ledger, and summary JSON for reproducibility.
 
 ### 36C. Explicit blockers and safety boundary
@@ -1607,7 +1607,7 @@ V30 is the complete cumulative successor to V29. V1–V29 remain preserved. This
 | ID | Project | Task | Status | Evidence / remaining condition |
 |---|---|---|---|---|
 | IN-024 | ODR Research | Controlled AAPL indicator research | IN-PROGRESS | V1–V5 discovery and V1 holdout harness are prepared; still requires a fresh 60-session holdout, SIP quote/fee evidence, full 60-candidate Holm analysis, and completed measured-cost portfolio result |
-| IN-028 | ODR Research | Preregister and implement isolated AAPL future-holdout evaluator | DONE-VERIFIED | Run 47575216364 SUCCESS; compile passed; 12 offline tests passed; protocol and evaluator committed on research/aapl-holdout-v1 |
+| IN-028 | ODR Research | Preregister and implement isolated AAPL future-holdout evaluator | DONE-VERIFIED | Run 47575673886 SUCCESS; compile passed; 12 holdout tests and 10 V5 regression tests passed; protocol and evaluator committed on research/aapl-holdout-v1 |
 | IN-027 | ODR Research | Independent formula parity audit and correction of AAPL V4 indicator calculations | DONE-VERIFIED | Run 47574203158 SUCCESS; 10 tests passed; TA-Lib 0.8.4 parity and artifact 15955432155 verified |
 | IN-020 | Intraday / ODR | Unified 30-symbol SIP backtest | BLOCKED BY IN-019 | Protected historical ODR gate unchanged |
 
