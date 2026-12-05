@@ -4,7 +4,8 @@
 
 - [Project Operating Manual](docs/PROJECT_OPERATING_MANUAL.md) — shared working rules, testing, deployment, and handoff.
 - [Project Master Register](docs/PROJECT_MASTER_REGISTER.md) — central index of projects, tasks, and decisions.
-- [Complete Master Task Register V13](docs/MASTER_TASK_REGISTER_V13.md) — cumulative task ledger, evidence, statuses, priorities, and version history.
+- [Current Master Task Register V14](docs/MASTER_TASK_REGISTER_V14.md) — daily task progress, engineering maturity, pre-trading readiness, and next actions.
+- [Master Task Register V13 Archive](docs/MASTER_TASK_REGISTER_V13.md) — previous cumulative task ledger and historical evidence.
 - [Intraday Intelligence Register](docs/intraday/INTRADAY_PROJECT_REGISTER.md)
 - [ODR Register](docs/intraday/ODR_PROJECT_REGISTER.md)
 - [Swing Scanner Register](docs/swing/SWING_PROJECT_REGISTER.md)
