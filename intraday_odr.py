@@ -422,6 +422,63 @@ def format_odr_alert(obs):
     return "\n".join(lines)
 
 
+def _simulate_odr_exit(day, entry_i, entry_fill, stop, target, cost_rate, max_bars=None):
+    """Replay one exit policy on the same entry; stop wins when stop and target touch together."""
+    status = "EXPIRED"
+    exit_raw = float(day.Close.iloc[-1])
+    exit_i = len(day) - 1
+    final_i = len(day) - 1
+    if max_bars is not None:
+        final_i = min(final_i, entry_i + int(max_bars) - 1)
+    for j in range(entry_i, final_i + 1):
+        bar = day.iloc[j]
+        if float(bar.Low) <= stop:
+            status, exit_raw, exit_i = "STOP_HIT", float(stop), j
+            break
+        if float(bar.High) >= target:
+            status, exit_raw, exit_i = "TARGET_HIT", float(target), j
+            break
+        if max_bars is not None and j - entry_i + 1 >= int(max_bars):
+            status, exit_raw, exit_i = "TIME_EXIT", float(bar.Close), j
+            break
+    if status == "EXPIRED" and max_bars is not None and final_i < len(day) - 1:
+        status, exit_raw, exit_i = "TIME_EXIT", float(day.Close.iloc[final_i]), final_i
+    exit_fill = exit_raw * (1 - cost_rate)
+    net_return = (exit_fill / float(entry_fill) - 1) * 100
+    window = day.iloc[entry_i:exit_i + 1]
+    mfe = (float(window.High.max()) / float(entry_fill) - 1) * 100
+    mae = (float(window.Low.min()) / float(entry_fill) - 1) * 100
+    return {
+        "status": status,
+        "return_pct": round(net_return, 5),
+        "mfe_pct": round(mfe, 5),
+        "mae_pct": round(mae, 5),
+        "bars_held": exit_i - entry_i + 1,
+    }
+
+
+def _summarize_odr_exit_variants(variant_trades):
+    summary = {}
+    for name, trades in variant_trades.items():
+        resolved = [x for x in trades if x["status"] in ("TARGET_HIT", "STOP_HIT")]
+        targets = sum(x["status"] == "TARGET_HIT" for x in trades)
+        stops = sum(x["status"] == "STOP_HIT" for x in trades)
+        returns = [x["return_pct"] for x in trades]
+        summary[name] = {
+            "trades": len(trades),
+            "targets": targets,
+            "stops": stops,
+            "time_exits": sum(x["status"] == "TIME_EXIT" for x in trades),
+            "expired": sum(x["status"] == "EXPIRED" for x in trades),
+            "resolved_win_rate_pct": round(targets / len(resolved) * 100, 3) if resolved else None,
+            "average_net_return_pct": round(sum(returns) / len(returns), 5) if returns else None,
+            "expectancy_resolved_pct": round(sum(x["return_pct"] for x in resolved) / len(resolved), 5) if resolved else None,
+            "average_mfe_pct": round(sum(x["mfe_pct"] for x in trades) / len(trades), 5) if trades else None,
+            "average_bars_held": round(sum(x["bars_held"] for x in trades) / len(trades), 2) if trades else None,
+        }
+    return summary
+
+
 def backtest_odr_symbol(symbol, frame, progress_callback=None):
     """Six-month simulation with optional per-session progress; trading rules remain unchanged."""
     df=_clean(frame,history=True)
@@ -434,6 +491,11 @@ def backtest_odr_symbol(symbol, frame, progress_callback=None):
     temp=df.copy()
     temp["_session"]=ny.date
     trades=[]
+    variant_trades = {
+        "baseline": [], "target_1r": [], "target_1_25r": [], "target_1_5r": [],
+        "stop_1_25x": [], "stop_1_5x": [],
+        "time_exit_15m": [], "time_exit_30m": [], "time_exit_45m": [],
+    }
     sessions=list(temp.groupby("_session",sort=True))
     total_sessions=len(sessions)
 
@@ -515,8 +577,25 @@ def backtest_odr_symbol(symbol, frame, progress_callback=None):
             "score":signal.get("score"),
             "confidence_bucket":("70-79" if signal.get("score",0)<80 else "80-89" if signal.get("score",0)<90 else "90-100"),
         })
+        risk = entry_fill - stop
+        variant_specs = {
+            "baseline": (stop, target, None),
+            "target_1r": (stop, entry_fill + risk, None),
+            "target_1_25r": (stop, entry_fill + 1.25 * risk, None),
+            "target_1_5r": (stop, entry_fill + 1.5 * risk, None),
+            "stop_1_25x": (entry_fill - 1.25 * risk, target, None),
+            "stop_1_5x": (entry_fill - 1.5 * risk, target, None),
+            "time_exit_15m": (stop, target, 15),
+            "time_exit_30m": (stop, target, 30),
+            "time_exit_45m": (stop, target, 45),
+        }
+        for variant_name, (variant_stop, variant_target, max_bars) in variant_specs.items():
+            variant_trades[variant_name].append(
+                _simulate_odr_exit(day, entry_i, entry_fill, variant_stop, variant_target, cost_rate, max_bars)
+            )
         emit_session_progress(day_date,session_index)
     return {"symbol":symbol,"trades":trades,
+            "exit_variant_analysis":_summarize_odr_exit_variants(variant_trades),
             "sessions":int(temp["_session"].nunique()),"bars":len(df)}
 
 
