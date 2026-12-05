@@ -145,7 +145,8 @@ def aggregate_5m(df: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(rows, ignore_index=True)
 
 
-def eval_signal(x: pd.DataFrame, signal: str, horizon_bars: int, timeframe: str) -> dict:
+def select_signal_trades(x: pd.DataFrame, signal: str, horizon_bars: int, timeframe: str) -> pd.DataFrame:
+    """Return exact selected event-study trades with auditable timestamps."""
     entry = x["open"].shift(-1)
     exit_price = x["close"].shift(-horizon_bars)
     same_session = x["session_date"].eq(x["session_date"].shift(-horizon_bars))
@@ -157,15 +158,32 @@ def eval_signal(x: pd.DataFrame, signal: str, horizon_bars: int, timeframe: str)
         if i - last_by_day.get(day, -10**9) >= horizon_bars:
             chosen.append(i)
             last_by_day[day] = i
-    horizon_min = horizon_bars * (1 if timeframe == "1m" else 5)
     if not chosen:
+        return pd.DataFrame(columns=["timeframe", "signal", "horizon_min", "session_date", "signal_ts", "entry_ts", "exit_ts", "entry_price", "exit_price", "gross_bps"])
+    pos = np.asarray(chosen, dtype=int)
+    horizon_min = horizon_bars * (1 if timeframe == "1m" else 5)
+    return pd.DataFrame({
+        "timeframe": timeframe, "signal": signal, "horizon_min": horizon_min,
+        "session_date": x["session_date"].iloc[pos].to_numpy(),
+        "signal_ts": x["ts"].iloc[pos].to_numpy(),
+        "entry_ts": x["ts"].shift(-1).iloc[pos].to_numpy(),
+        "exit_ts": x["ts"].shift(-horizon_bars).iloc[pos].to_numpy(),
+        "entry_price": entry.iloc[pos].to_numpy(dtype=float),
+        "exit_price": exit_price.iloc[pos].to_numpy(dtype=float),
+        "gross_bps": ret.iloc[pos].to_numpy(dtype=float),
+    })
+
+
+def eval_signal(x: pd.DataFrame, signal: str, horizon_bars: int, timeframe: str) -> dict:
+    trades = select_signal_trades(x, signal, horizon_bars, timeframe)
+    horizon_min = horizon_bars * (1 if timeframe == "1m" else 5)
+    if trades.empty:
         return {"timeframe": timeframe, "signal": signal, "horizon_min": horizon_min, "trades": 0,
                 "active_days": 0, "mean_gross_bps": np.nan, "median_gross_bps": np.nan,
                 "win_rate_pct": np.nan, "profit_factor": np.nan, "mean_after_4bps": np.nan,
                 "mean_after_8bps": np.nan, "mean_after_12bps": np.nan, "ci95_low": np.nan, "ci95_high": np.nan}
-    values = ret.iloc[chosen].to_numpy(dtype=float)
-    days = x.iloc[chosen]["session_date"].to_numpy()
-    daily = pd.DataFrame({"day": days, "ret": values}).groupby("day")["ret"].mean().to_numpy()
+    values = trades["gross_bps"].to_numpy(dtype=float)
+    daily = trades.groupby("session_date", sort=True)["gross_bps"].mean().to_numpy()
     rng = np.random.default_rng(SEED)
     samples = rng.choice(daily, size=(BOOTSTRAP_REPS, len(daily)), replace=True).mean(axis=1)
     gains, losses = values[values > 0].sum(), -values[values < 0].sum()
@@ -179,6 +197,59 @@ def eval_signal(x: pd.DataFrame, signal: str, horizon_bars: int, timeframe: str)
             "mean_after_12bps": round(mean - 12, 4),
             "ci95_low": round(float(np.quantile(samples, .025)), 4),
             "ci95_high": round(float(np.quantile(samples, .975)), 4)}
+
+
+def collect_signal_trades(frame: pd.DataFrame, timeframe: str) -> pd.DataFrame:
+    x = add_indicators(frame)
+    horizons = (5, 15, 30) if timeframe == "1m" else (3, 6, 12)
+    pieces = [select_signal_trades(x, sig, h, timeframe)
+              for sig in x.columns if sig.startswith("sig_") for h in horizons]
+    pieces = [piece for piece in pieces if not piece.empty]
+    return pd.concat(pieces, ignore_index=True) if pieces else pd.DataFrame()
+
+
+def bootstrap_one_sided_pvalue(daily_returns: np.ndarray, reps: int = 20000, seed: int = SEED) -> float:
+    """Centered session-cluster bootstrap p-value for H1: mean active-session return > 0."""
+    values = np.asarray(daily_returns, dtype=float)
+    if values.ndim != 1 or len(values) < 2 or not np.isfinite(values).all():
+        return 1.0
+    observed = float(values.mean())
+    centered = values - observed
+    rng = np.random.default_rng(seed)
+    indices = rng.integers(0, len(centered), size=(reps, len(centered)))
+    null_means = centered[indices].mean(axis=1)
+    return float((1 + np.count_nonzero(null_means >= observed)) / (reps + 1))
+
+
+def holm_bonferroni(p_values: list[float]) -> list[float]:
+    values = np.asarray(p_values, dtype=float)
+    if values.ndim != 1 or len(values) == 0:
+        raise ValueError("At least one p-value is required")
+    if not np.isfinite(values).all() or ((values < 0) | (values > 1)).any():
+        raise ValueError("P-values must be finite and between zero and one")
+    order = np.argsort(values, kind="stable")
+    adjusted_sorted = np.maximum.accumulate((len(values) - np.arange(len(values))) * values[order])
+    adjusted_sorted = np.minimum(adjusted_sorted, 1.0)
+    adjusted = np.empty_like(adjusted_sorted)
+    adjusted[order] = adjusted_sorted
+    return adjusted.tolist()
+
+
+def build_multiple_testing_table(daily_returns: pd.DataFrame, expected_family_size: int = 60) -> pd.DataFrame:
+    keys = ["timeframe", "signal", "horizon_min"]
+    grouped = daily_returns.groupby(keys, sort=True)["daily_mean_gross_bps"].apply(list).reset_index()
+    rows = []
+    for idx, row in grouped.iterrows():
+        values = np.asarray(row["daily_mean_gross_bps"], dtype=float)
+        rows.append({**{key: row[key] for key in keys}, "active_days": len(values),
+                     "mean_daily_gross_bps": float(values.mean()) if len(values) else np.nan,
+                     "p_value_one_sided": bootstrap_one_sided_pvalue(values, seed=SEED + idx)})
+    table = pd.DataFrame(rows)
+    if len(table) != expected_family_size:
+        raise ValueError(f"Expected {expected_family_size} preregistered tests, found {len(table)}")
+    table["holm_adjusted_p"] = holm_bonferroni(table["p_value_one_sided"].tolist())
+    table["reject_fwer_0_05"] = table["holm_adjusted_p"] < 0.05
+    return table
 
 
 def run_frame(frame: pd.DataFrame, timeframe: str) -> pd.DataFrame:
@@ -218,6 +289,16 @@ def main() -> None:
         ["timeframe", "horizon_min", "mean_after_4bps"], ascending=[True, True, False], na_position="last"
     )
     result.to_csv(OUT / "aapl_v5_results.csv", index=False)
+
+    # Export exact event-level and active-session returns for the complete discovery family.
+    trade_samples = pd.concat([collect_signal_trades(base_1m, "1m"), collect_signal_trades(five_df, "5m")], ignore_index=True)
+    trade_samples = trade_samples.sort_values(["timeframe", "signal", "horizon_min", "signal_ts"])
+    trade_samples.to_csv(OUT / "aapl_v5_trade_returns.csv", index=False)
+    daily_returns = (trade_samples.groupby(["timeframe", "signal", "horizon_min", "session_date"], as_index=False)
+                     .agg(daily_mean_gross_bps=("gross_bps", "mean"), trades=("gross_bps", "size")))
+    daily_returns.to_csv(OUT / "aapl_v5_daily_returns.csv", index=False)
+    multiple_testing = build_multiple_testing_table(daily_returns)
+    multiple_testing.to_csv(OUT / "aapl_v5_multiple_testing.csv", index=False)
 
     # Re-run the preserved V4 implementation on the exact same source rows.
     v4_one = run_frame_v4(base_1m, "1m")
@@ -266,6 +347,8 @@ def main() -> None:
         "positive_after_4bps_combinations_v5": int((result["mean_after_4bps"] > 0).sum()),
         "positive_after_8bps_combinations_v5": int((result["mean_after_8bps"] > 0).sum()),
         "positive_after_12bps_combinations_v5": int((result["mean_after_12bps"] > 0).sum()),
+        "holm_rejections_fwer_0_05": int(multiple_testing["reject_fwer_0_05"].sum()),
+        "minimum_holm_adjusted_p": float(multiple_testing["holm_adjusted_p"].min()),
     }
     indicator_summary = {
         "indicator_timeframe_series_compared": int(len(indicator_comparison)),
@@ -308,13 +391,15 @@ def main() -> None:
         "## Evaluation method",
         "- Same fixed signal definitions and holding horizons as V4: 1m 5/15/30m; derived 5m 15/30/60m. Entry next bar open; exit horizon close; cross-session events excluded.",
         "- Cooldown equals holding horizon per signal/session. This remains an event study, not a shared-capital portfolio simulation.",
-        "- Bootstrap: 2,000 resamples of active-session mean returns, seed 42. Costs are illustrative 4/8/12 bps round trip, not measured fills.",
+        "- Descriptive intervals use 2,000 active-session bootstrap resamples. Discovery-family p-values use a separate centered 20,000-resample session-cluster bootstrap for H1: mean gross return > 0.",
+        "- Holm-Bonferroni adjusts the complete preregistered family of 60 candidate combinations at family-wise alpha 0.05.",
+        "- Exact event-level and active-session returns are preserved in aapl_v5_trade_returns.csv and aapl_v5_daily_returns.csv; adjusted p-values are in aapl_v5_multiple_testing.csv.",
         "- V5 recalculates performance because corrected warm-up/indicator conventions can change signal timing and counts. V4 numbers remain unchanged as historical evidence.",
         "",
         "## Results", result.to_markdown(index=False), "",
         "## Limitations and decision",
         "- V1–V5 reuse the same 2026-06-05 to 2026-12-04 AAPL history. This is not an untouched holdout.",
-        "- Bootstrap intervals are not adjusted for selecting the best among multiple combinations.",
+        "- The Holm-adjusted discovery-family test corrects the 60 fixed candidate mean tests; it does not turn reused discovery history into an untouched holdout or approve production use.",
         "- OHLCV does not provide order-book depth, bid/ask delta, queue position, hidden liquidity, absorption, or actual fill prices.",
         "- **No signal is approved for Intraday/ODR production.** Future confirmation requires frozen formulas and thresholds, new untouched sessions, multiple-testing correction, measured execution costs, and a shared-capital portfolio simulation.",
     ]
