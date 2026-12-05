@@ -2909,6 +2909,7 @@ def handle_update(update):
             return
 
         if command == "/help":
+            send_message(chat, "الأوامر الإضافية:\\n/job SWG-XXXXXXXXXX — استرجاع حالة مهمة (للمالك فقط).")
             show_main_menu(chat)
 
     except Exception:
