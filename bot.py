@@ -3187,12 +3187,13 @@ def health_status():
 @app.route("/webhook", methods=["POST"])
 def webhook():
 
-    if (
-        TELEGRAM_WEBHOOK_SECRET
-        and request.headers.get(
-            "X-Telegram-Bot-Api-Secret-Token", ""
-        ) != TELEGRAM_WEBHOOK_SECRET
-    ):
+    if not TELEGRAM_WEBHOOK_SECRET:
+        logger.error("TELEGRAM_WEBHOOK_SECRET is not configured; rejecting webhook")
+        return "Webhook secret is not configured", 503
+
+    if request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token", ""
+    ) != TELEGRAM_WEBHOOK_SECRET:
         return "Forbidden", 403
 
     try:
@@ -3217,6 +3218,12 @@ def setup_webhook():
     if not TELEGRAM_TOKEN or not RENDER_EXTERNAL_URL:
         logger.error(
             "Missing TELEGRAM_BOT_TOKEN or RENDER_EXTERNAL_URL"
+        )
+        return
+
+    if not TELEGRAM_WEBHOOK_SECRET:
+        logger.error(
+            "Missing TELEGRAM_WEBHOOK_SECRET; refusing insecure webhook setup"
         )
         return
 

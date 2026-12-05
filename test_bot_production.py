@@ -328,5 +328,47 @@ class ProductionScannerTests(unittest.TestCase):
         send_photo.assert_called_once()
 
 
+    def test_webhook_rejects_requests_when_secret_is_not_configured(self):
+        client = bot.app.test_client()
+        with patch.object(bot, "TELEGRAM_WEBHOOK_SECRET", ""):
+            response = client.post("/webhook", json={"update_id": 1})
+        self.assertEqual(response.status_code, 503)
+
+    def test_webhook_rejects_invalid_secret(self):
+        client = bot.app.test_client()
+        with patch.object(bot, "TELEGRAM_WEBHOOK_SECRET", "expected-secret"):
+            response = client.post(
+                "/webhook",
+                json={"update_id": 1},
+                headers={"X-Telegram-Bot-Api-Secret-Token": "wrong-secret"},
+            )
+        self.assertEqual(response.status_code, 403)
+
+    def test_webhook_accepts_valid_secret_and_processes_update(self):
+        client = bot.app.test_client()
+        update = {"update_id": 1, "message": {"text": "/start"}}
+        with (
+            patch.object(bot, "TELEGRAM_WEBHOOK_SECRET", "expected-secret"),
+            patch.object(bot, "handle_update") as handle,
+        ):
+            response = client.post(
+                "/webhook",
+                json=update,
+                headers={"X-Telegram-Bot-Api-Secret-Token": "expected-secret"},
+            )
+        self.assertEqual(response.status_code, 200)
+        handle.assert_called_once_with(update)
+
+    def test_webhook_setup_refuses_to_register_without_secret(self):
+        with (
+            patch.object(bot, "TELEGRAM_TOKEN", "test-token"),
+            patch.object(bot, "RENDER_EXTERNAL_URL", "https://example.onrender.com"),
+            patch.object(bot, "TELEGRAM_WEBHOOK_SECRET", ""),
+            patch.object(bot.requests, "post") as post,
+        ):
+            bot.setup_webhook()
+        post.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
