@@ -11,6 +11,7 @@
 |---|---|---|
 | الجدول الرئيسي التراكمي الحالي | [MASTER_TASK_REGISTER_V15.md](MASTER_TASK_REGISTER_V15.md) | تحديث يومي وتقدم المهام ونضج ما قبل التداول |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V14.md](MASTER_TASK_REGISTER_V14.md) | النسخة السابقة دون تعديل (V14) |
+| أرشيف الجدول الأقدم | [MASTER_TASK_REGISTER_V13.md](MASTER_TASK_REGISTER_V13.md) | نسخة تاريخية محفوظة دون تعديل |
 | دليل التشغيل | [PROJECT_OPERATING_MANUAL.md](PROJECT_OPERATING_MANUAL.md) | قواعد العمل والاختبار والنشر والاستئناف |
 | فهرس الهندسة | [ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md) | خرائط البنية والاعتماديات وتدفق البيانات ونقاط الفشل |
 | هندسة Intraday | [INTRADAY_ENGINEERING_ARCHITECTURE.md](intraday/INTRADAY_ENGINEERING_ARCHITECTURE.md) | بنية محرك Intraday وتكاملاته |
