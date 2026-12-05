@@ -90,6 +90,11 @@ TELEGRAM_WEBHOOK_SECRET = os.getenv(
 INTRADAY_SHARED_SECRET = os.getenv(
     "INTRADAY_SHARED_SECRET", ""
 )
+# Separate credential for GET-only external analysis access. Never reuse the
+# shared secret that can authorize scans, backtests, or Telegram test actions.
+INTRADAY_READ_API_SECRET = os.getenv(
+    "INTRADAY_READ_API_SECRET", ""
+)
 
 ENABLE_SCHEDULER = (
     os.getenv("ENABLE_INTRADAY_SCHEDULER", "true").lower()
@@ -2429,14 +2434,14 @@ def odr_backtest_status(job_id):
 
 def _odr_api_auth_error():
     """Return an auth error response, or None when access is authorized."""
-    if not INTRADAY_SHARED_SECRET:
+    if not INTRADAY_READ_API_SECRET:
         return jsonify({
             "success": False,
-            "error": "Server secret is not configured.",
+            "error": "Read-only API secret is not configured.",
         }), 503
 
     supplied_secret = request.headers.get("X-Intraday-Secret", "")
-    if not hmac.compare_digest(supplied_secret, INTRADAY_SHARED_SECRET):
+    if not hmac.compare_digest(supplied_secret, INTRADAY_READ_API_SECRET):
         return jsonify({
             "success": False,
             "error": "Unauthorized.",
