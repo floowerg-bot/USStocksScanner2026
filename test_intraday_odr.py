@@ -85,10 +85,13 @@ class ODRTests(unittest.TestCase):
         second=Mock()
         second.json.return_value={"bars":[{"t":"2026-11-02T14:31:00Z","o":100,"h":100.2,"l":99.95,"c":100.1,"v":1200}]}
         mock_get.side_effect=[first,second]
-        frame,diag=odr.fetch_alpaca_bars("AAPL",pd.Timestamp("2026-11-02T14:30:00Z"),pd.Timestamp("2026-11-02T14:32:00Z"),page_limit=1)
+        progress=[]
+        frame,diag=odr.fetch_alpaca_bars("AAPL",pd.Timestamp("2026-11-02T14:30:00Z"),pd.Timestamp("2026-11-02T14:32:00Z"),page_limit=1,progress_callback=progress.append)
         self.assertEqual(len(frame),2)
         self.assertEqual(diag["pages"],2)
         self.assertEqual(mock_get.call_args_list[1].kwargs["params"]["page_token"],"page-2")
+        self.assertEqual([x["event"] for x in progress],["page_started","page_received","page_started","page_received"])
+        self.assertEqual(progress[-1]["bars_received"],2)
 
     @patch("intraday_odr._headers", return_value={})
     @patch("intraday_odr.requests.get")
