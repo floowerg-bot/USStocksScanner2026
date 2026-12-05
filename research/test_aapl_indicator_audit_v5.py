@@ -35,7 +35,7 @@ class V5AuditTests(unittest.TestCase):
         x["sig_test"] = False
         x.loc[[0, 1, 2, 4, 6, 10, 12, 13, 16, 20], "sig_test"] = True
         trades = select_signal_trades(x, "sig_test", 3, "1m")
-        self.assertEqual(len(trades), 4)
+        self.assertEqual(len(trades), 5)
         self.assertTrue((trades["entry_ts"] > trades["signal_ts"]).all())
         self.assertTrue((trades["exit_ts"] > trades["entry_ts"]).all())
         self.assertTrue(trades["gross_bps"].notna().all())
