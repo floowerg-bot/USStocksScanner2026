@@ -446,6 +446,33 @@ def format_completion_message(reference_code: str, job_type: str, status: str, s
         f"{str(summary)[:3500]}"
     )
 
+def format_job_status(job: dict[str, Any]) -> str:
+    """Render a safe, compact status view without exposing payloads or raw errors."""
+    if not isinstance(job, dict):
+        raise ValueError("job must be a dictionary")
+    reference = str(job.get("reference_code", "UNKNOWN"))
+    job_type = str(job.get("job_type", "job"))
+    status = str(job.get("status", "unknown")).upper()
+    current = int(job.get("progress_current") or 0)
+    total = job.get("progress_total")
+    if isinstance(total, int) and total > 0:
+        progress = f"{current}/{total} ({min(100, int(current * 100 / total))}%)"
+    else:
+        progress = "not reported"
+    lines = [
+        f"Task: {job_type}",
+        f"Reference: {reference}",
+        f"Status: {status}",
+        f"Progress: {progress}",
+        f"Attempts: {job.get('attempts', 0)}/{job.get('max_attempts', 0)}",
+    ]
+    result = job.get("result")
+    if status == "SUCCEEDED" and isinstance(result, dict) and result.get("summary"):
+        lines.append("Summary: " + str(result["summary"])[:500])
+    elif status == "FAILED":
+        lines.append("Error: failure details are recorded in the job event log.")
+    return "\\n".join(lines)
+
 def run_one_job(
     connection_factory: Callable[[], Any],
     worker_id: str,
