@@ -422,8 +422,8 @@ def format_odr_alert(obs):
     return "\n".join(lines)
 
 
-def backtest_odr_symbol(symbol, frame):
-    """Six-month simulation: 5-minute decision cadence, next-bar-open entry, costs and conservative exits."""
+def backtest_odr_symbol(symbol, frame, progress_callback=None):
+    """Six-month simulation with optional per-session progress; trading rules remain unchanged."""
     df=_clean(frame,history=True)
     if df is None:
         return {"symbol":symbol,"trades":[],"sessions":0,"bars":0}
@@ -434,9 +434,26 @@ def backtest_odr_symbol(symbol, frame):
     temp=df.copy()
     temp["_session"]=ny.date
     trades=[]
-    for day_date,day in temp.groupby("_session",sort=True):
+    sessions=list(temp.groupby("_session",sort=True))
+    total_sessions=len(sessions)
+
+    def emit_session_progress(day_date, session_index):
+        if progress_callback:
+            try:
+                progress_callback({
+                    "event":"backtest_session_complete",
+                    "completed_sessions":session_index,
+                    "total_sessions":total_sessions,
+                    "current_session":str(day_date),
+                    "trades_found":len(trades),
+                })
+            except Exception:
+                log.exception("ODR backtest session progress callback failed for %s", symbol)
+
+    for session_index,(day_date,day) in enumerate(sessions,start=1):
         day=day.drop(columns=["_session"])
         if len(day)<20:
+            emit_session_progress(day_date,session_index)
             continue
         signal=None
         signal_i=None
@@ -462,6 +479,7 @@ def backtest_odr_symbol(symbol, frame):
             stop,target=candidate_stop,candidate_target
             break
         if signal is None:
+            emit_session_progress(day_date,session_index)
             continue
         status="EXPIRED"
         exit_raw=float(day.Close.iloc[-1])
@@ -497,6 +515,7 @@ def backtest_odr_symbol(symbol, frame):
             "score":signal.get("score"),
             "confidence_bucket":("70-79" if signal.get("score",0)<80 else "80-89" if signal.get("score",0)<90 else "90-100"),
         })
+        emit_session_progress(day_date,session_index)
     return {"symbol":symbol,"trades":trades,
             "sessions":int(temp["_session"].nunique()),"bars":len(df)}
 
@@ -559,7 +578,17 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None, feed=N
                 errors.append(coverage)
                 symbol_error=coverage.get("error") or "Insufficient six-month coverage"
             else:
-                result=backtest_odr_symbol(symbol,frame)
+                def on_backtest_progress(event):
+                    if progress_callback:
+                        progress_callback({
+                            **event,"completed":index-1,"total":total,
+                            "current_symbol":symbol,"phase":"backtest",
+                            "coverage_ok":True,"symbol_trades":event.get("trades_found",0),
+                        })
+                result=backtest_odr_symbol(
+                    symbol,frame,
+                    progress_callback=on_backtest_progress if progress_callback else None,
+                )
                 result["coverage"]=coverage
                 per.append(result)
                 symbol_trades=len(result.get("trades",[]))
