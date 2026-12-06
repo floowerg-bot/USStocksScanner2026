@@ -1,8 +1,8 @@
 # Master Task Register — Intraday Intelligence & US Stocks Scanner (Swing)
 
-- **Register version:** 32.0
-- **Supersedes:** V31. V1–V31 retained as historical archives; do not overwrite/delete
-- **Updated:** 2026-12-06 (V32 daily task board refreshed; post-merge CI reverified; project priorities and blockers consolidated)
+- **Register version:** 33.0
+- **Supersedes:** V32. V1–V32 retained as historical archives; do not overwrite/delete
+- **Updated:** 2026-12-06 (V33 adds mandatory unfinished-task carry-forward policy and two read-only Intraday verification tasks)
 - **Created:** 2026-12-06
 - **Policy:** Append-only task history. Never delete rows. Update status and append dated notes; preserve prior decisions and evidence.
 - **Status vocabulary:** DONE-VERIFIED = executed and evidence observed; DONE-IMPLEMENTED = code/config change made but runtime verification incomplete; IN-PROGRESS = active work; PENDING = planned; BLOCKED = dependency or access issue; DEFERRED = intentionally postponed; NOT-STARTED = not begun; NEEDS-RECHECK = previously known fact whose state may have changed.
