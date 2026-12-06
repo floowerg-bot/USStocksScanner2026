@@ -888,5 +888,33 @@ class ProductionScannerTests(unittest.TestCase):
 
 
 
+    def test_stock_analysis_request_is_not_claimed_when_neon_save_fails(self):
+        pending = {}
+        with (
+            patch.object(bot, "pending_analysis", pending),
+            patch.object(bot, "save_json", return_value=False),
+            patch.object(bot, "send_message") as send,
+        ):
+            self.assertFalse(bot.request_stock_analysis("chat-1"))
+        self.assertEqual(pending, {})
+        self.assertIn("تعذر حفظ طلب التحليل", send.call_args.args[1])
+
+    def test_pending_analysis_is_restored_when_clear_cannot_be_persisted(self):
+        pending = {"12345": True}
+        with (
+            patch.object(bot, "pending_analysis", pending),
+            patch.object(bot, "save_json", return_value=False),
+            patch.object(bot, "send_message") as send,
+            patch.object(bot, "send_individual_analysis") as analyze,
+        ):
+            bot.handle_update({
+                "message": {"chat": {"id": 12345}, "text": "AAPL"}
+            })
+        self.assertEqual(pending, {"12345": True})
+        self.assertIn("تعذر حفظ حالة الطلب", send.call_args.args[1])
+        analyze.assert_not_called()
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
