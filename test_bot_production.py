@@ -242,7 +242,7 @@ class ProductionScannerTests(unittest.TestCase):
             patch.object(bot, "load_recommendations", return_value=[closed_record]),
             patch.object(bot, "send_message") as send,
         ):
-            bot.handle_recommendations("test-chat")
+            bot.handle_recommendation_history("test-chat")
 
         message = send.call_args[0][1]
         self.assertIn("0/6", message)
@@ -251,6 +251,34 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertNotIn("/extend", message)
         self.assertIn("NOW/TARGET", message)
 
+
+    def test_active_recommendations_view_excludes_closed_records(self):
+        records = [
+            {
+                "symbol": "AAPL", "status": "ACTIVE", "signal": "STRONG BUY",
+                "current_price": 250.0, "target_price": 275.0,
+                "days_remaining": 4, "valid_trading_days": 6,
+                "created_at": "2026-12-02T15:00:00+00:00",
+            },
+            {
+                "symbol": "IBM", "status": "TARGET_HIT", "signal": "STRONG BUY",
+                "current_price": 269.76, "target_price": 269.76,
+                "days_remaining": 0, "valid_trading_days": 6,
+                "created_at": "2026-12-01T15:00:00+00:00",
+            },
+        ]
+
+        with (
+            patch.object(bot, "load_recommendations", return_value=records),
+            patch.object(bot, "send_message") as send,
+        ):
+            bot.handle_recommendations("test-chat")
+
+        message = send.call_args[0][1]
+        self.assertIn("AAPL", message)
+        self.assertIn("ACTIVE", message)
+        self.assertNotIn("IBM", message)
+        self.assertNotIn("TARGET_HIT", message)
 
     def _extension_frame(self, falling_macd=False, low_volume=False):
         rising = [50 + (50 * i / 59) for i in range(60)]

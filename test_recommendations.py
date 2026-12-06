@@ -551,6 +551,37 @@ class RecommendationTests(unittest.TestCase):
         self.assertIn("انتهت صلاحية", message)
 
     # ------------------------------------------------------
+    # ACTIVE VIEW VS CLOSED HISTORY
+    # ------------------------------------------------------
+
+    def test_active_view_excludes_all_closed_records(self):
+        records = [
+            {"symbol": "AAPL", "status": "ACTIVE", "created_at": "2025-01-03"},
+            {"symbol": "IBM", "status": "TARGET_HIT", "created_at": "2025-01-04"},
+            {"symbol": "TSLA", "status": "STOP_HIT", "created_at": "2025-01-02"},
+            {"symbol": "NVDA", "status": "ACTIVE", "created_at": "2025-01-05"},
+        ]
+        selected = rec.filter_recommendation_view(records, "active")
+        self.assertEqual([item["symbol"] for item in selected], ["NVDA", "AAPL"])
+        self.assertTrue(all(item["status"] == "ACTIVE" for item in selected))
+
+    def test_history_view_contains_closed_records_only_and_keeps_target_hit(self):
+        records = [
+            {"symbol": "AAPL", "status": "ACTIVE", "created_at": "2025-01-03"},
+            {"symbol": "IBM", "status": "TARGET_HIT", "created_at": "2025-01-04"},
+            {"symbol": "TSLA", "status": "STOP_HIT", "created_at": "2025-01-02"},
+            {"symbol": "CSX", "status": "EXPIRED", "created_at": "2025-01-01"},
+            {"symbol": "AMD", "status": "AMBIGUOUS", "created_at": "2024-12-31"},
+        ]
+        selected = rec.filter_recommendation_view(records, "history")
+        self.assertEqual([item["symbol"] for item in selected], ["IBM", "TSLA", "CSX", "AMD"])
+        self.assertTrue(all(item["status"] in rec.CLOSED_STATUSES for item in selected))
+
+    def test_recommendation_view_rejects_unknown_view(self):
+        with self.assertRaises(ValueError):
+            rec.filter_recommendation_view([], "everything")
+
+    # ------------------------------------------------------
     # STATISTICS
     # ------------------------------------------------------
 
