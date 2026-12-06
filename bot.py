@@ -602,9 +602,16 @@ def answer_callback(callback_id, text=""):
 def register_chat(chat_id):
     value = str(chat_id)
 
-    if value not in chat_ids:
-        chat_ids.append(value)
-        save_json(CHAT_FILE, chat_ids)
+    if value in chat_ids:
+        return True
+
+    chat_ids.append(value)
+    if save_json(CHAT_FILE, chat_ids):
+        return True
+
+    chat_ids.remove(value)
+    logger.error("Chat registration could not be persisted: %s", value)
+    return False
 
 
 def role_of(chat_id):
@@ -628,22 +635,36 @@ def add_admin(chat_id):
     value = str(chat_id).strip()
     if not value or value == TELEGRAM_OWNER_ID:
         return False
-    if value not in {str(item) for item in admin_chat_ids}:
-        admin_chat_ids.append(value)
-        save_json(ADMIN_FILE, admin_chat_ids)
-    return True
+
+    if value in {str(item) for item in admin_chat_ids}:
+        return True
+
+    admin_chat_ids.append(value)
+    if save_json(ADMIN_FILE, admin_chat_ids):
+        return True
+
+    admin_chat_ids.remove(value)
+    logger.error("Admin addition could not be persisted: %s", value)
+    return False
 
 
 def remove_admin(chat_id):
     value = str(chat_id).strip()
     if not value or value == TELEGRAM_OWNER_ID:
         return False
-    updated = [str(item) for item in admin_chat_ids if str(item) != value]
-    if len(updated) == len(admin_chat_ids):
+
+    original = list(admin_chat_ids)
+    updated = [str(item) for item in original if str(item) != value]
+    if len(updated) == len(original):
         return False
+
     admin_chat_ids[:] = updated
-    save_json(ADMIN_FILE, admin_chat_ids)
-    return True
+    if save_json(ADMIN_FILE, admin_chat_ids):
+        return True
+
+    admin_chat_ids[:] = original
+    logger.error("Admin removal could not be persisted: %s", value)
+    return False
 
 
 def broadcast(message):
@@ -2672,17 +2693,20 @@ def handle_callback(callback):
         return
 
     if data in ("lang:ar", "lang:en"):
+        key = str(chat)
+        previous = user_languages.get(key)
+        user_languages[key] = data.split(":")[1]
 
-        user_languages[str(chat)] = data.split(":")[1]
-
-        save_json(
-            LANGUAGE_FILE,
-            user_languages
-        )
+        if not save_json(LANGUAGE_FILE, user_languages):
+            if previous is None:
+                user_languages.pop(key, None)
+            else:
+                user_languages[key] = previous
+            answer_callback(callback_id, "Could not save language; try again")
+            return
 
         answer_callback(callback_id, "Language updated")
         show_main_menu(chat)
-
         return
 
     parts = data.split(":", 1)
@@ -3279,7 +3303,7 @@ def send_daily_performance_report():
             if not result or not result.get("ok"):
                 text_sent = False
                 break
-        if chat_sent or text_sent:
+        if text_sent:
             sent += 1
             previous_day_state = delivery_state.get(today_text)
             sent_for_day.add(chat_key)
@@ -3296,6 +3320,13 @@ def send_daily_performance_report():
                     chat_key,
                 )
                 return False
+        else:
+            logger.warning(
+                "Swing daily report text delivery incomplete for chat %s; "
+                "photo_sent=%s; delivery marker left unset for retry",
+                chat_key,
+                chat_sent,
+            )
 
     logger.info(
         "Swing Analytics daily Telegram report sent to %s/%s chats; chunks=%s",
