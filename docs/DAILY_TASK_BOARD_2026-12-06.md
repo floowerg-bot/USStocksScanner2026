@@ -43,3 +43,5 @@
 - 2026-12-06 — Added IN-032 for the Intraday Analyze Stock menu placeholder and unrecognized slash-prefixed ticker input. Resolution is restricted to an isolated Intraday path; if handler registration changes pose a stability risk, leave them unchanged and document the blocker. Swing and both bots' permissions/data remain untouched. Documentation only; no code or production changes.
 
 - 2026-12-06 — IN-032 implementation merged and deployed to Intraday. CI and ODR regression passed; Render deploy is LIVE. Status is DONE-IMPLEMENTED; actual Telegram end-to-end confirmation remains pending.
+
+- 2026-12-06 — IN-032 verification refresh: push CI run `47693561681` SUCCESS (247 tests); ODR regression `47693561783` SUCCESS (20 tests); Render deploy `dep-dcarng3bc2fs73espfs0` LIVE; startup confirmed Telegram webhook registration; Render log shows `/health` HTTP 200. Manual Telegram message check remains pending.
