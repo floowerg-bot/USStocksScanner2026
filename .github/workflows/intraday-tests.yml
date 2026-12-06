@@ -5,6 +5,8 @@ on:
   push:
     paths:
       - "intraday_app.py"
+      - "intraday_ticker_input.py"
+      - "test_intraday_ticker_input.py"
       - "intraday_signals.py"
       - "intraday_risk.py"
       - "intraday_engine.py"
@@ -28,6 +30,9 @@ on:
     branches: [intraday-production]
     paths:
       - "intraday_engine.py"
+      - "intraday_app.py"
+      - "intraday_ticker_input.py"
+      - "test_intraday_ticker_input.py"
       - "test_intraday_daily_pnl_integration.py"
       - ".github/workflows/intraday-tests.yml"
 
@@ -67,4 +72,5 @@ jobs:
             test_intraday_odr.py \
             test_intraday_tasks.py \
             test_intraday_daily_pnl_integration.py \
+            test_intraday_ticker_input.py \
             -v
