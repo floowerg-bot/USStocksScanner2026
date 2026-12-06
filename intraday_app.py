@@ -43,6 +43,8 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
 
+from intraday_ticker_input import parse_ticker_request
+
 from intraday_engine import (
     scan_watchlist,
     capture_intraday_session_start,
@@ -207,8 +209,10 @@ def menu_placeholder(action):
         ),
         "analyze": (
             "🔎 تحليل سهم | Analyze Stock\n\n"
-            "أرسل رمز السهم بعد اكتمال ربط الخدمة.\n"
-            "Ticker analysis is being connected."
+            "أرسل رمز السهم الأمريكي للتحليل، مثل ONCO أو /ONCO.\n"
+            "Send a US stock ticker to analyze, for example ONCO or /ONCO.\n\n"
+            "يعتمد التحليل على توفر بيانات السوق اللحظية.\n"
+            "Analysis requires available intraday market data."
         ),
         "positions": (
             "📂 الصفقات المفتوحة | Open Positions\n\n"
@@ -630,6 +634,13 @@ def handle_telegram_message(message):
     action = MENU_ITEMS.get(text)
 
     if action:
+        if action == "analyze":
+            send_telegram_message(
+                menu_placeholder("analyze"),
+                chat_id=chat_id,
+                reply_markup=telegram_main_keyboard(),
+            )
+            return
         if action == "history":
             response_text = format_intraday_recommendation_history()
         elif action == "daily_report":
@@ -638,6 +649,47 @@ def handle_telegram_message(message):
         else:
             response_text = menu_placeholder(action)
 
+        send_telegram_message(
+            response_text,
+            chat_id=chat_id,
+            reply_markup=telegram_main_keyboard(),
+        )
+        return
+
+    # Accept a standalone ticker as plain text or as a slash command.
+    # Known bot commands are excluded from ticker parsing.
+    reserved_commands = {
+        "/start", "/menu", "/help", "/health", "/role", "/testphoto",
+        "/odr_backtest", "/odr_status",
+    }
+    requested_ticker = (
+        None if command in reserved_commands
+        else parse_ticker_request(text)
+    )
+    if requested_ticker:
+        try:
+            analysis = scan_watchlist(symbols=[requested_ticker])
+            results = analysis.get("results", []) if isinstance(analysis, dict) else []
+            item = results[0] if results and isinstance(results[0], dict) else None
+            if item is None:
+                response_text = (
+                    f"تعذر إنشاء تحليل لـ {requested_ticker}.\n"
+                    "No analysis result was returned."
+                )
+            else:
+                response_text = (
+                    "🔎 INTRADAY STOCK ANALYSIS\n"
+                    "━━━━━━━━━━━━━━━━\n"
+                    + format_stock_card(item)
+                    + "\n\n🔒 تحليل فقط — READ_ONLY. لا يتم إرسال أوامر تداول."
+                    + "\nAnalysis only — no trading orders are submitted."
+                )
+        except Exception:
+            logger.exception("Telegram stock analysis failed for %s", requested_ticker)
+            response_text = (
+                f"تعذر تحليل {requested_ticker} حالياً بسبب مشكلة في البيانات أو الخدمة.\n"
+                "Unable to analyze this ticker right now; please try again later."
+            )
         send_telegram_message(
             response_text,
             chat_id=chat_id,
