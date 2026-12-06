@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/swing-expiry-after-close
+      - swing-production
   pull_request:
     branches:
       - swing-production
