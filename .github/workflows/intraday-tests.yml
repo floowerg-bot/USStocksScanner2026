@@ -20,7 +20,15 @@ on:
       - "test_intraday_cashflow.py"
       - "test_intraday_odr.py"
       - "test_intraday_tasks.py"
+      - "test_intraday_daily_pnl_integration.py"
       - "requirements-test.txt"
+      - ".github/workflows/intraday-tests.yml"
+
+  pull_request:
+    branches: [intraday-production]
+    paths:
+      - "intraday_engine.py"
+      - "test_intraday_daily_pnl_integration.py"
       - ".github/workflows/intraday-tests.yml"
 
   workflow_dispatch:
@@ -46,7 +54,7 @@ jobs:
 
       - name: Check Intraday app syntax
         run: |
-          python -m py_compile intraday_app.py intraday_tasks.py
+          python -m py_compile intraday_app.py intraday_tasks.py intraday_engine.py
 
       - name: Run Intraday tests
         run: |
@@ -58,4 +66,5 @@ jobs:
             test_intraday_cashflow.py \
             test_intraday_odr.py \
             test_intraday_tasks.py \
+            test_intraday_daily_pnl_integration.py \
             -v
