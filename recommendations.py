@@ -20,7 +20,7 @@ import math
 import os
 import threading
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -40,6 +40,10 @@ DB_INIT_LOCK = threading.Lock()
 DB_READY = False
 
 NY = ZoneInfo("America/New_York")
+
+# Yahoo Finance daily OHLC values can lag the official close. Keep a
+# 15-minute finalization buffer before treating today's daily candle as final.
+DAILY_BAR_FINALIZATION_TIME = time(16, 15)
 
 TARGET_PCT = 0.10
 STOP_PCT = 0.05
@@ -887,15 +891,31 @@ def extend_recommendation(symbol):
         )
     )
 
-    today_ny = _now_ny().date()
+    now_ny = _now_ny()
+    today_ny = now_ny.date()
+
+    expiry_session_date = date.fromisoformat(
+        _expiry_date(
+            selected_record.get("created_at"),
+            current_validity,
+        )
+    )
+
+    expiry_completed = (
+        today_ny > expiry_session_date
+        or (
+            today_ny == expiry_session_date
+            and now_ny.time() >= DAILY_BAR_FINALIZATION_TIME
+        )
+    )
+
+    if expiry_completed:
+        return False, "انتهت صلاحية التوصية ولا يمكن تمديدها"
 
     elapsed = _trading_day_distance(
         created.astimezone(NY).date(),
         today_ny,
     )
-
-    if elapsed >= current_validity:
-        return False, "انتهت صلاحية التوصية ولا يمكن تمديدها"
 
     if current_validity >= MAX_VALIDITY_DAYS:
         return False, "وصلت التوصية إلى الحد الأقصى للصلاحية"
@@ -1103,7 +1123,14 @@ def update_recommendation_prices():
 
     records = load_recommendations()
 
-    today_ny = _now_ny().date()
+    now_ny = _now_ny()
+    today_ny = now_ny.date()
+    # Daily OHLC bars may not be final at the exact exchange close.
+    # Apply a short buffer so partial/stale High/Low values cannot trigger
+    # a target, stop, or expiry prematurely.
+    current_session_complete = (
+        now_ny.time() >= DAILY_BAR_FINALIZATION_TIME
+    )
 
     for record_id, record in records.items():
 
@@ -1215,6 +1242,15 @@ def update_recommendation_prices():
                     if session_date > today_ny:
                         continue
 
+                    # yfinance may expose today's still-forming daily candle.
+                    # Ignore it until 16:00 New York time to avoid premature
+                    # target/stop decisions from partial High/Low values.
+                    if (
+                        session_date == today_ny
+                        and not current_session_complete
+                    ):
+                        continue
+
                     if not _is_market_session(session_date):
                         continue
 
@@ -1253,12 +1289,38 @@ def update_recommendation_prices():
                     validity - elapsed,
                 )
 
-                if elapsed >= validity:
+                # On the sixth session before the close, the recommendation
+                # is still active and that session is still in progress.
+                if elapsed == validity and not current_session_complete:
+                    record["days_remaining"] = 1
+
+                # Expiry is effective only after the final required
+                # trading session has completed. During that session, keep
+                # the recommendation active until the regular close.
+                expiry_session_date = date.fromisoformat(
+                    _expiry_date(
+                        record.get("created_at"),
+                        validity,
+                    )
+                )
+
+                # If the updater missed the expiry-day run (for example,
+                # it next runs on a weekend), record the actual final
+                # trading session rather than the later processing date.
+                final_session_completed = (
+                    today_ny > expiry_session_date
+                    or (
+                        today_ny == expiry_session_date
+                        and current_session_complete
+                    )
+                )
+
+                if final_session_completed:
 
                     record["status"] = "EXPIRED"
                     record["result"] = "EXPIRED"
                     record["closed_at"] = _now().isoformat()
-                    record["result_date"] = today_ny.isoformat()
+                    record["result_date"] = expiry_session_date.isoformat()
                     record["days_remaining"] = 0
 
             _update_record(
