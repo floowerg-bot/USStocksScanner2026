@@ -280,6 +280,27 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertNotIn("IBM", message)
         self.assertNotIn("TARGET_HIT", message)
 
+    def test_active_recommendations_view_includes_sixteenth_active_record(self):
+        records = [
+            {
+                "symbol": f"T{i:02d}", "status": "ACTIVE", "signal": "STRONG BUY",
+                "current_price": 100.0, "target_price": 110.0,
+                "days_remaining": 4, "valid_trading_days": 6,
+                "created_at": f"2026-12-{(i % 28) + 1:02d}T15:00:00+00:00",
+            }
+            for i in range(1, 17)
+        ]
+
+        with (
+            patch.object(bot, "load_recommendations", return_value=records),
+            patch.object(bot, "send_message") as send,
+        ):
+            bot.handle_recommendations("test-chat")
+
+        message = send.call_args[0][1]
+        self.assertIn("T16", message)
+        self.assertIn("T01", message)
+
     def _extension_frame(self, falling_macd=False, low_volume=False):
         rising = [50 + (50 * i / 59) for i in range(60)]
         if falling_macd:
