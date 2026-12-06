@@ -41,6 +41,10 @@ DB_READY = False
 
 NY = ZoneInfo("America/New_York")
 
+# Yahoo Finance daily OHLC values can lag the official close. Keep a
+# 15-minute finalization buffer before treating today's daily candle as final.
+DAILY_BAR_FINALIZATION_TIME = time(16, 15)
+
 TARGET_PCT = 0.10
 STOP_PCT = 0.05
 DEFAULT_VALIDITY_DAYS = 6
@@ -1105,9 +1109,12 @@ def update_recommendation_prices():
 
     now_ny = _now_ny()
     today_ny = now_ny.date()
-    # Daily OHLC bars for the current session are incomplete until the
-    # regular US market close. Do not use them to trigger exits or expiry.
-    current_session_complete = now_ny.time() >= time(16, 0)
+    # Daily OHLC bars may not be final at the exact exchange close.
+    # Apply a short buffer so partial/stale High/Low values cannot trigger
+    # a target, stop, or expiry prematurely.
+    current_session_complete = (
+        now_ny.time() >= DAILY_BAR_FINALIZATION_TIME
+    )
 
     for record_id, record in records.items():
 
