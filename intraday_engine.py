@@ -433,6 +433,51 @@ def get_intraday_session_state(
             output["cash_flow_verification_saved"] = False
             return False
 
+    def record_estimated_pnl(reason):
+        """
+        Persist and expose an informational P/L estimate when cash flows
+        cannot be verified. This estimate must never authorize risk.
+        """
+        try:
+            pnl_result = calculate_daily_pnl(
+                current_equity=float(current_equity),
+                net_cash_flows=None,
+                session_date=now.date(),
+                snapshot_at=now.astimezone(UTC),
+                cash_flows_verified=False,
+            )
+        except Exception as exc:
+            logger.exception("Estimated daily P/L calculation failed")
+            output["daily_pnl_message"] = (
+                f"{str(reason)[:300]}; estimated P/L unavailable: {str(exc)[:300]}"
+            )
+            return
+
+        if not isinstance(pnl_result, dict) or not pnl_result.get("available"):
+            detail = (
+                pnl_result.get("reason", "Daily P/L unavailable")
+                if isinstance(pnl_result, dict)
+                else "Invalid daily P/L response"
+            )
+            output["daily_pnl_message"] = f"{str(reason)[:300]}; {detail}"
+            return
+
+        estimated = pnl_result.get("daily_pnl")
+        if not _finite_number(estimated):
+            output["daily_pnl_message"] = (
+                f"{str(reason)[:300]}; estimated P/L returned an invalid value"
+            )
+            return
+
+        output["daily_pnl"] = float(estimated)
+        output["daily_pnl_available"] = True
+        output["daily_pnl_verified"] = False
+        output["daily_pnl_risk_usable"] = False
+        output["risk_inputs_available"] = False
+        output["daily_pnl_message"] = (
+            f"Estimated P/L only; cash flows are not verified. {str(reason)[:300]}"
+        )
+
     try:
         cash_flow_result = get_verified_net_cash_flows(
             baseline_captured_at=baseline_captured_at,
@@ -460,11 +505,12 @@ def get_intraday_session_state(
             result=failure_details,
             error_type=getattr(exc, "error_type", type(exc).__name__),
         )
-        output["daily_pnl_message"] = (
+        audit_message = (
             f"Cash-flow verification failed: {failure_reason}"
             if audit_saved
             else "Cash-flow verification failed and its audit could not be saved"
         )
+        record_estimated_pnl(audit_message)
         return output
 
     if (
@@ -490,11 +536,12 @@ def get_intraday_session_state(
                 else "InvalidVerificationResponse"
             ),
         )
-        output["daily_pnl_message"] = (
+        audit_message = (
             str(failure_reason)
             if audit_saved
             else "Cash flows could not be verified and audit could not be saved"
         )
+        record_estimated_pnl(audit_message)
         return output
 
     success_reason = cash_flow_result.get(
@@ -510,8 +557,8 @@ def get_intraday_session_state(
     # Risk remains fail-closed unless the verification evidence itself
     # has been durably recorded in Neon.
     if not audit_saved:
-        output["daily_pnl_message"] = (
-            "Cash flows verified but audit persistence failed; risk authorization blocked"
+        record_estimated_pnl(
+            "Cash flows were verified but their audit could not be persisted; risk authorization is blocked"
         )
         return output
 
