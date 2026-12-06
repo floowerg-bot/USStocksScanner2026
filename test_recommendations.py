@@ -177,7 +177,7 @@ class RecommendationTests(unittest.TestCase):
             columns=["High", "Low", "Close"],
         )
 
-    def run_update(self, data, today, now_time=time(16, 5)):
+    def run_update(self, data, today, now_time=time(16, 20)):
         market_date = datetime.combine(
             date.fromisoformat(today),
             now_time,
@@ -336,7 +336,7 @@ class RecommendationTests(unittest.TestCase):
             [111, 99, 108],
         ])
 
-        self.run_update(data, "2025-01-03", now_time=time(15, 59))
+        self.run_update(data, "2025-01-03", now_time=time(16, 14))
         record = self.get_record()
 
         self.assertEqual(record["status"], "ACTIVE")
@@ -351,7 +351,7 @@ class RecommendationTests(unittest.TestCase):
             [111, 99, 108],
         ])
 
-        self.run_update(data, "2025-01-03", now_time=time(16, 0))
+        self.run_update(data, "2025-01-03", now_time=time(16, 15))
         record = self.get_record()
 
         self.assertEqual(record["status"], "TARGET_HIT")
@@ -372,7 +372,7 @@ class RecommendationTests(unittest.TestCase):
 
         data = self.history(rows)
 
-        self.run_update(data, "2025-01-10", now_time=time(15, 59))
+        self.run_update(data, "2025-01-10", now_time=time(16, 14))
         record = self.get_record()
 
         self.assertEqual(record["status"], "ACTIVE")
