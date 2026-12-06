@@ -1266,6 +1266,11 @@ def update_recommendation_prices():
                     validity - elapsed,
                 )
 
+                # On the sixth session before the close, the recommendation
+                # is still active and that session is still in progress.
+                if elapsed == validity and not current_session_complete:
+                    record["days_remaining"] = 1
+
                 # Expiry is effective only after the final required
                 # trading session has completed. During that session, keep
                 # the recommendation active until the regular close.
