@@ -1342,6 +1342,27 @@ def update_recommendation_prices():
 # HISTORY AND STATISTICS
 # ==========================================================
 
+def filter_recommendation_view(records, view):
+    """Return active recommendations or closed history without mutating records."""
+    values = list(records.values()) if isinstance(records, dict) else list(records or [])
+    if view == "active":
+        allowed_statuses = {"ACTIVE"}
+    elif view == "history":
+        allowed_statuses = set(CLOSED_STATUSES)
+    else:
+        raise ValueError("view must be 'active' or 'history'")
+    selected = [
+        record for record in values
+        if isinstance(record, dict)
+        and str(record.get("status", "")).upper() in allowed_statuses
+    ]
+    return sorted(
+        selected,
+        key=lambda record: str(record.get("created_at", "")),
+        reverse=True,
+    )
+
+
 def _completed_history(records):
 
     completed = []
