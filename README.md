@@ -4,7 +4,7 @@
 
 - [Project Operating Manual](docs/PROJECT_OPERATING_MANUAL.md) — shared working rules, testing, deployment, and handoff.
 - [Project Master Register](docs/PROJECT_MASTER_REGISTER.md) — central index of projects, tasks, and decisions.
-- [Current Master Task Register V34](docs/MASTER_TASK_REGISTER_V34.md) — cumulative project ledger with the complete AAPL V5 60-family Holm correction.
+- [Current Master Task Register V35](docs/MASTER_TASK_REGISTER_V35.md) — cumulative project ledger with the complete AAPL V5 60-family Holm correction.
 - [Master Task Register V32 Archive](docs/MASTER_TASK_REGISTER_V32.md) — preserved previous cumulative register.
 - [Master Task Register V30 Archive](docs/MASTER_TASK_REGISTER_V30.md) — preserved cumulative ledger with the AAPL future-holdout protocol.
 - [AAPL Indicator Audit V5 Results](docs/intraday/AAPL_INDICATOR_AUDIT_V5.md) — TA-Lib 0.8.4 parity audit, 10 verified tests, V4/V5 formula and signal comparison.
@@ -60,7 +60,9 @@ The AAPL future-holdout evaluator is isolated on `research/aapl-holdout-v1-main`
 
 ## Latest research verification
 
-- [Master Task Register V34](docs/MASTER_TASK_REGISTER_V34.md)
+- [Current Master Task Register V35](docs/MASTER_TASK_REGISTER_V35.md) — IN-032 implementation and deployment evidence; Telegram end-to-end confirmation remains pending.
+
+- [Master Task Register V34](docs/MASTER_TASK_REGISTER_V35.md)
 - [Project Master Index V2.8](docs/PROJECT_MASTER_REGISTER_V2.8.md)
 - [ODR Project Register V1.13](docs/intraday/ODR_PROJECT_REGISTER_V1.13.md)
 - [AAPL Discovery Multiple Testing V1](docs/intraday/AAPL_DISCOVERY_MULTIPLE_TESTING_V1.md)
@@ -73,7 +75,7 @@ The discovery-family correction covered all 60 fixed V5 combinations and found z
 - [Daily Task Board — 2026-12-06](docs/DAILY_TASK_BOARD_2026-12-06.md) — current priorities, blockers, and verified completions.
 
 
-The current master register is V34. Every revision carries forward the complete previous ledger, all unfinished tasks, and the historical evidence for completed tasks. Previous versions remain immutable archives.
+The current master register is V35. Every revision carries forward the complete previous ledger, all unfinished tasks, and the historical evidence for completed tasks. Previous versions remain immutable archives.
 
 
-- Intraday Analyze Stock input-path issue and isolation safeguards: [IN-032 in Master Task Register V34](docs/MASTER_TASK_REGISTER_V34.md#40-intraday-analyze-stock-telegram-input-and-menu-isolation-v34-2026-12-06).
+- Intraday Analyze Stock input-path issue and isolation safeguards: [IN-032 in Master Task Register V35](docs/MASTER_TASK_REGISTER_V35.md#40-intraday-analyze-stock-telegram-input-and-menu-isolation-v34-2026-12-06).
