@@ -2640,12 +2640,23 @@ def handle_start(chat_id):
 
 
 def request_stock_analysis(chat_id):
-    pending_analysis[str(chat_id)] = True
+    key = str(chat_id)
+    previous = pending_analysis.get(key)
+    pending_analysis[key] = True
 
-    save_json(
-        PENDING_ANALYSIS_FILE,
-        pending_analysis
-    )
+    if not save_json(PENDING_ANALYSIS_FILE, pending_analysis):
+        if previous is None:
+            pending_analysis.pop(key, None)
+        else:
+            pending_analysis[key] = previous
+        logger.error("Pending stock-analysis request could not be persisted: %s", key)
+        send_message(
+            chat_id,
+            "تعذر حفظ طلب التحليل. حاول مرة أخرى."
+            if language_of(chat_id) == "ar"
+            else "Could not save your analysis request. Please try again.",
+        )
+        return False
 
     message = (
         "Send a US ticker (e.g. AAPL or NVDA)."
@@ -2654,6 +2665,7 @@ def request_stock_analysis(chat_id):
     )
 
     send_message(chat_id, message)
+    return True
 
 
 def handle_scan(chat_id):
@@ -3000,14 +3012,23 @@ def handle_update(update):
 
             return
 
-        if pending_analysis.get(str(chat)):
+        pending_key = str(chat)
+        if pending_analysis.get(pending_key):
+            previous_pending = pending_analysis.pop(pending_key, None)
 
-            pending_analysis.pop(str(chat), None)
-
-            save_json(
-                PENDING_ANALYSIS_FILE,
-                pending_analysis
-            )
+            if not save_json(PENDING_ANALYSIS_FILE, pending_analysis):
+                pending_analysis[pending_key] = previous_pending
+                logger.error(
+                    "Pending stock-analysis request could not be cleared: %s",
+                    pending_key,
+                )
+                send_message(
+                    chat,
+                    "تعذر حفظ حالة الطلب. أعد إرسال رمز السهم بعد قليل."
+                    if language_of(chat) == "ar"
+                    else "Could not update the request state. Please resend the ticker shortly.",
+                )
+                return
 
             send_individual_analysis(chat, text)
             return
