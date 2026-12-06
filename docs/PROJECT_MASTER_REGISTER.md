@@ -9,7 +9,7 @@
 
 | المرجع | الملف | الغرض |
 |---|---|---|
-| الجدول الرئيسي التراكمي الحالي | [MASTER_TASK_REGISTER_V33.md](MASTER_TASK_REGISTER_V33.md) | أحدث سجل تراكمي كامل؛ يتضمن قواعد ترحيل جميع المهام المفتوحة من كل إصدار |
+| الجدول الرئيسي التراكمي الحالي | [MASTER_TASK_REGISTER_V34.md](MASTER_TASK_REGISTER_V34.md) | أحدث سجل تراكمي كامل؛ يتضمن قواعد ترحيل جميع المهام المفتوحة من كل إصدار |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V32.md](MASTER_TASK_REGISTER_V32.md) | نسخة V32 محفوظة دون تعديل |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V28.md](MASTER_TASK_REGISTER_V28.md) | نسخة V28 محفوظة دون تعديل، وتتضمن نتائج V4 |
 | أرشيف الجدول السابق | [MASTER_TASK_REGISTER_V27.md](MASTER_TASK_REGISTER_V27.md) | سجل V27 مع نتائج V3 المؤكدة |
