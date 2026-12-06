@@ -86,3 +86,12 @@
 - لم تتغير ملفات Swing أو صلاحيات أي بوت أو قاعدة Neon أو الأسرار أو منطق إرسال الأوامر. بقي READ_ONLY وسياسة BUY-only كما هما.
 - **التحقق المتبقي:** اختبار الرسائل فعلياً في Telegram. خارج ساعات السوق، من المتوقع ظهور حالة السوق المغلق/عدم توفر البيانات؛ يلزم اختبار أثناء جلسة مفتوحة للتأكد من بطاقة التحليل الفنية الكاملة.
 - 1.5 — 2026-12-06: توثيق دمج ونشر IN-032، مع إبقاء تحقق Telegram الفعلي شرطاً قبل DONE-VERIFIED.
+
+
+## IN-032 verification addendum — 2026-12-06
+
+- Latest push CI: Intraday V1.5 run `47693561681` SUCCESS — 247 tests passed, including ticker parser cases.
+- ODR regression run `47693561783` SUCCESS — 20 tests passed; no ODR source change was part of this repair.
+- Render deploy `dep-dcarng3bc2fs73espfs0` is LIVE. Startup logs confirm webhook registration and service worker startup; `/health` returned HTTP 200 in Render request logs.
+- No actual Telegram `/ONCO` message was sent by this verification, so keep IN-032 at DONE-IMPLEMENTED until the user confirms the button and ticker response. Full fresh-data analysis should be checked during an open US market session.
+- 1.6 — 2026-12-06: append-only verification evidence added; no historical task IDs or entries removed.
