@@ -13,7 +13,9 @@
 | P2 | IN-020 | Intraday / ODR | Hold unified 30-symbol SIP backtest | BLOCKED BY IN-019 | No run or production/Neon mutation while protected |
 | P3 | IN-022 | Intraday / ODR | Review missing `intraday_sessions` dependency in offline Neon round-trip workflow | BLOCKED / DESIGN REVIEW | No schema migration has been performed; inspect expected schema/environment before writes |
 | P3 | SW-019 | Swing | Capture one actual scheduled Telegram delivery and its persisted completion marker | IN-PROGRESS | Scheduler startup alone does not count; require both delivery and persisted marker |
-| P3 | IN-030 | Intraday | Verify Daily P/L in the first open-session Telegram report and confirm Neon persistence | PENDING | Requires an actual open US session, visible report value, and read-only Neon confirmation |\n| P3 | IN-031 | Intraday | Perform a small historical Alpaca SIP request for read-only validation | PENDING | Requires an actual successful SIP response and returned rows; linked to parent task IN-005 |\n| P4 | SW-026 / SW-027 | Swing | Recheck Render only if needed for operational verification | DONE-VERIFIED / RECHECK AS NEEDED | Last verified 2026-12-05; recheck before claiming current live status |
+| P3 | IN-030 | Intraday | Verify Daily P/L in the first open-session Telegram report and confirm Neon persistence | PENDING | Requires an actual open US session, visible report value, and read-only Neon confirmation |
+| P3 | IN-031 | Intraday | Perform a small historical Alpaca SIP request for read-only validation | PENDING | Requires an actual successful SIP response and returned rows; linked to parent task IN-005 |
+| P4 | SW-026 / SW-027 | Swing | Recheck Render only if needed for operational verification | DONE-VERIFIED / RECHECK AS NEEDED | Last verified 2026-12-05; recheck before claiming current live status |
 
 ## Verified completed
 
