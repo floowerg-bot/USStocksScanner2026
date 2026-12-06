@@ -402,6 +402,29 @@ class RecommendationTests(unittest.TestCase):
         self.assertEqual(record["days_remaining"], 0)
         self.assertEqual(record["result_date"], "2025-01-10")
 
+    def test_expiry_after_missed_run_uses_actual_last_session_date(self):
+        self.create()
+
+        rows = [
+            [105, 96, 100],
+            [105, 96, 101],
+            [106, 96, 102],
+            [105, 96, 101],
+            [106, 96, 100],
+            [105, 96, 100],
+            [105, 96, 100],
+        ]
+
+        data = self.history(rows)
+
+        # The updater next runs on Saturday after Friday's sixth session.
+        self.run_update(data, "2025-01-11", now_time=time(16, 20))
+        record = self.get_record()
+
+        self.assertEqual(record["status"], "EXPIRED")
+        self.assertEqual(record["result_date"], "2025-01-10")
+        self.assertEqual(record["days_remaining"], 0)
+
     def test_repeated_update_does_not_double_count(self):
         self.create()
 
@@ -483,6 +506,29 @@ class RecommendationTests(unittest.TestCase):
         self.assertEqual(record["validity_days"], 10)
         self.assertEqual(record["extension_count"], 1)
 
+    def test_extension_is_allowed_during_sixth_session_before_finalization(self):
+        self.create()
+
+        with patch.object(
+            rec,
+            "_now_ny",
+            return_value=datetime(
+                2025, 1, 10, 16, 14,
+                tzinfo=rec.NY,
+            ),
+        ):
+            with patch.object(
+                rec,
+                "_extension_conditions",
+                return_value=(True, "الشروط إيجابية"),
+            ):
+                success, message = rec.extend_recommendation("TEST")
+
+        self.assertTrue(success)
+        record = self.get_record()
+        self.assertEqual(record["validity_days"], 10)
+        self.assertTrue(record["extended"])
+
     def test_expired_recommendation_cannot_be_extended(self):
         self.create()
 
@@ -490,7 +536,7 @@ class RecommendationTests(unittest.TestCase):
             rec,
             "_now_ny",
             return_value=datetime(
-                2025, 1, 10, 15, 0,
+                2025, 1, 10, 16, 15,
                 tzinfo=rec.NY,
             ),
         ):
