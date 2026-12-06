@@ -1818,3 +1818,11 @@ The conversation used the labels IN-008 and IN-009 for two newly discussed check
 - Recorded the merged implementation, CI outcomes, and successful Render deployment for IN-032.
 - Updated IN-032 to DONE-IMPLEMENTED while retaining the actual Telegram runtime check as an explicit outstanding completion condition.
 - No Swing, permissions, Neon schema/data, credentials, ODR source, or trading execution behavior was changed.
+
+
+### IN-032 execution verification addendum — 2026-12-06
+
+- Latest push-triggered Intraday V1.5 workflow run `47693561681` completed SUCCESS; full configured suite: **247 tests passed** (`Ran 247 tests`, `OK`), including the 7 focused ticker parser tests.
+- Latest push-triggered ODR regression run `47693561783` completed SUCCESS; **20 ODR tests passed**. No ODR source files were changed by the ticker-analysis repair.
+- Render service `intraday-engine` (`srv-dc81tce8bjmc73d7ap7g`) deployment `dep-dcarng3bc2fs73espfs0` is LIVE on commit `047a139927ee33e773f45d040815305937b05904`. Startup logs confirm state stores initialized, Telegram webhook registered, and Gunicorn listening on port 10000. Render log records `GET /health` → HTTP 200 at `2026-12-06T19:50:12Z`.
+- These are deployment and automated-test confirmations, not a simulated Telegram message. IN-032 remains DONE-IMPLEMENTED; manual Telegram message confirmation remains the final runtime acceptance check, and a full technical card requires an open US session.
