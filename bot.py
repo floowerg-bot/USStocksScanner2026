@@ -21,6 +21,7 @@ import psycopg
 
 from psycopg.types.json import Jsonb
 from flask import Flask, request
+from recommendations import filter_recommendation_view
 
 
 # ==========================================================
@@ -2319,25 +2320,26 @@ def check_watchlist_alerts():
 # HISTORY
 # ==========================================================
 
-def handle_recommendations(chat_id):
-    records = load_recommendations()
+def _handle_recommendation_view(chat_id, view):
+    records = filter_recommendation_view(load_recommendations(), view)
+    english = language_of(chat_id) == "en"
 
     if not records:
-        send_message(
-            chat_id,
-            "📂 لا توجد توصيات مسجلة حتى الآن."
-        )
+        if view == "active":
+            message = (
+                "No active recommendations at the moment."
+                if english else "لا توجد توصيات نشطة حالياً."
+            )
+        else:
+            message = (
+                "No completed recommendations in history yet."
+                if english else "لا توجد توصيات مغلقة في السجل حتى الآن."
+            )
+        send_message(chat_id, message)
         return
 
-    selected = sorted(
-        records,
-        key=lambda item: item.get("created_at", ""),
-        reverse=True
-    )[:15]
-
-    closed_statuses = {
-        "TARGET_HIT", "STOP_HIT", "EXPIRED", "AMBIGUOUS"
-    }
+    selected = records[:15]
+    closed_statuses = {"TARGET_HIT", "STOP_HIT", "EXPIRED", "AMBIGUOUS"}
 
     header = (
         f"{'SYMBOL':<7} {'SIGNAL':<10} {'STATUS':<12} "
@@ -2349,7 +2351,6 @@ def handle_recommendations(chat_id):
         symbol = str(record.get("symbol", "-")).upper()[:7]
         signal = str(record.get("signal", "BUY")).upper()
         signal = "STRONG BUY" if signal == "STRONG BUY" else "BUY"
-
         status = str(record.get("status", "-")).upper()
         icon = (
             "🎯" if status == "TARGET_HIT"
@@ -2358,12 +2359,10 @@ def handle_recommendations(chat_id):
             else "⚠️" if status == "AMBIGUOUS"
             else "⌛"
         )
-
         current = float(
             record.get("current_price", record.get("price", record.get("entry_price", 0))) or 0
         )
         target = float(record.get("target_price", 0) or 0)
-
         remaining = (
             0 if status in closed_statuses
             else int(record.get("days_remaining", 0) or 0)
@@ -2374,27 +2373,43 @@ def handle_recommendations(chat_id):
                 record.get("validity_days", DEFAULT_VALIDITY_DAYS)
             ) or DEFAULT_VALIDITY_DAYS
         )
-
         price_pair = (
             f"{current:.2f}/{target:.2f}"
-            if current > 0 and target > 0
-            else "-"
+            if current > 0 and target > 0 else "-"
         )
         days_pair = f"{remaining}/{validity}"
-
         lines.append(
             f"{symbol:<7} {signal:<10} "
             f"{(icon + ' ' + status):<12} "
             f"{price_pair:<17} {days_pair:<5}"
         )
 
+    if view == "active":
+        title = (
+            "🟢 Active Recommendations — latest 15"
+            if english else "🟢 التوصيات النشطة — آخر 15 توصية"
+        )
+        footer = (
+            "Price: current/target | Days: remaining/validity"
+            if english else "السعر: الحالي/الهدف | الأيام: المتبقي/الصلاحية"
+        )
+    else:
+        title = (
+            "📚 Recommendation History — latest 15 closed"
+            if english else "📚 سجل التوصيات — آخر 15 توصية مغلقة"
+        )
+        footer = (
+            "Closed records only: target, stop, expiry or ambiguous."
+            if english else "يعرض الصفقات المغلقة فقط: هدف أو وقف أو انتهاء أو حالة ملتبسة."
+        )
+
     message = (
-        "📚 <b>سجل التوصيات — آخر 15 توصية</b>\n"
+        f"<b>{title}</b>\n"
         "<pre>" + html.escape("\n".join(lines)) + "</pre>\n"
-        "السعر: الحالي/الهدف | الأيام: المتبقي/الصلاحية"
+        + footer
     )
 
-    if is_admin(chat_id) and any(
+    if view == "active" and is_admin(chat_id) and any(
         str(record.get("status", "")).upper() == "ACTIVE"
         and int(record.get("extension_count", 0)) < 1
         for record in selected
@@ -2404,12 +2419,17 @@ def handle_recommendations(chat_id):
             "/extend SYMBOL"
         )
 
-    send_message(
-        chat_id,
-        message,
-        parse_mode="HTML"
-    )
+    send_message(chat_id, message, parse_mode="HTML")
 
+
+def handle_recommendations(chat_id):
+    """Compatibility handler for /recommendations: ACTIVE records only."""
+    _handle_recommendation_view(chat_id, "active")
+
+
+def handle_recommendation_history(chat_id):
+    """Show completed/closed recommendations only."""
+    _handle_recommendation_view(chat_id, "history")
 
 # ==========================================================
 # PERFORMANCE REPORT
@@ -2496,7 +2516,10 @@ def main_menu_keyboard(chat_id):
             ],
             [
                 {"text": "⭐ Watchlist"},
-                {"text": "📋 Recommendations"}
+                {"text": "🟢 Active Recommendations"}
+            ],
+            [
+                {"text": "📚 Recommendation History"}
             ],
             [
                 {"text": "📊 Performance"}
@@ -2519,7 +2542,10 @@ def main_menu_keyboard(chat_id):
             ],
             [
                 {"text": "⭐ قائمة المراقبة"},
-                {"text": "📋 سجل التوصيات"}
+                {"text": "🟢 التوصيات النشطة"}
+            ],
+            [
+                {"text": "📚 سجل التوصيات"}
             ],
             [
                 {"text": "📊 أداء التوصيات"}
@@ -2876,10 +2902,27 @@ def handle_update(update):
 
         if (
             command == "/recommendations"
-            or text in ("📋 سجل التوصيات", "📋 Recommendations")
+            or text in (
+                "🟢 التوصيات النشطة",
+                "📋 التوصيات النشطة",
+                "🟢 Active Recommendations",
+                "📋 Recommendations",
+            )
         ):
             register_chat(chat)
             handle_recommendations(chat)
+            return
+
+        if (
+            command in ("/history", "/recommendation_history")
+            or text in (
+                "📚 سجل التوصيات",
+                "📋 سجل التوصيات",
+                "📚 Recommendation History",
+            )
+        ):
+            register_chat(chat)
+            handle_recommendation_history(chat)
             return
 
         if (
