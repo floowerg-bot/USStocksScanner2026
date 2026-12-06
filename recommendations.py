@@ -891,15 +891,31 @@ def extend_recommendation(symbol):
         )
     )
 
-    today_ny = _now_ny().date()
+    now_ny = _now_ny()
+    today_ny = now_ny.date()
+
+    expiry_session_date = date.fromisoformat(
+        _expiry_date(
+            selected_record.get("created_at"),
+            current_validity,
+        )
+    )
+
+    expiry_completed = (
+        today_ny > expiry_session_date
+        or (
+            today_ny == expiry_session_date
+            and now_ny.time() >= DAILY_BAR_FINALIZATION_TIME
+        )
+    )
+
+    if expiry_completed:
+        return False, "انتهت صلاحية التوصية ولا يمكن تمديدها"
 
     elapsed = _trading_day_distance(
         created.astimezone(NY).date(),
         today_ny,
     )
-
-    if elapsed >= current_validity:
-        return False, "انتهت صلاحية التوصية ولا يمكن تمديدها"
 
     if current_validity >= MAX_VALIDITY_DAYS:
         return False, "وصلت التوصية إلى الحد الأقصى للصلاحية"
@@ -1281,10 +1297,20 @@ def update_recommendation_prices():
                 # Expiry is effective only after the final required
                 # trading session has completed. During that session, keep
                 # the recommendation active until the regular close.
+                expiry_session_date = date.fromisoformat(
+                    _expiry_date(
+                        record.get("created_at"),
+                        validity,
+                    )
+                )
+
+                # If the updater missed the expiry-day run (for example,
+                # it next runs on a weekend), record the actual final
+                # trading session rather than the later processing date.
                 final_session_completed = (
-                    elapsed > validity
+                    today_ny > expiry_session_date
                     or (
-                        elapsed == validity
+                        today_ny == expiry_session_date
                         and current_session_complete
                     )
                 )
@@ -1294,7 +1320,7 @@ def update_recommendation_prices():
                     record["status"] = "EXPIRED"
                     record["result"] = "EXPIRED"
                     record["closed_at"] = _now().isoformat()
-                    record["result_date"] = today_ny.isoformat()
+                    record["result_date"] = expiry_session_date.isoformat()
                     record["days_remaining"] = 0
 
             _update_record(
