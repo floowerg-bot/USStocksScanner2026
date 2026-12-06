@@ -1103,7 +1103,11 @@ def update_recommendation_prices():
 
     records = load_recommendations()
 
-    today_ny = _now_ny().date()
+    now_ny = _now_ny()
+    today_ny = now_ny.date()
+    # Daily OHLC bars for the current session are incomplete until the
+    # regular US market close. Do not use them to trigger exits or expiry.
+    current_session_complete = now_ny.time() >= time(16, 0)
 
     for record_id, record in records.items():
 
@@ -1215,6 +1219,15 @@ def update_recommendation_prices():
                     if session_date > today_ny:
                         continue
 
+                    # yfinance may expose today's still-forming daily candle.
+                    # Ignore it until 16:00 New York time to avoid premature
+                    # target/stop decisions from partial High/Low values.
+                    if (
+                        session_date == today_ny
+                        and not current_session_complete
+                    ):
+                        continue
+
                     if not _is_market_session(session_date):
                         continue
 
@@ -1253,7 +1266,18 @@ def update_recommendation_prices():
                     validity - elapsed,
                 )
 
-                if elapsed >= validity:
+                # Expiry is effective only after the final required
+                # trading session has completed. During that session, keep
+                # the recommendation active until the regular close.
+                final_session_completed = (
+                    elapsed > validity
+                    or (
+                        elapsed == validity
+                        and current_session_complete
+                    )
+                )
+
+                if final_session_completed:
 
                     record["status"] = "EXPIRED"
                     record["result"] = "EXPIRED"
