@@ -776,5 +776,117 @@ class ProductionScannerTests(unittest.TestCase):
         post.assert_not_called()
 
 
+    def test_register_chat_rolls_back_when_neon_persistence_fails(self):
+        chats = []
+        with (
+            patch.object(bot, "chat_ids", chats),
+            patch.object(bot, "save_json", return_value=False),
+        ):
+            self.assertFalse(bot.register_chat("chat-1"))
+        self.assertEqual(chats, [])
+
+    def test_admin_addition_rolls_back_when_persistence_fails(self):
+        admins = []
+        with (
+            patch.object(bot, "admin_chat_ids", admins),
+            patch.object(bot, "TELEGRAM_OWNER_ID", "owner"),
+            patch.object(bot, "save_json", return_value=False),
+        ):
+            self.assertFalse(bot.add_admin("admin-1"))
+        self.assertEqual(admins, [])
+
+    def test_admin_removal_rolls_back_when_persistence_fails(self):
+        admins = ["admin-1", "admin-2"]
+        with (
+            patch.object(bot, "admin_chat_ids", admins),
+            patch.object(bot, "TELEGRAM_OWNER_ID", "owner"),
+            patch.object(bot, "save_json", return_value=False),
+        ):
+            self.assertFalse(bot.remove_admin("admin-1"))
+        self.assertEqual(admins, ["admin-1", "admin-2"])
+
+    def test_language_callback_rolls_back_when_persistence_fails(self):
+        languages = {"chat-1": "ar"}
+        callback = {
+            "id": "language-test",
+            "message": {"chat": {"id": "chat-1"}},
+            "data": "lang:en",
+        }
+        with (
+            patch.object(bot, "user_languages", languages),
+            patch.object(bot, "save_json", return_value=False),
+            patch.object(bot, "answer_callback") as answer,
+            patch.object(bot, "show_main_menu") as menu,
+        ):
+            bot.handle_callback(callback)
+        self.assertEqual(languages, {"chat-1": "ar"})
+        answer.assert_called_once_with(
+            "language-test", "Could not save language; try again"
+        )
+        menu.assert_not_called()
+
+    def test_daily_report_does_not_mark_delivered_when_only_photo_succeeds(self):
+        original_schedule = bot.watch_schedule.copy()
+        original_chats = list(bot.chat_ids)
+        bot.watch_schedule.clear()
+        bot.chat_ids[:] = ["chat-1"]
+        fixed_now = pd.Timestamp("2026-12-07 18:00", tz=bot.NY).to_pydatetime()
+        try:
+            with (
+                patch.object(bot, "datetime") as clock,
+                patch.object(bot, "load_recommendations", return_value=[]),
+                patch.object(bot, "get_recommendation_summary", return_value={
+                    "total": 0, "active": 0, "target_hit": 0,
+                    "stop_hit": 0, "expired": 0, "ambiguous": 0,
+                    "success_rate": 0.0,
+                }),
+                patch.object(bot, "create_swing_daily_report_image", return_value=object()),
+                patch.object(bot, "send_telegram_photo", return_value=True),
+                patch.object(bot, "send_message", return_value={"ok": False}),
+                patch.object(bot, "save_json", return_value=True) as save,
+            ):
+                clock.now.return_value = fixed_now
+                self.assertFalse(bot.send_daily_performance_report())
+            self.assertNotIn("daily_report_delivery", bot.watch_schedule)
+            save.assert_not_called()
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original_schedule)
+            bot.chat_ids[:] = original_chats
+
+    def test_daily_report_marks_delivered_when_text_succeeds_even_if_photo_fails(self):
+        original_schedule = bot.watch_schedule.copy()
+        original_chats = list(bot.chat_ids)
+        bot.watch_schedule.clear()
+        bot.chat_ids[:] = ["chat-1"]
+        fixed_now = pd.Timestamp("2026-12-07 18:00", tz=bot.NY).to_pydatetime()
+        try:
+            with (
+                patch.object(bot, "datetime") as clock,
+                patch.object(bot, "load_recommendations", return_value=[]),
+                patch.object(bot, "get_recommendation_summary", return_value={
+                    "total": 0, "active": 0, "target_hit": 0,
+                    "stop_hit": 0, "expired": 0, "ambiguous": 0,
+                    "success_rate": 0.0,
+                }),
+                patch.object(bot, "create_swing_daily_report_image", return_value=object()),
+                patch.object(bot, "send_telegram_photo", return_value=False),
+                patch.object(bot, "send_message", return_value={"ok": True}),
+                patch.object(bot, "save_json", return_value=True) as save,
+            ):
+                clock.now.return_value = fixed_now
+                self.assertTrue(bot.send_daily_performance_report())
+            self.assertEqual(
+                bot.watch_schedule["daily_report_delivery"]["2026-12-07"],
+                ["chat-1"],
+            )
+            save.assert_called_once()
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original_schedule)
+            bot.chat_ids[:] = original_chats
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
