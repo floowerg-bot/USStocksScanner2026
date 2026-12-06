@@ -60,7 +60,7 @@ The AAPL future-holdout evaluator is isolated on `research/aapl-holdout-v1-main`
 
 ## Latest research verification
 
-- [Master Task Register V33](docs/MASTER_TASK_REGISTER_V34.md)
+- [Master Task Register V34](docs/MASTER_TASK_REGISTER_V34.md)
 - [Project Master Index V2.8](docs/PROJECT_MASTER_REGISTER_V2.8.md)
 - [ODR Project Register V1.13](docs/intraday/ODR_PROJECT_REGISTER_V1.13.md)
 - [AAPL Discovery Multiple Testing V1](docs/intraday/AAPL_DISCOVERY_MULTIPLE_TESTING_V1.md)
