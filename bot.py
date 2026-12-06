@@ -2338,7 +2338,7 @@ def _handle_recommendation_view(chat_id, view):
         send_message(chat_id, message)
         return
 
-    selected = records[:15]
+    selected = records[:25] if view == "active" else records[:15]
     closed_statuses = {"TARGET_HIT", "STOP_HIT", "EXPIRED", "AMBIGUOUS"}
 
     header = (
@@ -2386,8 +2386,8 @@ def _handle_recommendation_view(chat_id, view):
 
     if view == "active":
         title = (
-            "🟢 Active Recommendations — latest 15"
-            if english else "🟢 التوصيات النشطة — آخر 15 توصية"
+            "🟢 Active Recommendations — latest 25"
+            if english else "🟢 التوصيات النشطة — آخر 25 توصية"
         )
         footer = (
             "Price: current/target | Days: remaining/validity"
