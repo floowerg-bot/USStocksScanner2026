@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 from zoneinfo import ZoneInfo
 import pandas as pd
 import intraday_reentry as reentry
@@ -56,6 +57,61 @@ class ReentryTests(unittest.TestCase):
         frame.iloc[-1, frame.columns.get_loc("High")] = 1
         result = reentry.evaluate_reentry(frame)
         self.assertNotEqual(result["event"], "STRONG_STRONG_BUY")
+
+    def test_strong_strong_buy_requires_previous_target_hit(self):
+        frame = bars([100 + i * 0.02 for i in range(40)])
+        frame.iloc[-1, frame.columns.get_loc("Open")] = 101.15
+        frame.iloc[-1, frame.columns.get_loc("High")] = 101.30
+        frame.iloc[-1, frame.columns.get_loc("Low")] = 101.10
+        frame.iloc[-1, frame.columns.get_loc("Close")] = 101.20
+        n = len(frame)
+        idx = frame.index
+        atr = pd.Series([0.5] * n, index=idx)
+        rsi = pd.Series([65.0] * (n - 1) + [66.0], index=idx)
+        vwap = pd.Series([101.0] * n, index=idx)
+        ema9 = pd.Series([101.10] * n, index=idx)
+        ema20 = pd.Series([101.05] * n, index=idx)
+        relvol = pd.Series([1.5] * n, index=idx)
+        with unittest.mock.patch.object(
+            reentry, "_indicators",
+            return_value=(atr, rsi, vwap, ema9, ema20, relvol),
+        ):
+            without_target = reentry.evaluate_reentry(
+                frame, now=idx[-1] + pd.Timedelta(minutes=2),
+                previous_target_hit=False,
+            )
+            with_target = reentry.evaluate_reentry(
+                frame, now=idx[-1] + pd.Timedelta(minutes=2),
+                previous_target_hit=True,
+            )
+        self.assertNotEqual(without_target["event"], "STRONG_STRONG_BUY")
+        self.assertEqual(with_target["event"], "STRONG_STRONG_BUY")
+        self.assertEqual(with_target["execution_mode"], "READ_ONLY")
+        self.assertFalse(with_target["order_submitted"])
+
+    def test_reentry_confirmed_requires_previous_target_hit(self):
+        frame = bars([100 + i * 0.02 for i in range(40)])
+        frame.iloc[-1, frame.columns.get_loc("Open")] = 101.15
+        frame.iloc[-1, frame.columns.get_loc("High")] = 101.30
+        frame.iloc[-1, frame.columns.get_loc("Low")] = 101.10
+        frame.iloc[-1, frame.columns.get_loc("Close")] = 101.20
+        n = len(frame)
+        idx = frame.index
+        atr = pd.Series([0.5] * n, index=idx)
+        rsi = pd.Series([65.0] * (n - 1) + [66.0], index=idx)
+        vwap = pd.Series([101.0] * n, index=idx)
+        ema9 = pd.Series([101.10] * n, index=idx)
+        ema20 = pd.Series([101.05] * n, index=idx)
+        relvol = pd.Series([1.5] * n, index=idx)
+        with unittest.mock.patch.object(
+            reentry, "_indicators",
+            return_value=(atr, rsi, vwap, ema9, ema20, relvol),
+        ):
+            result = reentry.evaluate_reentry(
+                frame, now=idx[-1] + pd.Timedelta(minutes=2),
+                previous_target_hit=False,
+            )
+        self.assertNotIn(result["event"], {"REENTRY_CONFIRMED", "STRONG_STRONG_BUY"})
 
 
 if __name__ == "__main__":
