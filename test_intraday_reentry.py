@@ -21,6 +21,20 @@ def bars(prices, volumes=None):
 
 
 class ReentryTests(unittest.TestCase):
+    def test_feature_flag_is_disabled_for_missing_or_false_values(self):
+        for value in (None, "", "false", "0", "no", "off"):
+            with self.subTest(value=value):
+                if value is None:
+                    with mock.patch.dict("os.environ", {}, clear=True):
+                        self.assertFalse(reentry.post_target_reentry_enabled())
+                else:
+                    self.assertFalse(reentry.post_target_reentry_enabled(value))
+
+    def test_feature_flag_requires_explicit_truthy_value(self):
+        for value in ("1", "true", "TRUE", "yes", "on"):
+            with self.subTest(value=value):
+                self.assertTrue(reentry.post_target_reentry_enabled(value))
+
     def test_requires_timezone_aware_index(self):
         frame = bars([100 + i * 0.02 for i in range(40)])
         frame.index = frame.index.tz_localize(None)
