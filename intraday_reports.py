@@ -88,9 +88,11 @@ def _render(title, session_date, report_id, rows, opening_only, qr_url=None):
     opening = [r for r in rows if _is_opening(r)]
     intraday = [r for r in rows if not _is_opening(r)]
     selected = opening if opening_only else rows
-    targets = sum(str(r.get("status", "")).upper() == "TARGET_HIT" for r in selected)
-    stops = sum(str(r.get("status", "")).upper() == "STOP_HIT" for r in selected)
-    opens = sum(str(r.get("status", "ACTIVE")).upper() in ("ACTIVE", "EXPIRED") for r in selected)
+    eligible = [r for r in selected if r.get("risk_approved") is True]
+    blocked_count = len(selected) - len(eligible)
+    targets = sum(str(r.get("status", "")).upper() == "TARGET_HIT" for r in eligible)
+    stops = sum(str(r.get("status", "")).upper() == "STOP_HIT" for r in eligible)
+    opens = sum(str(r.get("status", "ACTIVE")).upper() in ("ACTIVE", "EXPIRED") for r in eligible)
     sections = [("توصيات الافتتاح", opening)] if opening_only else [("توصيات الافتتاح", opening), ("توصيات أثناء الجلسة", intraday)]
     card_h = 190
     section_heights = [74 + max(1, len(items))*card_h + 18 for _, items in sections]
@@ -119,10 +121,11 @@ def _render(title, session_date, report_id, rows, opening_only, qr_url=None):
     txt(66,y+22,title,blue,title_f); txt(68,y+82,f"SESSION: {session_date} | NEW YORK",muted,body_f)
     y+=150
     box((MARGIN,y,WIDTH-MARGIN,y+154),"#F5F7FA")
-    txt(66,y+18,f"إجمالي التوصيات: {len(selected)}",ink,section_f)
+    txt(66,y+18,f"التوصيات المؤهلة: {len(eligible)}",ink,section_f)
     txt(66,y+78,f"حققت الهدف: {targets}",green,body_f)
     txt(350,y+78,f"ضربت الوقف: {stops}",red,body_f)
     txt(640,y+78,f"مفتوحة: {opens}","#B7791F",body_f)
+    txt(66,y+120,f"إشارات محجوبة ببوابة المخاطر: {blocked_count} (مستبعدة من الأداء)","#B7791F",small_f)
     y+=174
 
     for section_index,(section_title,section_rows) in enumerate(sections):
