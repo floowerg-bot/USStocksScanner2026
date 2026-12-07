@@ -1,18 +1,18 @@
-# ODR isolated feature validation
-name: Intraday ODR tests
+# Isolated Intraday feature validation
+name: Intraday isolated tests
 on:
   push:
-    branches: [odr-development, feature/odr-trigger-diagnostics-v1]
+    branches: [odr-development, feature/odr-trigger-diagnostics-v1, feature/intraday-alert-diagnostics-v1]
   pull_request:
-    branches: [intraday-production]
+    branches: [odr-development]
 jobs:
-  odr-unit-tests:
+  intraday-unit-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install --upgrade pip pandas requests
-      - run: python -m py_compile intraday_odr.py intraday_app.py
-      - run: python -m unittest -v test_intraday_odr.py
+      - run: python -m pip install --upgrade pip pandas requests pillow flask apscheduler
+      - run: python -m py_compile intraday_odr.py intraday_app.py intraday_alerts.py
+      - run: python -m unittest -v test_intraday_odr.py test_intraday_alerts.py
