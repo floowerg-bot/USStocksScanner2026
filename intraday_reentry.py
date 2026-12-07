@@ -140,12 +140,12 @@ def evaluate_reentry(data, now=None, previous_target_hit=False):
     reason = "No qualified continuation or re-entry event"
     if extended and momentum:
         event, reason = "CHASE_WARNING", "Price is extended from VWAP; do not chase"
-    elif previous_target_hit and trend and close > vw and not extended:
-        event, reason = "CONTINUATION", "Uptrend remains intact after prior target"
     elif previous_target_hit and pullback_zone and trend and higher_low:
         event, reason = "PULLBACK_WATCH", "Controlled pullback near VWAP with structure intact"
         if momentum and close > vw:
             event, reason = "REENTRY_FORMING", "Pullback is stabilizing; early momentum is returning, await full confirmation"
+    elif previous_target_hit and trend and close > vw and not extended:
+        event, reason = "CONTINUATION", "Uptrend remains intact after prior target"
     # Re-entry classifications are valid only inside a cycle that was
     # explicitly started after the original recommendation target was hit.
     # This prevents an ordinary first-entry setup from being mislabeled as
