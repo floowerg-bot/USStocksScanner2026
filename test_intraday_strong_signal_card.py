@@ -39,12 +39,23 @@ class StrongStrongBuyCardTests(unittest.TestCase):
         self.assertTrue(qualifies_strong_strong_buy(item))
         self.assertEqual(promote_signal(item)["signal"], "STRONG STRONG BUY")
 
-    def test_does_not_promote_regular_buy_or_weak_confirmation(self):
+    def test_promotes_buy_and_direct_jump_from_other_states(self):
+        for prior_signal in ("BUY", "WAIT", "AVOID", "SELL"):
+            with self.subTest(prior_signal=prior_signal):
+                item = qualified_item()
+                item["signal"] = prior_signal
+                self.assertTrue(qualifies_strong_strong_buy(item))
+                self.assertEqual(promote_signal(item)["signal"], "STRONG STRONG BUY")
+
+    def test_does_not_promote_when_a_required_confirmation_is_missing(self):
         item = qualified_item()
-        item["signal"] = "BUY"
-        self.assertFalse(qualifies_strong_strong_buy(item))
-        item["signal"] = "STRONG BUY"
         item["entry_ready"] = False
+        self.assertFalse(qualifies_strong_strong_buy(item))
+        item = qualified_item()
+        item["direction"] = "SELL"
+        self.assertFalse(qualifies_strong_strong_buy(item))
+        item = qualified_item()
+        item["volume_ratio"] = 1.19
         self.assertFalse(qualifies_strong_strong_buy(item))
 
     def test_entry_zone_is_two_prices_and_atr_based(self):
