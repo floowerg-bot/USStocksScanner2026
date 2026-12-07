@@ -753,6 +753,7 @@ def handle_telegram_message(message):
         else parse_ticker_request(text)
     )
     if requested_ticker:
+        item = None
         try:
             analysis = scan_watchlist(symbols=[requested_ticker])
             results = analysis.get("results", []) if isinstance(analysis, dict) else []
