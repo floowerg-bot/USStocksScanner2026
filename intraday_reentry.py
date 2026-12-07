@@ -496,3 +496,136 @@ def expire_stale_reentry_cycles(now=None, max_age_days=5):
                 (stamp.to_pydatetime(), stamp.to_pydatetime(), state._account_scope(), cutoff),
             )
             return {"expired": max(0, int(cur.rowcount or 0))}
+
+
+def backtest_reentry_cycle(symbol, data, target_hit_at, slippage_bps=5.0, fee_bps=0.0):
+    """Replay one post-target cycle; signal bar is never used as the entry fill."""
+    symbol = str(symbol or "").strip().upper()
+    if not symbol or len(symbol) > 20:
+        raise ValueError("Invalid symbol")
+    hit = pd.Timestamp(target_hit_at)
+    if hit.tzinfo is None:
+        raise ValueError("target_hit_at must be timezone-aware")
+    for name, value in (("slippage_bps", slippage_bps), ("fee_bps", fee_bps)):
+        number = _finite(value)
+        if number is None or number < 0 or number > 500:
+            raise ValueError(f"Invalid {name}")
+    frame = _clean_closed_bars(data)
+    if frame is None:
+        return {"symbol": symbol, "status": "NO_DATA", "trades": 0}
+    frame = frame.loc[frame.index > hit.tz_convert("UTC")]
+    if len(frame) < 31:
+        return {"symbol": symbol, "status": "INSUFFICIENT_POST_TARGET_BARS", "trades": 0}
+    slip = float(slippage_bps) / 10000.0
+    fee = float(fee_bps) / 10000.0
+    signal_result = None
+    signal_index = None
+    for i in range(29, len(frame) - 1):
+        snapshot = frame.iloc[:i + 1]
+        as_of = snapshot.index[-1] + pd.Timedelta(minutes=1)
+        candidate = evaluate_reentry(
+            snapshot, now=as_of.to_pydatetime(), previous_target_hit=True
+        )
+        if candidate.get("event") in {"REENTRY_CONFIRMED", "STRONG_STRONG_BUY"}:
+            signal_result, signal_index = candidate, i
+            break
+    if signal_result is None:
+        return {"symbol": symbol, "status": "NO_SIGNAL", "trades": 0}
+    entry_bar = frame.iloc[signal_index + 1]
+    entry_at = frame.index[signal_index + 1]
+    entry = float(entry_bar.Open) * (1 + slip)
+    stop = _finite(signal_result.get("stop_loss"))
+    target = _finite(signal_result.get("target_price"))
+    if stop is None or target is None or not stop < entry < target:
+        return {
+            "symbol": symbol, "status": "INVALID_NEXT_BAR_FILL", "trades": 0,
+            "signal_at": signal_result.get("signal_at"),
+        }
+    risk = entry - stop
+    if risk <= 0 or (target - entry) / risk < 1.5:
+        return {"symbol": symbol, "status": "INVALID_REWARD_RISK", "trades": 0}
+    exit_status, exit_raw, exit_at = "OPEN", None, None
+    for stamp, bar in frame.iloc[signal_index + 1:].iterrows():
+        stop_hit = float(bar.Low) <= stop
+        target_hit = float(bar.High) >= target
+        if stop_hit or target_hit:
+            # Conservative tie-break: stop wins if both levels trade in one bar.
+            exit_status = "STOP_HIT" if stop_hit else "TARGET_HIT"
+            exit_raw = stop if stop_hit else target
+            exit_at = stamp
+            break
+    exit_fill = exit_raw * (1 - slip) if exit_raw is not None else None
+    return_pct = (
+        ((exit_fill / entry) - 1) * 100 - 2 * float(fee_bps) / 100
+        if exit_fill is not None else None
+    )
+    return {
+        "symbol": symbol, "status": exit_status, "trades": 1,
+        "event": signal_result["event"],
+        "target_hit_at": hit.isoformat(),
+        "signal_bar_at": signal_result.get("bar_at"),
+        "signal_at": signal_result.get("signal_at"),
+        "entry_at": entry_at.isoformat(),
+        "entry_price": round(entry, 6),
+        "stop_loss": round(stop, 6), "target_price": round(target, 6),
+        "exit_at": exit_at.isoformat() if exit_at is not None else None,
+        "exit_price": round(exit_fill, 6) if exit_fill is not None else None,
+        "return_pct": round(return_pct, 4) if return_pct is not None else None,
+        "r_multiple": round((exit_fill - entry) / risk, 4) if exit_fill is not None else None,
+        "execution_mode": "READ_ONLY", "orders_submitted": 0,
+    }
+
+
+def run_reentry_six_month_backtest(cycles, now=None, feed="sip", progress_callback=None):
+    """Run six-month Alpaca 1m replay for supplied historical target-hit cycle records."""
+    if not isinstance(cycles, list) or not cycles:
+        raise ValueError("A non-empty list of historical target-hit cycles is required")
+    if len(cycles) > 500:
+        raise ValueError("At most 500 cycles can be replayed in one job")
+    selected_feed = str(feed).strip().lower()
+    if selected_feed not in {"sip", "iex"}:
+        raise ValueError("feed must be sip or iex")
+    stamp = pd.Timestamp(now or datetime.now(timezone.utc))
+    if stamp.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    end = stamp.tz_convert("UTC")
+    if selected_feed == "sip":
+        end -= pd.Timedelta(minutes=16)
+    start = end - pd.Timedelta(days=183)
+    from intraday_odr import fetch_alpaca_bars
+    symbols = sorted({str(item.get("symbol") or "").strip().upper() for item in cycles})
+    if any(not symbol or len(symbol) > 20 for symbol in symbols):
+        raise ValueError("Every cycle must include a valid symbol")
+    frames, diagnostics = {}, {}
+    for symbol in symbols:
+        if progress_callback:
+            progress_callback({"event": "fetch_started", "symbol": symbol})
+        frame, diag = fetch_alpaca_bars(
+            symbol, start, end, page_limit=10000, max_pages=200, feed=selected_feed
+        )
+        frames[symbol], diagnostics[symbol] = frame, diag
+    results = []
+    for item in cycles:
+        symbol = str(item["symbol"]).strip().upper()
+        hit_at = item.get("target_hit_at")
+        if hit_at is None:
+            results.append({"symbol": symbol, "status": "MISSING_TARGET_HIT_TIME", "trades": 0})
+            continue
+        result = backtest_reentry_cycle(symbol, frames[symbol], hit_at)
+        result["recommendation_id"] = item.get("recommendation_id")
+        results.append(result)
+        if progress_callback:
+            progress_callback({"event": "cycle_replayed", "symbol": symbol, "status": result["status"]})
+    traded = [x for x in results if x.get("trades") == 1]
+    resolved = [x for x in traded if x.get("status") in {"TARGET_HIT", "STOP_HIT"}]
+    wins = sum(x["status"] == "TARGET_HIT" for x in resolved)
+    return {
+        "success": True, "feed": selected_feed,
+        "period_start": start.isoformat(), "period_end": end.isoformat(),
+        "cycles_requested": len(cycles), "cycles_with_trades": len(traded),
+        "resolved_trades": len(resolved), "target_hits": wins,
+        "stop_hits": sum(x["status"] == "STOP_HIT" for x in resolved),
+        "win_rate_pct": round(100 * wins / len(resolved), 2) if resolved else None,
+        "data_diagnostics": diagnostics, "results": results,
+        "execution_mode": "READ_ONLY", "orders_submitted": 0,
+    }
