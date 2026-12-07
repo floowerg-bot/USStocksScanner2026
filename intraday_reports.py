@@ -2,6 +2,7 @@
 from datetime import datetime, time
 from io import BytesIO
 from math import isfinite
+from pathlib import Path
 from zoneinfo import ZoneInfo
 from PIL import Image, ImageDraw, ImageFont
 import qrcode
@@ -42,30 +43,67 @@ def _performance(row):
     return (exit_price / entry - 1.0) * 100.0 if exit_price is not None else None
 
 def _status(row):
-    return {
+    status = str(row.get("status") or "ACTIVE").upper()
+    label, color = {
         "TARGET_HIT": ("حقق الهدف", "#168A50"),
         "STOP_HIT": ("ضرب الوقف", "#D64545"),
         "ACTIVE": ("نشط", "#B7791F"),
         "EXPIRED": ("مفتوح عند الإغلاق", "#B7791F"),
-    }.get(str(row.get("status") or "ACTIVE").upper(), ("غير محدد", "#667085"))
+    }.get(status, ("غير محدد", "#667085"))
+    if row.get("risk_approved") is not True:
+        label = {
+            "TARGET_HIT": "هدف محجوب",
+            "STOP_HIT": "وقف محجوب",
+            "ACTIVE": "نشط محجوب",
+            "EXPIRED": "منتهي محجوب",
+        }.get(status, "محجوب مخاطر")
+        color = "#B7791F"
+    return label, color
 
 def _font(size, bold=False):
-    path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-    try: return ImageFont.truetype(path, size)
-    except OSError: return ImageFont.load_default()
+    bundled = Path(__file__).resolve().parent / "assets" / "fonts" / "NotoSansArabic[wdth,wght].ttf"
+    candidates = [
+        str(bundled),
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
+    for path in candidates:
+        try:
+            face = ImageFont.truetype(path, size)
+            if bold and hasattr(face, "get_variation_axes"):
+                try:
+                    axes = face.get_variation_axes()
+                    values = [
+                        axis.get("maximum", axis.get("default", 400))
+                        if "weight" in str(axis.get("name", "")).lower()
+                        else axis.get("default", 100)
+                        for axis in axes
+                    ]
+                    face.set_variation_by_axes(values)
+                except (OSError, ValueError, AttributeError):
+                    pass
+            return face
+        except OSError:
+            continue
+    return ImageFont.load_default()
 
-def _render(title, session_date, report_id, rows, opening_only):
+def _render(title, session_date, report_id, rows, opening_only, qr_url=None):
     rows = [r for r in rows if isinstance(r, dict)]
     opening = [r for r in rows if _is_opening(r)]
     intraday = [r for r in rows if not _is_opening(r)]
     selected = opening if opening_only else rows
-    targets = sum(str(r.get("status", "")).upper() == "TARGET_HIT" for r in selected)
-    stops = sum(str(r.get("status", "")).upper() == "STOP_HIT" for r in selected)
-    opens = sum(str(r.get("status", "ACTIVE")).upper() in ("ACTIVE", "EXPIRED") for r in selected)
+    eligible = [r for r in selected if r.get("risk_approved") is True]
+    blocked_count = len(selected) - len(eligible)
+    targets = sum(str(r.get("status", "")).upper() == "TARGET_HIT" for r in eligible)
+    stops = sum(str(r.get("status", "")).upper() == "STOP_HIT" for r in eligible)
+    opens = sum(str(r.get("status", "ACTIVE")).upper() in ("ACTIVE", "EXPIRED") for r in eligible)
     sections = [("توصيات الافتتاح", opening)] if opening_only else [("توصيات الافتتاح", opening), ("توصيات أثناء الجلسة", intraday)]
     card_h = 190
     section_heights = [74 + max(1, len(items))*card_h + 18 for _, items in sections]
-    height = 360 + sum(section_heights) + 250
+    # Reserve enough room for the QR footer and its final caption line.
+    # The previous 250px estimate produced a 900x892 opening image.
+    height = 360 + sum(section_heights) + 320
     image = Image.new("RGB", (WIDTH, height), "#FFFFFF")
     draw = ImageDraw.Draw(image)
     ink, muted, blue, green, red = "#17212F", "#667085", "#1677C8", "#168A50", "#D64545"
@@ -88,10 +126,11 @@ def _render(title, session_date, report_id, rows, opening_only):
     txt(66,y+22,title,blue,title_f); txt(68,y+82,f"SESSION: {session_date} | NEW YORK",muted,body_f)
     y+=150
     box((MARGIN,y,WIDTH-MARGIN,y+154),"#F5F7FA")
-    txt(66,y+18,f"إجمالي التوصيات: {len(selected)}",ink,section_f)
+    txt(66,y+18,f"التوصيات المؤهلة: {len(eligible)}",ink,section_f)
     txt(66,y+78,f"حققت الهدف: {targets}",green,body_f)
     txt(350,y+78,f"ضربت الوقف: {stops}",red,body_f)
     txt(640,y+78,f"مفتوحة: {opens}","#B7791F",body_f)
+    txt(66,y+120,f"إشارات محجوبة ببوابة المخاطر: {blocked_count} (مستبعدة من الأداء)","#B7791F",small_f)
     y+=174
 
     for section_index,(section_title,section_rows) in enumerate(sections):
@@ -129,14 +168,14 @@ def _render(title, session_date, report_id, rows, opening_only):
         y+=18
 
     qr=qrcode.QRCode(version=2,box_size=5,border=2)
-    qr.add_data(report_id); qr.make(fit=True)
+    qr.add_data(qr_url or report_id); qr.make(fit=True)
     qr_img=qr.make_image(fill_color="#17212F",back_color="white").convert("RGB").resize((120,120))
     box((MARGIN,y,WIDTH-MARGIN,y+194),"#EEF5FC")
     image.paste(qr_img,(66,y+34))
     txt(220,y+32,"REPORT REFERENCE",blue,small_f)
     txt(220,y+66,report_id,ink,section_f)
-    txt(220,y+116,"امسح الرمز لمعرفة رقم التقرير",muted,small_f)
-    txt(220,y+145,"البيانات محفوظة في سجل توصيات Intraday",muted,small_f)
+    txt(220,y+116,"امسح الرمز لفتح التقرير" if qr_url else "امسح الرمز لمعرفة رقم التقرير",muted,small_f)
+    txt(220,y+145,"رابط آمن | أرشيف تقارير Intraday" if qr_url else "البيانات محفوظة في سجل توصيات Intraday",muted,small_f)
     txt(66,y+202,"الدخول/الحالي أزرق • الهدف أخضر • الوقف أحمر",muted,small_f)
     out=BytesIO(); image.save(out,format="PNG",optimize=True); out.seek(0)
     return out

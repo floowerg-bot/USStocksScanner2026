@@ -44,7 +44,14 @@ from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
+from intraday_alert_controls import (initialize_alert_controls, get_preferences, set_show_indicators, filter_new_alerts, record_alerts_sent)
 from intraday_reports import create_opening_report_image, create_closing_report_image
+from intraday_report_archive import (
+    initialize_report_archive,
+    new_report_access_token,
+    save_report_archive,
+    get_report_archive,
+)
 
 from intraday_engine import (
     scan_watchlist,
@@ -619,6 +626,46 @@ def handle_telegram_message(message):
         )
         return
 
+    if command == "/alerts":
+        parts = text.split(maxsplit=1)
+        mode = parts[1].strip().lower() if len(parts) > 1 else "status"
+        try:
+            default_show = str(chat_id) != str(TELEGRAM_OWNER_ID)
+            if mode in ("status", "settings"):
+                pref = get_preferences(chat_id, default_show_indicators=default_show)
+                current = "full" if pref["show_indicators"] else "compact"
+                response = f"إعداداتك الحالية: {current}\n/alerts compact — إخفاء المؤشرات\n/alerts full — إظهار المؤشرات"
+            elif mode in ("compact", "full"):
+                set_show_indicators(chat_id, mode == "full")
+                response = "تم حفظ العرض المختصر لحسابك." if mode == "compact" else "تم إظهار المؤشرات لحسابك."
+            else:
+                response = "استخدم /alerts compact أو /alerts full"
+        except Exception:
+            logger.exception("Telegram preferences operation failed.")
+            response = "تعذر الوصول إلى إعداداتك في Neon حالياً."
+        send_telegram_message(response, chat_id=chat_id, reply_markup=telegram_main_keyboard())
+        return
+
+    if command == "/details":
+        parts = text.split()
+        if len(parts) != 2:
+            send_telegram_message("استخدم: /details MSFT", chat_id=chat_id)
+            return
+        requested = parse_ticker_request(parts[1])
+        if not requested:
+            send_telegram_message("رمز السهم غير صالح.", chat_id=chat_id)
+            return
+        try:
+            analysis = scan_watchlist(symbols=[requested])
+            results = analysis.get("results", []) if isinstance(analysis, dict) else []
+            item = next((x for x in results if isinstance(x, dict) and str(x.get("symbol", "")).upper() == requested), None)
+            response = ("🔬 التحليل الكامل | " + requested + "\n━━━━━━━━━━━━━━━━\n" + format_stock_card(item, show_indicators=True) + "\n\n🔒 READ_ONLY — لا توجد أوامر تداول.") if item else f"تعذر استرجاع تفاصيل {requested} حالياً."
+        except Exception:
+            logger.exception("Manual details request failed for %s", requested)
+            response = f"تعذر استرجاع تفاصيل {requested} حالياً."
+        send_telegram_message(response, chat_id=chat_id, reply_markup=telegram_main_keyboard())
+        return
+
     if command == "/role":
         role = "OWNER" if str(chat_id) == TELEGRAM_OWNER_ID else "USER"
         send_telegram_message(
@@ -643,6 +690,8 @@ def handle_telegram_message(message):
             "/menu - عرض القائمة\n"
             "/health - حالة الخدمة\n"
             "/role - عرض صلاحيتك\n"
+            "/alerts compact|full - إخفاء أو إظهار المؤشرات لحسابك\n"
+            "/details SYMBOL - استرجاع التحليل الفني الكامل\n"
             "/testphoto - إرسال صورة تجريبية للتقرير اليومي\n"
             "/odr_backtest - تشغيل اختبار ODR لآخر ستة أشهر (للمالك فقط)\n"
             "/odr_status - حالة وتقدم اختبار ODR الحالي\n"
@@ -652,6 +701,8 @@ def handle_telegram_message(message):
             "/menu - Show menu\n"
             "/health - Service status\n"
             "/role - Show your role\n"
+            "/alerts compact|full - Hide or show indicators for your chat\n"
+            "/details SYMBOL - Retrieve full technical analysis\n"
             "/testphoto - Send a sample daily report image\n"
             "/odr_backtest - Run the six-month ODR backtest (owner only)\n"
             "/odr_status - Show ODR backtest progress\n"
@@ -720,6 +771,16 @@ def handle_telegram_message(message):
     action = MENU_ITEMS.get(text)
 
     if action:
+        if action == "settings":
+            try:
+                default_show = str(chat_id) != str(TELEGRAM_OWNER_ID)
+                pref = get_preferences(chat_id, default_show_indicators=default_show)
+                mode = "مختصر" if not pref["show_indicators"] else "كامل"
+                response_text = f"⚙️ إعدادات العرض: {mode}\n/alerts compact — إخفاء المؤشرات\n/alerts full — إظهار المؤشرات\n/details MSFT — التحليل الكامل"
+            except Exception:
+                response_text = "تعذر قراءة إعدادات العرض حالياً."
+            send_telegram_message(response_text, chat_id=chat_id, reply_markup=telegram_main_keyboard())
+            return
         if action == "analyze":
             send_telegram_message(
                 menu_placeholder("analyze"),
@@ -746,7 +807,7 @@ def handle_telegram_message(message):
     # Known bot commands are excluded from ticker parsing.
     reserved_commands = {
         "/start", "/menu", "/help", "/health", "/role", "/testphoto",
-        "/odr_backtest", "/odr_status", "/twelvedata_ibm_test",
+        "/alerts", "/details", "/odr_backtest", "/odr_status", "/twelvedata_ibm_test",
     }
     requested_ticker = (
         None if command in reserved_commands
@@ -886,7 +947,7 @@ def data_quality_summary(item):
     return "🟢 Data quality: FRESH"
 
 
-def format_stock_card(item):
+def format_stock_card(item, show_indicators=True):
     symbol = item.get("symbol", "UNKNOWN")
     signal = item.get("signal", "UNKNOWN")
 
@@ -919,24 +980,26 @@ def format_stock_card(item):
         f"🏁 Target: {display_price(target)}",
         f"🛑 Stop Loss: {display_price(stop)}",
         "",
-        f"📊 VWAP: {display_price(item.get('vwap'))}",
-        f"RSI: {display_value(item.get('rsi'))}",
-        f"ATR: {display_value(item.get('atr'))}",
-        f"Volume: {display_ratio(item.get('volume_ratio'))}",
-        f"15m Trend: {display_value(item.get('trend_15m'))}",
-        f"Trend Aligned: {display_value(item.get('trend_aligned'))}",
         "",
-        f"Execution: {execution_label(item)}",
-        f"Entry Ready: {display_value(item.get('entry_ready'))}",
+        f"Risk Gate: {'🟢 PASS' if isinstance(item.get('risk_check'), dict) and item.get('risk_check', {}).get('approved') is True else '⏸ NOT READY'}",
+        f"Entry Ready: {'YES' if item.get('entry_ready') is True else 'NO'}",
+        f"Data Quality: {'FRESH' if isinstance(item.get('data_quality'), dict) and item.get('data_quality') and all(isinstance(v, dict) and v.get('valid') is True for v in item.get('data_quality', {}).values()) else 'CHECK'}",
         f"Status: {display_value(item.get('status'))}",
-        data_quality_summary(item),
     ]
 
+    if show_indicators:
+        lines.extend([
+            "",
+            f"📊 VWAP: {display_price(item.get('vwap'))}",
+            f"RSI: {display_value(item.get('rsi'))}",
+            f"ATR: {display_value(item.get('atr'))}",
+            f"Volume: {display_ratio(item.get('volume_ratio'))}",
+            f"15m Trend: {display_value(item.get('trend_15m'))}",
+            f"Trend Aligned: {display_value(item.get('trend_aligned'))}",
+        ])
     reason = item.get("reason")
-
-    if reason:
+    if reason and show_indicators:
         lines.append(f"Reason: {reason}")
-
     return "\n".join(lines)
 
 
@@ -1443,7 +1506,7 @@ def persist_intraday_recommendations(scan_result):
         }
 
 
-def format_intraday_recommendation_alerts(result):
+def format_intraday_recommendation_alerts(result, opportunities_override=None, show_indicators=True):
     """Format text-only alerts for BUY and STRONG BUY recommendations."""
     if not isinstance(result, dict):
         return ""
@@ -1452,12 +1515,15 @@ def format_intraday_recommendation_alerts(result):
     if not isinstance(results, list):
         return ""
 
-    opportunities = [
-        item for item in results
-        if isinstance(item, dict)
-        and str(item.get("signal", "")).upper().strip()
-        in ("BUY", "STRONG BUY", "STRONG_BUY")
-    ]
+    opportunities = (
+        [item for item in opportunities_override if isinstance(item, dict)]
+        if opportunities_override is not None else [
+            item for item in results
+            if isinstance(item, dict)
+            and str(item.get("signal", "")).upper().strip()
+            in ("BUY", "STRONG BUY", "STRONG_BUY")
+        ]
+    )
 
     def sort_key(item):
         signal = str(item.get("signal", "")).upper().strip()
@@ -1483,7 +1549,7 @@ def format_intraday_recommendation_alerts(result):
     ]
 
     for item in opportunities:
-        lines.append(format_stock_card(item))
+        lines.append(format_stock_card(item, show_indicators=show_indicators))
         lines.append("")
 
     lines.extend([
@@ -1549,19 +1615,32 @@ def run_intraday_scan(source="automatic"):
                 "Intraday outcome monitoring failed; scan delivery will continue."
             )
 
-        message = format_intraday_recommendation_alerts(result)
+        message = ""
         telegram_sent = False
-
+        alert_items = []
+        try:
+            scan_items = result.get("results", []) if isinstance(result, dict) else []
+            alert_items = filter_new_alerts(TELEGRAM_CHAT_ID, scan_items)
+            default_show = str(TELEGRAM_CHAT_ID) != str(TELEGRAM_OWNER_ID)
+            preferences = get_preferences(TELEGRAM_CHAT_ID, default_show_indicators=default_show)
+            message = format_intraday_recommendation_alerts(
+                result, opportunities_override=alert_items,
+                show_indicators=preferences["show_indicators"],
+            )
+        except Exception:
+            logger.exception("Durable alert filtering/preferences unavailable; suppressing BUY alerts (fail closed).")
+            alert_items = []
+            message = ""
         if message:
             telegram_sent = _send_intraday_report_text(message)
-            logger.info(
-                "Intraday BUY alert delivery: %s",
-                {"sent": telegram_sent, "qualified_alerts": True},
-            )
+            if telegram_sent:
+                try:
+                    record_alerts_sent(TELEGRAM_CHAT_ID, alert_items)
+                except Exception:
+                    logger.exception("Unable to persist sent Intraday alert state.")
+            logger.info("Intraday BUY alert delivery: %s", {"sent": telegram_sent, "qualified_alerts": len(alert_items)})
         else:
-            logger.info(
-                "No BUY or STRONG BUY recommendations; no Telegram alert sent."
-            )
+            logger.info("No new execution-ready BUY alert; duplicates/ineligible signals suppressed.")
 
         return {
             "success": True,
@@ -1780,6 +1859,18 @@ def _recommendation_details_text(session_date, report_time=None):
             pass
 
         signal_time_text = signal_at.strftime("%H:%M ET") if signal_at else "N/A"
+        risk_approved = row.get("risk_approved") is True
+        risk_reasons = row.get("risk_reasons") or []
+        if isinstance(risk_reasons, str):
+            try:
+                risk_reasons = json.loads(risk_reasons)
+            except (TypeError, ValueError):
+                risk_reasons = [risk_reasons]
+        risk_note = (
+            "Risk gate: PASS"
+            if risk_approved else
+            "⚠️ Risk gate: BLOCKED — " + "; ".join(str(x) for x in risk_reasons)
+        )
         lines.extend([
             f"• {symbol} — {signal}",
             (
@@ -1792,6 +1883,7 @@ def _recommendation_details_text(session_date, report_time=None):
                 f"Result: {status_labels.get(status, status)} | "
                 f"Duration: {duration_text}"
             ),
+            risk_note,
             (
                 f"Post-entry High: {_report_number(high)} "
                 f"(MFE {mfe_text}) | "
@@ -1813,10 +1905,13 @@ def _daily_report_summary_text(summary):
         "📊 INTRADAY — DAILY PERFORMANCE",
         "━━━━━━━━━━━━━━━━━━━━",
         f"📅 Session: {summary.get('session_date', 'N/A')} (New York)",
+        "Performance includes only risk-approved recommendations.",
         "",
     ]
-
-    totals = {"total": 0, "TARGET_HIT": 0, "STOP_HIT": 0, "ACTIVE": 0, "EXPIRED": 0}
+    totals = {
+        "total": 0, "TARGET_HIT": 0, "STOP_HIT": 0,
+        "ACTIVE": 0, "EXPIRED": 0, "blocked": 0,
+    }
     for signal in ("STRONG BUY", "BUY"):
         item = summary.get(signal, {})
         total = int(item.get("total", 0))
@@ -1824,44 +1919,42 @@ def _daily_report_summary_text(summary):
         stop = int(item.get("STOP_HIT", 0))
         active = int(item.get("ACTIVE", 0))
         expired = int(item.get("EXPIRED", 0))
+        blocked = int(item.get("blocked", 0))
         resolved = target + stop
         rate = (target / resolved * 100.0) if resolved else None
-
-        for key in totals:
+        for key in ("total", "TARGET_HIT", "STOP_HIT", "ACTIVE", "EXPIRED"):
             totals[key] += int(item.get(key, 0))
-
+        totals["blocked"] += blocked
         rate_text = f"{rate:.1f}%" if rate is not None else "N/A — no resolved outcomes"
         lines.extend([
             f"{'🟢' if signal == 'STRONG BUY' else '🔵'} {signal}",
             f"Recommendations: {total} | 🎯 Targets: {target} | 🛑 Stops: {stop}",
             f"Success rate: {rate_text}",
             f"⌛ Unresolved: {active} | Expired: {expired}",
+            f"⚠️ Risk-blocked signals excluded: {blocked}",
             "",
         ])
-
     resolved = totals["TARGET_HIT"] + totals["STOP_HIT"]
-    overall_rate = (
-        totals["TARGET_HIT"] / resolved * 100.0
-        if resolved else None
-    )
+    overall_rate = totals["TARGET_HIT"] / resolved * 100.0 if resolved else None
     lines.extend([
         "━━━━━━━━━━━━━━━━━━━━",
         "📈 OVERALL RESULTS",
-        f"Total recommendations: {totals['total']}",
+        f"Total eligible recommendations: {totals['total']}",
         f"🎯 Targets reached: {totals['TARGET_HIT']}",
         f"🛑 Stop losses reached: {totals['STOP_HIT']}",
         f"⌛ Unresolved at close: {totals['ACTIVE']}",
         f"Expired after close: {totals['EXPIRED']}",
+        f"⚠️ Risk-blocked signals excluded: {totals['blocked']}",
         f"Success rate: {f'{overall_rate:.1f}%' if overall_rate is not None else 'N/A — no resolved outcomes'}",
         "",
-        "Success rate = targets ÷ (targets + stops).",
+        "Success rate = targets ÷ (targets + stops), for risk-approved recommendations only.",
+        "Risk-blocked signals remain in the audit details but are excluded from performance.",
         "Unresolved/expired recommendations are excluded from the rate.",
         "If target and stop are touched in the same 1-minute candle, the stop is counted conservatively.",
         "",
         "🔒 Intraday only | READ_ONLY | No orders submitted",
     ])
     return "\n".join(lines)
-
 
 def create_intraday_daily_report_image(
     summary,
@@ -1875,15 +1968,35 @@ def create_intraday_daily_report_image(
     green, red, yellow = "#168A50", "#D64545", "#B7791F"
 
     def font(size, bold=False):
-        path = (
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-            if bold else
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        bundled = os.path.join(
+            os.path.dirname(__file__),
+            "assets", "fonts", "NotoSansArabic[wdth,wght].ttf",
         )
-        try:
-            return ImageFont.truetype(path, size)
-        except OSError:
-            return ImageFont.load_default()
+        candidates = [
+            bundled,
+            "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansArabic-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        for path in candidates:
+            try:
+                face = ImageFont.truetype(path, size)
+                if bold and hasattr(face, "get_variation_axes"):
+                    try:
+                        axes = face.get_variation_axes()
+                        values = [
+                            axis.get("maximum", axis.get("default", 400))
+                            if "weight" in str(axis.get("name", "")).lower()
+                            else axis.get("default", 100)
+                            for axis in axes
+                        ]
+                        face.set_variation_by_axes(values)
+                    except (OSError, ValueError, AttributeError):
+                        pass
+                return face
+            except OSError:
+                continue
+        return ImageFont.load_default()
 
     title_font = font(38, True)
     section_font = font(27, True)
@@ -1947,8 +2060,12 @@ def create_intraday_daily_report_image(
         }.get(str(status or "").upper(), str(status or "N/A").upper())
 
     grouped = {"STRONG BUY": [], "BUY": []}
+    blocked_count = 0
     for row in recommendations:
         if not isinstance(row, dict):
+            continue
+        if row.get("risk_approved") is not True:
+            blocked_count += 1
             continue
         signal = str(row.get("signal") or "").upper().replace("_", " ")
         if signal in grouped:
@@ -1974,7 +2091,7 @@ def create_intraday_daily_report_image(
         margin + 128 + gap
         + 190 + gap
         + detail_height + gap
-        + 190 + gap
+        + 220 + gap
         + 72 + margin
     )
 
@@ -2087,7 +2204,7 @@ def create_intraday_daily_report_image(
 
         y += section_height + gap
 
-    card(y, 190)
+    card(y, 220)
     txt(66, y + 17, "OVERALL PERFORMANCE", blue, section_font)
     total = sum(int(summary.get(s, {}).get("total", 0)) for s in ("BUY", "STRONG BUY"))
     targets = sum(int(summary.get(s, {}).get("TARGET_HIT", 0)) for s in ("BUY", "STRONG BUY"))
@@ -2100,7 +2217,8 @@ def create_intraday_daily_report_image(
     txt(650, y + 67, f"Success rate: {rate}", green if resolved else yellow, value_font)
     txt(70, y + 126, f"TARGET HIT: {targets}   |   STOP HIT: {stops}", ink, body_font)
     txt(70, y + 158, f"OPEN: {active}   |   EXPIRED: {expired}", muted, body_font)
-    y += 190 + gap
+    txt(70, y + 188, f"RISK-BLOCKED SIGNALS EXCLUDED: {blocked_count}", yellow, small_font)
+    y += 220 + gap
 
     card(y, 72)
     txt(66, y + 10, "Current = last recorded price vs entry. Realized = target/stop trigger level vs entry.", muted, small_font)
@@ -2146,19 +2264,58 @@ def _send_intraday_report_text(message, max_chars=3800):
     return all(results)
 
 
+def _archive_intraday_report(report_type, session_date, recommendations, summary=None, extra=None):
+    """Render and persist a report image plus its structured read-only data."""
+    report_id = f"IN-{session_date.strftime('%Y%m%d')}-{'OPEN' if report_type == 'opening' else 'CLOSE'}"
+    token = new_report_access_token()
+    base_url = (
+        os.getenv("PUBLIC_BASE_URL", "").strip()
+        or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+        or "https://intraday-engine.onrender.com"
+    ).rstrip("/")
+    qr_url = f"{base_url}/intraday/reports/{report_id}?token={token}"
+    if report_type == "opening":
+        photo = create_opening_report_image(session_date.isoformat(), recommendations, qr_url=qr_url)
+    else:
+        photo = create_closing_report_image(session_date.isoformat(), recommendations, qr_url=qr_url)
+    archived = False
+    try:
+        save_report_archive(
+            report_id=report_id,
+            report_type=report_type,
+            session_date=session_date,
+            access_token=token,
+            image_png=photo.getvalue(),
+            report_data={
+                "session_date": session_date.isoformat(),
+                "report_type": report_type,
+                "summary": summary or {},
+                "recommendations": recommendations or [],
+                "extra": extra or {},
+            },
+        )
+        archived = True
+    except Exception:
+        logger.exception("Intraday report archive write failed: %s", report_id)
+        if report_type == "opening":
+            photo = create_opening_report_image(session_date.isoformat(), recommendations)
+        else:
+            photo = create_closing_report_image(session_date.isoformat(), recommendations)
+    return photo, report_id, archived
+
+
 def send_intraday_opening_report():
-    """Send the first-session recommendation set as a portrait Telegram image."""
+    """Send and archive the first-session recommendation set."""
     now = datetime.now(NEW_YORK)
     if now.weekday() >= 5:
         return {"success": False, "reason": "Weekend"}
     session_date = now.date()
     try:
         recommendations = get_intraday_recommendations(session_date=session_date, limit=1000)
-        photo = create_opening_report_image(session_date.isoformat(), recommendations)
-        report_id = f"IN-{session_date.strftime('%Y%m%d')}-OPEN"
+        photo, report_id, archived = _archive_intraday_report("opening", session_date, recommendations)
         sent = send_telegram_photo(photo, caption=f"تقرير افتتاح السوق | {session_date} | {report_id}")
-        logger.info("Intraday opening report delivery: %s", {"session_date": str(session_date), "recommendations": len(recommendations), "photo_sent": sent, "report_id": report_id})
-        return {"success": bool(sent), "photo_sent": sent, "count": len(recommendations), "report_id": report_id}
+        logger.info("Intraday opening report delivery: %s", {"session_date": str(session_date), "recommendations": len(recommendations), "photo_sent": sent, "archived": archived, "report_id": report_id})
+        return {"success": bool(sent), "photo_sent": sent, "archived": archived, "count": len(recommendations), "report_id": report_id}
     except Exception as exc:
         logger.exception("Intraday opening report failed.")
         return {"success": False, "reason": str(exc)[:500]}
@@ -2206,13 +2363,18 @@ def send_intraday_daily_report():
             int(rolling.get(signal, {}).get("total", 0))
             for signal in ("BUY", "STRONG BUY")
         )
+        blocked = sum(
+            int(rolling.get(signal, {}).get("blocked_total", 0))
+            for signal in ("BUY", "STRONG BUY")
+        )
         resolved = targets + stops
         rate = f"{targets / resolved * 100:.1f}%" if resolved else "N/A"
         rolling_sections.append(
             f"Latest {period} sessions with recommendations "
             f"({rolling.get('sessions_count', 0)} sessions, "
             f"{rolling.get('from_date') or 'N/A'} to {rolling.get('to_date') or 'N/A'}): "
-            f"{total} recs | Targets {targets} | Stops {stops} | Success {rate}"
+            f"{total} eligible recs | Risk-blocked {blocked} | "
+            f"Targets {targets} | Stops {stops} | Success {rate}"
         )
 
     message += "\n\n" + "\n".join(
@@ -2231,10 +2393,24 @@ def send_intraday_daily_report():
             logger.exception("Could not load daily recommendations for image.")
             image_recommendations = []
 
-        photo = create_closing_report_image(session_date.isoformat(), image_recommendations)
+        photo, report_id, archived = _archive_intraday_report(
+            "closing",
+            session_date,
+            image_recommendations,
+            summary=summary,
+            extra={
+                "rolling": rolling_sections,
+                "monitor": monitor_result,
+                "report_text": message,
+            },
+        )
         photo_sent = send_telegram_photo(
             photo,
-            caption=f"INTRADAY DAILY PERFORMANCE | {session_date}",
+            caption=f"INTRADAY DAILY PERFORMANCE | {session_date} | {report_id}",
+        )
+        logger.info(
+            "Intraday closing report archive: %s",
+            {"report_id": report_id, "archived": archived, "photo_sent": photo_sent},
         )
     except Exception:
         logger.exception("Daily performance image generation failed.")
@@ -2385,6 +2561,46 @@ def register_telegram_webhook():
 # ==========================================================
 # PROTECTED MANUAL SCAN ENDPOINT
 # ==========================================================
+
+@app.route("/intraday/reports/<report_id>", methods=["GET"])
+def archived_intraday_report_image(report_id):
+    token = request.args.get("token", "")
+    try:
+        record = get_report_archive(report_id, token)
+        if record is None:
+            return jsonify({"success": False, "error": "Report not found or access token invalid."}), 404
+        response = app.response_class(record["image_png"], mimetype="image/png")
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+    except Exception:
+        logger.exception("Archived Intraday report image retrieval failed.")
+        return jsonify({"success": False, "error": "Report archive is unavailable."}), 503
+
+
+@app.route("/intraday/reports/<report_id>/data", methods=["GET"])
+def archived_intraday_report_data(report_id):
+    token = request.args.get("token", "")
+    try:
+        record = get_report_archive(report_id, token)
+        if record is None:
+            return jsonify({"success": False, "error": "Report not found or access token invalid."}), 404
+        response = app.response_class(
+            json.dumps({
+                "success": True,
+                "report_id": record["report_id"],
+                "report_type": record["report_type"],
+                "session_date": record["session_date"],
+                "created_at": record["created_at"],
+                "report_data": record["report_data"],
+            }, ensure_ascii=False, default=str),
+            mimetype="application/json",
+        )
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+    except Exception:
+        logger.exception("Archived Intraday report data retrieval failed.")
+        return jsonify({"success": False, "error": "Report archive is unavailable."}), 503
+
 
 @app.route("/intraday/scan", methods=["POST"])
 def manual_scan():
@@ -2891,17 +3107,20 @@ except Exception:
 
 try:
     recommendations_result = initialize_intraday_recommendations()
-    logger.info(
-        "Intraday recommendations initialization: %s",
-        recommendations_result,
-    )
-
+    logger.info("Intraday recommendations initialization: %s", recommendations_result)
 except Exception:
-    logger.exception(
-        "Intraday recommendations initialization failed. "
-        "Scanning can continue, but recommendation storage is unavailable."
-    )
+    logger.exception("Intraday recommendations initialization failed.")
 
+try:
+    report_archive_result = initialize_report_archive()
+    logger.info("Intraday report archive initialization: %s", report_archive_result)
+except Exception:
+    logger.exception("Intraday report archive initialization failed; report archival is unavailable.")
+
+try:
+    logger.info("Intraday alert controls initialization: %s", initialize_alert_controls())
+except Exception:
+    logger.exception("Intraday alert controls initialization failed; alert delivery will fail closed.")
 
 register_telegram_webhook()
 

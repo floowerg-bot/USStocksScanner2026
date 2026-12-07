@@ -560,79 +560,58 @@ def get_intraday_recommendations(
 # SUMMARY
 # ==========================================================
 
-def get_intraday_recommendation_summary(
-    session_date=None,
-):
+def get_intraday_recommendation_summary(session_date=None):
     """
-    Return separate BUY and STRONG BUY counts.
-
-    WAIT, AVOID and SELL are never included.
+    Return performance only for risk-approved recommendations.
+    Risk-blocked signal candidates remain visible in separate diagnostic counts.
+    Historical records are never modified by this reporting filter.
     """
-
     if session_date is None:
         session_date = datetime.now(NY).date()
-
     if not isinstance(session_date, date):
         raise ValueError("Invalid session date")
 
     account_scope = _account_scope()
-
     sql = """
-        SELECT
-            signal,
-            status,
-            COUNT(*) AS total
+        SELECT signal, status, risk_approved, COUNT(*) AS total
         FROM intraday_recommendations
-        WHERE account_scope = %s
-        AND session_date = %s
-        GROUP BY signal, status
-        ORDER BY signal, status
+        WHERE account_scope = %s AND session_date = %s
+        GROUP BY signal, status, risk_approved
+        ORDER BY signal, status, risk_approved
     """
-
     summary = {
         "session_date": session_date.isoformat(),
-
         "BUY": {
-            "total": 0,
-            "ACTIVE": 0,
-            "TARGET_HIT": 0,
-            "STOP_HIT": 0,
-            "EXPIRED": 0,
+            "total": 0, "ACTIVE": 0, "TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0,
+            "blocked": 0, "blocked_ACTIVE": 0, "blocked_TARGET_HIT": 0,
+            "blocked_STOP_HIT": 0, "blocked_EXPIRED": 0,
         },
-
         "STRONG BUY": {
-            "total": 0,
-            "ACTIVE": 0,
-            "TARGET_HIT": 0,
-            "STOP_HIT": 0,
-            "EXPIRED": 0,
+            "total": 0, "ACTIVE": 0, "TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0,
+            "blocked": 0, "blocked_ACTIVE": 0, "blocked_TARGET_HIT": 0,
+            "blocked_STOP_HIT": 0, "blocked_EXPIRED": 0,
         },
     }
-
     with state._connect() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                sql,
-                (account_scope, session_date),
-            )
-
+            cur.execute(sql, (account_scope, session_date))
             rows = cur.fetchall()
 
     for row in rows:
         signal = row["signal"]
         status = row["status"]
-        total = int(row["total"])
-
+        count = int(row["total"])
         if signal not in summary:
             continue
-
-        summary[signal]["total"] += total
-
-        if status in summary[signal]:
-            summary[signal][status] += total
-
+        if row["risk_approved"] is True:
+            summary[signal]["total"] += count
+            if status in ("ACTIVE", "TARGET_HIT", "STOP_HIT", "EXPIRED"):
+                summary[signal][status] += count
+        else:
+            summary[signal]["blocked"] += count
+            if status in ("ACTIVE", "TARGET_HIT", "STOP_HIT", "EXPIRED"):
+                summary[signal][f"blocked_{status}"] += count
     return summary
-
 
 # ==========================================================
 # OUTCOME TRACKING
@@ -825,7 +804,7 @@ def get_intraday_recommendation_rolling_summary(
     trading_days,
     through_date=None,
 ):
-    """Aggregate outcomes across the most recent distinct trading sessions."""
+    """Aggregate risk-approved outcomes and blocked diagnostics across recent sessions."""
     if (
         isinstance(trading_days, bool)
         or not isinstance(trading_days, int)
@@ -833,7 +812,6 @@ def get_intraday_recommendation_rolling_summary(
         or trading_days > 60
     ):
         raise ValueError("trading_days must be between 1 and 60")
-
     if through_date is None:
         through_date = datetime.now(NY).date()
     if not isinstance(through_date, date):
@@ -844,53 +822,36 @@ def get_intraday_recommendation_rolling_summary(
         WITH recent_sessions AS (
             SELECT DISTINCT session_date
             FROM intraday_recommendations
-            WHERE account_scope = %s
-              AND session_date <= %s
+            WHERE account_scope = %s AND session_date <= %s
             ORDER BY session_date DESC
             LIMIT %s
         ),
         session_meta AS (
-            SELECT
-                COUNT(*) AS sessions_count,
-                MIN(session_date) AS from_date,
-                MAX(session_date) AS to_date
+            SELECT COUNT(*) AS sessions_count,
+                   MIN(session_date) AS from_date,
+                   MAX(session_date) AS to_date
             FROM recent_sessions
         )
-        SELECT
-            r.signal,
-            r.status,
-            COUNT(*) AS total,
-            m.from_date,
-            m.to_date,
-            m.sessions_count
+        SELECT r.signal, r.status, r.risk_approved, COUNT(*) AS total,
+               m.from_date, m.to_date, m.sessions_count
         FROM intraday_recommendations r
-        INNER JOIN recent_sessions s
-            ON s.session_date = r.session_date
+        INNER JOIN recent_sessions s ON s.session_date = r.session_date
         CROSS JOIN session_meta m
         WHERE r.account_scope = %s
-        GROUP BY
-            r.signal,
-            r.status,
-            m.from_date,
-            m.to_date,
-            m.sessions_count
+        GROUP BY r.signal, r.status, r.risk_approved,
+                 m.from_date, m.to_date, m.sessions_count
     """
-
     result = {
         "trading_days_requested": trading_days,
         "sessions_count": 0,
         "from_date": None,
         "to_date": None,
-        "BUY": {"total": 0, "ACTIVE": 0, "TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0},
-        "STRONG BUY": {"total": 0, "ACTIVE": 0, "TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0},
+        "BUY": {"total": 0, "ACTIVE": 0, "TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0, "blocked_total": 0},
+        "STRONG BUY": {"total": 0, "ACTIVE": 0, "TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0, "blocked_total": 0},
     }
-
     with state._connect() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                sql,
-                (account_scope, through_date, trading_days, account_scope),
-            )
+            cur.execute(sql, (account_scope, through_date, trading_days, account_scope))
             rows = cur.fetchall()
 
     for row in rows:
@@ -899,20 +860,19 @@ def get_intraday_recommendation_rolling_summary(
         if signal not in result:
             continue
         count = int(row["total"])
-        result[signal]["total"] += count
-        if status in result[signal]:
-            result[signal][status] += count
-        result["sessions_count"] = max(
-            result["sessions_count"],
-            int(row["sessions_count"]),
-        )
-        if result["from_date"] is None or row["from_date"] < result["from_date"]:
+        if row["risk_approved"] is True:
+            result[signal]["total"] += count
+            if status in ("ACTIVE", "TARGET_HIT", "STOP_HIT", "EXPIRED"):
+                result[signal][status] += count
+        else:
+            result[signal]["blocked_total"] += count
+        result["sessions_count"] = max(result["sessions_count"], int(row["sessions_count"]))
+        if row["from_date"] is not None and (result["from_date"] is None or row["from_date"] < result["from_date"]):
             result["from_date"] = row["from_date"]
-        if result["to_date"] is None or row["to_date"] > result["to_date"]:
+        if row["to_date"] is not None and (result["to_date"] is None or row["to_date"] > result["to_date"]):
             result["to_date"] = row["to_date"]
 
     for key in ("from_date", "to_date"):
         if result[key] is not None:
             result[key] = result[key].isoformat()
-
     return result
