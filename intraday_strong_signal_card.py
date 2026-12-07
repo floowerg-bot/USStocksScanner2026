@@ -42,7 +42,7 @@ def qualifies_strong_strong_buy(item):
     rsi = _number(item.get("rsi"))
     volume = _number(item.get("volume_ratio"))
     return bool(
-        signal == "STRONG BUY"
+        signal in ("STRONG BUY", "STRONG STRONG BUY")
         and score is not None and score >= 95
         and item.get("direction") == "BUY"
         and item.get("entry_ready") is True
