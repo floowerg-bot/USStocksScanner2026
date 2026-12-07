@@ -516,7 +516,11 @@ def backtest_reentry_cycle(symbol, data, target_hit_at, slippage_bps=5.0, fee_bp
     frame = _clean_closed_bars(data, now=as_of)
     if frame is None:
         return {"symbol": symbol, "status": "NO_DATA", "trades": 0}
-    frame = frame.loc[frame.index > hit.tz_convert("UTC")]
+    hit_utc = hit.tz_convert("UTC")
+    frame = frame.loc[
+        (frame.index > hit_utc)
+        & (frame.index < hit_utc + pd.Timedelta(days=5))
+    ]
     if len(frame) < 31:
         return {"symbol": symbol, "status": "INSUFFICIENT_POST_TARGET_BARS", "trades": 0}
     slip = float(slippage_bps) / 10000.0
@@ -606,6 +610,25 @@ def run_reentry_six_month_backtest(cycles, now=None, feed="sip", progress_callba
         frame, diag = fetch_alpaca_bars(
             symbol, start, end, page_limit=10000, max_pages=200, feed=selected_feed
         )
+        sessions = (
+            int(pd.Index(frame.index.tz_convert(NY).date).nunique())
+            if frame is not None and not frame.empty else 0
+        )
+        span_days = (
+            int((frame.index[-1] - frame.index[0]).total_seconds() // 86400)
+            if frame is not None and len(frame) > 1 else 0
+        )
+        coverage_complete = bool(
+            len(frame) >= 20000 and sessions >= 80 and span_days >= 150
+        )
+        diag.update({
+            "sessions_found": sessions,
+            "span_days": span_days,
+            "coverage_complete": coverage_complete,
+            "minimum_bars_required": 20000,
+            "minimum_sessions_required": 80,
+            "minimum_span_days_required": 150,
+        })
         frames[symbol], diagnostics[symbol] = frame, diag
     results = []
     for item in cycles:
@@ -622,8 +645,12 @@ def run_reentry_six_month_backtest(cycles, now=None, feed="sip", progress_callba
     traded = [x for x in results if x.get("trades") == 1]
     resolved = [x for x in traded if x.get("status") in {"TARGET_HIT", "STOP_HIT"}]
     wins = sum(x["status"] == "TARGET_HIT" for x in resolved)
+    coverage_complete = bool(diagnostics) and all(
+        bool(item.get("coverage_complete")) for item in diagnostics.values()
+    )
     return {
-        "success": True, "feed": selected_feed,
+        "success": coverage_complete, "feed": selected_feed,
+        "data_coverage_complete": coverage_complete,
         "period_start": start.isoformat(), "period_end": end.isoformat(),
         "cycles_requested": len(cycles), "cycles_with_trades": len(traded),
         "resolved_trades": len(resolved), "target_hits": wins,
