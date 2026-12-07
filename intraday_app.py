@@ -45,6 +45,12 @@ from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
 from intraday_reports import create_opening_report_image, create_closing_report_image
+from intraday_report_archive import (
+    initialize_report_archive,
+    new_report_access_token,
+    save_report_archive,
+    get_report_archive,
+)
 
 from intraday_engine import (
     scan_watchlist,
@@ -2146,19 +2152,65 @@ def _send_intraday_report_text(message, max_chars=3800):
     return all(results)
 
 
+def _archive_intraday_report(report_type, session_date, recommendations, summary=None, extra=None):
+    """Render and persist a report image plus its structured read-only data."""
+    report_id = f"IN-{session_date.strftime('%Y%m%d')}-{'OPEN' if report_type == 'opening' else 'CLOSE'}"
+    token = new_report_access_token()
+    base_url = (
+        os.getenv("PUBLIC_BASE_URL", "").strip()
+        or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    ).rstrip("/")
+    qr_url = (
+        f"{base_url}/intraday/reports/{report_id}?token={token}"
+        if base_url else None
+    )
+    if report_type == "opening":
+        photo = create_opening_report_image(session_date.isoformat(), recommendations, qr_url=qr_url)
+    else:
+        photo = create_closing_report_image(session_date.isoformat(), recommendations, qr_url=qr_url)
+
+    archived = False
+    try:
+        save_report_archive(
+            report_id=report_id,
+            report_type=report_type,
+            session_date=session_date,
+            access_token=token,
+            image_png=photo.getvalue(),
+            report_data={
+                "session_date": session_date.isoformat(),
+                "report_type": report_type,
+                "summary": summary or {},
+                "recommendations": recommendations or [],
+                "extra": extra or {},
+            },
+        )
+        archived = True
+    except Exception:
+        logger.exception("Intraday report archive write failed: %s", report_id)
+        if qr_url:
+            # Do not send a dead QR link if persistence failed.
+            if report_type == "opening":
+                photo = create_opening_report_image(session_date.isoformat(), recommendations)
+            else:
+                photo = create_closing_report_image(session_date.isoformat(), recommendations)
+    return photo, report_id, archived
+
+
 def send_intraday_opening_report():
-    """Send the first-session recommendation set as a portrait Telegram image."""
+    """Send and archive the first-session recommendation set."""
     now = datetime.now(NEW_YORK)
     if now.weekday() >= 5:
         return {"success": False, "reason": "Weekend"}
     session_date = now.date()
     try:
         recommendations = get_intraday_recommendations(session_date=session_date, limit=1000)
-        photo = create_opening_report_image(session_date.isoformat(), recommendations)
-        report_id = f"IN-{session_date.strftime('%Y%m%d')}-OPEN"
+        photo, report_id, archived = _archive_intraday_report(
+            "opening", session_date, recommendations
+        )
         sent = send_telegram_photo(photo, caption=f"تقرير افتتاح السوق | {session_date} | {report_id}")
-        logger.info("Intraday opening report delivery: %s", {"session_date": str(session_date), "recommendations": len(recommendations), "photo_sent": sent, "report_id": report_id})
-        return {"success": bool(sent), "photo_sent": sent, "count": len(recommendations), "report_id": report_id}
+        logger.info("Intraday opening report delivery: %s", {"session_date": str(session_date), "recommendations": len(recommendations), "photo_sent": sent, "archived": archived, "report_id": report_id})
+        return {"success": bool(sent), "photo_sent": sent, "archived": archived, "count": len(recommendations), "report_id": report_id}
     except Exception as exc:
         logger.exception("Intraday opening report failed.")
         return {"success": False, "reason": str(exc)[:500]}
@@ -2231,10 +2283,24 @@ def send_intraday_daily_report():
             logger.exception("Could not load daily recommendations for image.")
             image_recommendations = []
 
-        photo = create_closing_report_image(session_date.isoformat(), image_recommendations)
+        photo, report_id, archived = _archive_intraday_report(
+            "closing",
+            session_date,
+            image_recommendations,
+            summary=summary,
+            extra={
+                "rolling": rolling_sections,
+                "monitor": monitor_result,
+                "report_text": message,
+            },
+        )
         photo_sent = send_telegram_photo(
             photo,
-            caption=f"INTRADAY DAILY PERFORMANCE | {session_date}",
+            caption=f"INTRADAY DAILY PERFORMANCE | {session_date} | {report_id}",
+        )
+        logger.info(
+            "Intraday closing report archive: %s",
+            {"report_id": report_id, "archived": archived, "photo_sent": photo_sent},
         )
     except Exception:
         logger.exception("Daily performance image generation failed.")
@@ -2385,6 +2451,42 @@ def register_telegram_webhook():
 # ==========================================================
 # PROTECTED MANUAL SCAN ENDPOINT
 # ==========================================================
+
+@app.route("/intraday/reports/<report_id>", methods=["GET"])
+def archived_intraday_report_image(report_id):
+    token = request.args.get("token", "")
+    try:
+        record = get_report_archive(report_id, token)
+        if record is None:
+            return jsonify({"success": False, "error": "Report not found or access token invalid."}), 404
+        return app.response_class(record["image_png"], mimetype="image/png")
+    except Exception:
+        logger.exception("Archived Intraday report image retrieval failed.")
+        return jsonify({"success": False, "error": "Report archive is unavailable."}), 503
+
+
+@app.route("/intraday/reports/<report_id>/data", methods=["GET"])
+def archived_intraday_report_data(report_id):
+    token = request.args.get("token", "")
+    try:
+        record = get_report_archive(report_id, token)
+        if record is None:
+            return jsonify({"success": False, "error": "Report not found or access token invalid."}), 404
+        return app.response_class(
+            json.dumps({
+                "success": True,
+                "report_id": record["report_id"],
+                "report_type": record["report_type"],
+                "session_date": record["session_date"],
+                "created_at": record["created_at"],
+                "report_data": record["report_data"],
+            }, ensure_ascii=False, default=str),
+            mimetype="application/json",
+        )
+    except Exception:
+        logger.exception("Archived Intraday report data retrieval failed.")
+        return jsonify({"success": False, "error": "Report archive is unavailable."}), 503
+
 
 @app.route("/intraday/scan", methods=["POST"])
 def manual_scan():
@@ -2901,6 +3003,12 @@ except Exception:
         "Intraday recommendations initialization failed. "
         "Scanning can continue, but recommendation storage is unavailable."
     )
+
+try:
+    report_archive_result = initialize_report_archive()
+    logger.info("Intraday report archive initialization: %s", report_archive_result)
+except Exception:
+    logger.exception("Intraday report archive initialization failed; report archival is unavailable.")
 
 
 register_telegram_webhook()
