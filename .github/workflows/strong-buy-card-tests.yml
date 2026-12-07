@@ -1,0 +1,25 @@
+name: Intraday Strong Strong Buy Card Tests
+
+on:
+  push:
+    branches:
+      - feature/strong-strong-buy-image-card
+
+permissions:
+  contents: read
+
+jobs:
+  strong-buy-card-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install isolated test dependency
+        run: python -m pip install --upgrade pip Pillow
+      - name: Compile image-card module
+        run: python -m py_compile intraday_strong_signal_card.py
+      - name: Run image-card unit tests
+        run: python -m unittest -v test_intraday_strong_signal_card.py

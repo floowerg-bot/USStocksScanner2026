@@ -44,6 +44,11 @@ from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
+from intraday_strong_signal_card import (
+    promote_signal,
+    create_strong_strong_buy_card,
+    should_send_strong_strong_buy_card,
+)
 
 from intraday_engine import (
     scan_watchlist,
@@ -111,6 +116,9 @@ scan_lock = threading.Lock()
 ODR_BACKTEST_LOCK = threading.Lock()
 ODR_BACKTEST_JOBS = {}
 TWELVE_DATA_IBM_TEST_LOCK = threading.Lock()
+
+# Process-local transition guard: one photo per promotion per symbol.
+_STRONG_STRONG_BUY_LAST_SIGNAL = {}
 
 scheduler = None
 scheduler_lock = threading.Lock()
@@ -840,6 +848,7 @@ def display_ratio(value):
 def signal_label(signal):
     labels = {
         "STRONG BUY": "🟢 STRONG BUY",
+        "STRONG STRONG BUY": "🚀 STRONG STRONG BUY",
         "STRONG_BUY": "🟢 STRONG BUY",
         "BUY": "🟢 BUY",
         "WAIT": "🟡 WAIT",
@@ -1413,8 +1422,18 @@ def persist_intraday_recommendations(scan_result):
         }
 
     try:
+        # The existing recommendation table intentionally supports BUY and
+        # STRONG BUY only. Keep the exceptional tier as a Telegram presentation
+        # label while persisting it under its base STRONG BUY classification.
+        storage_results = [
+            ({**item, "signal": "STRONG BUY"}
+             if isinstance(item, dict)
+             and str(item.get("signal", "")).upper().strip() == "STRONG STRONG BUY"
+             else item)
+            for item in results
+        ]
         storage_result = save_intraday_recommendations(
-            results,
+            storage_results,
             scan_timestamp=scan_result.get("timestamp"),
         )
 
@@ -1455,7 +1474,7 @@ def format_intraday_recommendation_alerts(result):
         item for item in results
         if isinstance(item, dict)
         and str(item.get("signal", "")).upper().strip()
-        in ("BUY", "STRONG BUY", "STRONG_BUY")
+        in ("BUY", "STRONG BUY", "STRONG_BUY", "STRONG STRONG BUY")
     ]
 
     def sort_key(item):
@@ -1465,7 +1484,7 @@ def format_intraday_recommendation_alerts(result):
         except (TypeError, ValueError, OverflowError):
             score = 0.0
         return (
-            0 if signal in ("STRONG BUY", "STRONG_BUY") else 1,
+            0 if signal == "STRONG STRONG BUY" else (1 if signal in ("STRONG BUY", "STRONG_BUY") else 2),
             -score,
         )
 
@@ -1533,6 +1552,13 @@ def run_intraday_scan(source="automatic"):
             }
 
         result = scan_watchlist()
+        # Apply the exceptional tier using current confirmation gates, independent of prior label.
+        scan_items = result.get("results", []) if isinstance(result, dict) else []
+        if isinstance(result, dict) and isinstance(scan_items, list):
+            result["results"] = [
+                promote_signal(item) if isinstance(item, dict) else item
+                for item in scan_items
+            ]
         recommendation_storage = (
             persist_intraday_recommendations(result)
         )
@@ -1547,6 +1573,44 @@ def run_intraday_scan(source="automatic"):
             logger.exception(
                 "Intraday outcome monitoring failed; scan delivery will continue."
             )
+
+        # Send a card only on a transition into STRONG STRONG BUY.
+        strong_card_results = []
+        for item in result.get("results", []) if isinstance(result, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            symbol = str(item.get("symbol") or "").upper()
+            current_signal = str(item.get("signal") or "").upper().strip()
+            if should_send_strong_strong_buy_card(
+                symbol, current_signal, _STRONG_STRONG_BUY_LAST_SIGNAL
+            ):
+                strong_card_results.append(item)
+
+        for item in strong_card_results:
+            symbol = str(item.get("symbol") or "").upper()
+            try:
+                card = create_strong_strong_buy_card(
+                    item,
+                    signal_time=result.get("timestamp"),
+                )
+                photo_sent = send_telegram_photo(
+                    card,
+                    caption=(
+                        f"🚀 {item.get('symbol')} — STRONG STRONG BUY\\n"
+                        "تحليل فقط — لا توجد أوامر تداول."
+                    ),
+                )
+                if photo_sent and symbol:
+                    _STRONG_STRONG_BUY_LAST_SIGNAL[symbol] = "STRONG STRONG BUY"
+                logger.info(
+                    "Strong Strong Buy image delivery: %s",
+                    {"symbol": symbol, "sent": photo_sent},
+                )
+            except Exception:
+                logger.exception(
+                    "Strong Strong Buy card skipped for %s; required real levels unavailable.",
+                    item.get("symbol"),
+                )
 
         message = format_intraday_recommendation_alerts(result)
         telegram_sent = False
