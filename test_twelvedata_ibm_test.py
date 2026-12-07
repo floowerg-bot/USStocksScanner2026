@@ -76,5 +76,22 @@ class TwelveDataIBMTests(unittest.TestCase):
         self.assertEqual(td._valid_symbol("ibm"), "IBM")
 
 
+    def test_comparison_can_use_sip_without_changing_production_feed(self):
+        idx = pd.date_range("2026-12-04T14:30:00Z", periods=2, freq="min")
+        frame = pd.DataFrame({
+            "Open": [100, 101], "High": [101, 102], "Low": [99, 100],
+            "Close": [100.5, 101.5], "Volume": [1000, 1100],
+        }, index=idx)
+        diag = {"symbol": "IBM", "pages": 1, "bars": 2}
+        with patch("intraday_odr.FEED", "iex"):
+            with patch("intraday_odr.fetch_alpaca_bars", return_value=(frame, diag)) as alpaca_fetch:
+                with patch.object(td, "fetch_twelvedata_ibm_history", return_value=(frame, {"bars": 2, "requests": 1})):
+                    result = td.run_ibm_source_comparison(
+                        now=pd.Timestamp("2026-12-07T12:00:00-05:00"),
+                        feed_override="sip",
+                    )
+        self.assertEqual(result["feed"], "sip")
+        self.assertEqual(alpaca_fetch.call_args.kwargs["feed"], "sip")
+
 if __name__ == "__main__":
     unittest.main()
