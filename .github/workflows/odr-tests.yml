@@ -13,5 +13,5 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install --upgrade pip pandas requests
-      - run: python -m py_compile intraday_odr.py intraday_app.py twelvedata_ibm_test.py
-      - run: python -m unittest -v test_intraday_odr.py test_twelvedata_ibm_test.py
+      - run: python -m py_compile intraday_odr.py intraday_app.py twelvedata_ibm_test.py research/odr_indicator_ablation_v1.py
+      - run: python -m unittest -v test_intraday_odr.py test_twelvedata_ibm_test.py test_odr_indicator_ablation.py
