@@ -61,6 +61,11 @@ from intraday_odr import (
     run_odr_six_month_backtest,
     save_odr_backtest_symbol,
 )
+from intraday_reentry import (
+    initialize_reentry_storage,
+    scan_post_target_reentries,
+    format_reentry_alert,
+)
 from twelvedata_ibm_test import run_ibm_source_comparison
 from intraday_state import initialize_intraday_state
 from intraday_tasks import initialize_task_store, create_task, update_task_progress, finish_task
@@ -1548,6 +1553,22 @@ def run_intraday_scan(source="automatic"):
                 "Intraday outcome monitoring failed; scan delivery will continue."
             )
 
+        reentry_result = {
+            "success": False, "reason": "Re-entry scan has not run",
+            "alerts": [], "orders_submitted": 0, "execution_mode": "READ_ONLY",
+        }
+        try:
+            reentry_result = scan_post_target_reentries()
+            for reentry_alert in reentry_result.get("alerts", []):
+                sent = _send_intraday_report_text(format_reentry_alert(reentry_alert))
+                logger.info(
+                    "Post-target re-entry alert delivery: %s",
+                    {"symbol": reentry_alert.get("symbol"),
+                     "event": reentry_alert.get("event"), "sent": sent},
+                )
+        except Exception:
+            logger.exception("Independent post-target re-entry scan failed.")
+
         message = format_intraday_recommendation_alerts(result)
         telegram_sent = False
 
@@ -1567,6 +1588,7 @@ def run_intraday_scan(source="automatic"):
             "telegram_sent": telegram_sent,
             "recommendation_storage": recommendation_storage,
             "odr": odr_result,
+            "reentry": reentry_result,
             "result": result,
         }
 
@@ -2875,6 +2897,12 @@ except Exception:
         "Intraday recommendations initialization failed. "
         "Scanning can continue, but recommendation storage is unavailable."
     )
+
+try:
+    reentry_storage_result = initialize_reentry_storage()
+    logger.info("Post-target re-entry storage initialization: %s", reentry_storage_result)
+except Exception:
+    logger.exception("Post-target re-entry storage initialization failed; re-entry scan remains unavailable.")
 
 
 register_telegram_webhook()
