@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import requests
 
 from market_context import (
-    classify_news_risk, fetch_alpaca_news, format_market_context,
+    assess_news_sentiment, classify_news_risk, fetch_alpaca_news, format_market_context,
     normalize_symbols, sec_company_search_url, tradingview_chart_url,
 )
 
@@ -65,6 +65,33 @@ class MarketContextTests(unittest.TestCase):
         text = format_market_context("NVDA", result)
         self.assertIn("HTTP 403", text)
         self.assertIn("subscription", text)
+
+    def test_positive_and_negative_news_assessment(self):
+        positive = assess_news_sentiment([{"headline": "Company beats estimates and raises guidance"}])
+        negative = assess_news_sentiment([{"headline": "Company faces fraud investigation"}])
+        mixed = assess_news_sentiment([
+            {"headline": "Company beats estimates"},
+            {"headline": "Company faces investigation"},
+        ])
+        self.assertEqual(positive["sentiment"], "POSITIVE")
+        self.assertEqual(negative["sentiment"], "NEGATIVE")
+        self.assertEqual(mixed["sentiment"], "MIXED")
+
+    def test_market_context_is_arabic_and_includes_reason_and_source(self):
+        result = {
+            "status": "available",
+            "by_symbol": {"NVDA": [{
+                "headline": "Company beats estimates and raises guidance",
+                "source": "Example News",
+                "created_at": "2026-12-07T12:00:00Z",
+                "url": "https://example.com/news",
+            }]},
+        }
+        text = format_market_context("NVDA", result)
+        self.assertIn("تحليل الأخبار", text)
+        self.assertIn("إيجابية", text)
+        self.assertIn("المصدر: Example News", text)
+        self.assertIn("تقييم المحلل", text)
 
     def test_format_never_invents_signal(self):
         text = format_market_context("NVDA", {"status": "available", "by_symbol": {"NVDA": []}})
