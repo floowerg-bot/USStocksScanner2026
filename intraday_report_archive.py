@@ -1,4 +1,5 @@
 """Persistent, read-only archive for Intraday opening and closing reports."""
+import hashlib
 import hmac
 import json
 import secrets
@@ -22,7 +23,7 @@ def initialize_report_archive():
             report_id TEXT NOT NULL,
             report_type TEXT NOT NULL CHECK (report_type IN ('opening', 'closing')),
             session_date DATE NOT NULL,
-            access_token TEXT NOT NULL,
+            access_token_hash TEXT NOT NULL,
             image_png BYTEA NOT NULL,
             report_data JSONB NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -59,18 +60,19 @@ def save_report_archive(report_id, report_type, session_date, access_token, imag
         raise ValueError("report_data must be an object")
 
     payload = json.dumps(report_data, ensure_ascii=False, default=str)
+    token_hash = hashlib.sha256(access_token.encode("utf-8")).hexdigest()
     account_scope = state._account_scope()
     sql = """
         INSERT INTO intraday_report_archive (
             account_scope, report_id, report_type, session_date,
-            access_token, image_png, report_data
+            access_token_hash, image_png, report_data
         )
         VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
         ON CONFLICT (account_scope, report_id)
         DO UPDATE SET
             report_type = EXCLUDED.report_type,
             session_date = EXCLUDED.session_date,
-            access_token = EXCLUDED.access_token,
+            access_token_hash = EXCLUDED.access_token_hash,
             image_png = EXCLUDED.image_png,
             report_data = EXCLUDED.report_data,
             created_at = NOW()
@@ -81,7 +83,7 @@ def save_report_archive(report_id, report_type, session_date, access_token, imag
                 sql,
                 (
                     account_scope, report_id, report_type, session_date,
-                    access_token, bytes(image_png), payload,
+                    token_hash, bytes(image_png), payload,
                 ),
             )
     return {"success": True, "report_id": report_id, "report_type": report_type}
@@ -91,7 +93,7 @@ def get_report_archive(report_id, access_token):
     if not isinstance(report_id, str) or not isinstance(access_token, str):
         return None
     sql = """
-        SELECT report_id, report_type, session_date, access_token,
+        SELECT report_id, report_type, session_date, access_token_hash,
                image_png, report_data, created_at
         FROM intraday_report_archive
         WHERE account_scope = %s AND report_id = %s
@@ -101,7 +103,8 @@ def get_report_archive(report_id, access_token):
         with conn.cursor() as cur:
             cur.execute(sql, (state._account_scope(), report_id))
             row = cur.fetchone()
-    if not row or not hmac.compare_digest(str(row["access_token"]), access_token):
+    provided_hash = hashlib.sha256(access_token.encode("utf-8")).hexdigest()
+    if not row or not hmac.compare_digest(str(row["access_token_hash"]), provided_hash):
         return None
     return {
         "report_id": row["report_id"],
