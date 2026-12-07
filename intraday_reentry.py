@@ -498,7 +498,7 @@ def expire_stale_reentry_cycles(now=None, max_age_days=5):
             return {"expired": max(0, int(cur.rowcount or 0))}
 
 
-def backtest_reentry_cycle(symbol, data, target_hit_at, slippage_bps=5.0, fee_bps=0.0):
+def backtest_reentry_cycle(symbol, data, target_hit_at, slippage_bps=5.0, fee_bps=0.0, now=None):
     """Replay one post-target cycle; signal bar is never used as the entry fill."""
     symbol = str(symbol or "").strip().upper()
     if not symbol or len(symbol) > 20:
@@ -510,7 +510,10 @@ def backtest_reentry_cycle(symbol, data, target_hit_at, slippage_bps=5.0, fee_bp
         number = _finite(value)
         if number is None or number < 0 or number > 500:
             raise ValueError(f"Invalid {name}")
-    frame = _clean_closed_bars(data)
+    as_of = now or datetime.now(timezone.utc)
+    if pd.Timestamp(as_of).tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    frame = _clean_closed_bars(data, now=as_of)
     if frame is None:
         return {"symbol": symbol, "status": "NO_DATA", "trades": 0}
     frame = frame.loc[frame.index > hit.tz_convert("UTC")]
@@ -611,7 +614,7 @@ def run_reentry_six_month_backtest(cycles, now=None, feed="sip", progress_callba
         if hit_at is None:
             results.append({"symbol": symbol, "status": "MISSING_TARGET_HIT_TIME", "trades": 0})
             continue
-        result = backtest_reentry_cycle(symbol, frames[symbol], hit_at)
+        result = backtest_reentry_cycle(symbol, frames[symbol], hit_at, now=end.to_pydatetime())
         result["recommendation_id"] = item.get("recommendation_id")
         results.append(result)
         if progress_callback:
