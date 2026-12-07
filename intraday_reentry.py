@@ -144,10 +144,14 @@ def evaluate_reentry(data, now=None, previous_target_hit=False):
         event, reason = "CONTINUATION", "Uptrend remains intact after prior target"
     elif previous_target_hit and pullback_zone and trend and higher_low:
         event, reason = "PULLBACK_WATCH", "Controlled pullback near VWAP with structure intact"
-    if trend and momentum and (breakout or reclaim) and volume_ok and not extended:
-        event, reason = "REENTRY_CONFIRMED", "Trend, momentum, volume and reclaim/breakout confirmed"
-    if score >= 90 and trend and momentum and volume_ok and breakout and close > vw and not extended and r < 75:
-        event, reason = "STRONG_STRONG_BUY", "Exceptional multi-factor confirmation with no chase extension"
+    # Re-entry classifications are valid only inside a cycle that was
+    # explicitly started after the original recommendation target was hit.
+    # This prevents an ordinary first-entry setup from being mislabeled as
+    # a post-target STRONG STRONG BUY re-entry.
+    if previous_target_hit and trend and momentum and (breakout or reclaim) and volume_ok and not extended:
+        event, reason = "REENTRY_CONFIRMED", "Post-target trend, momentum, volume and reclaim/breakout confirmed"
+    if previous_target_hit and score >= 90 and trend and momentum and volume_ok and breakout and close > vw and not extended and r < 75:
+        event, reason = "STRONG_STRONG_BUY", "Exceptional post-target multi-factor confirmation with no chase extension"
     entry = close if event in {"REENTRY_CONFIRMED", "STRONG_STRONG_BUY"} else None
     stop = min(prior_low, float(frame.Low.tail(3).min())) - 0.25 * a if entry else None
     target = entry + 2 * (entry - stop) if entry and stop and entry > stop else None
