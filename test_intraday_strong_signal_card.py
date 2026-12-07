@@ -7,7 +7,8 @@ from intraday_strong_signal_card import (
     create_strong_strong_buy_card,
     entry_zone,
     promote_signal,
-    qualifies_strong_strong_buy,\n    should_send_strong_strong_buy_card,
+    qualifies_strong_strong_buy,
+    should_send_strong_strong_buy_card,
 )
 
 
