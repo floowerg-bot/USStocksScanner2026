@@ -631,6 +631,27 @@ def get_odr_backtest_symbol(job_id, symbol):
     return None if not row else {"status":row[0],"coverage":row[1],"result":row[2],"updated_at":row[3]}
 
 
+def get_odr_backtest_symbols(job_id):
+    """Read all durable per-symbol ODR results for a job; never writes or fetches data."""
+    import intraday_state as state
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT symbol,status,coverage,result,updated_at
+                   FROM intraday_odr_backtest_symbols
+                   WHERE job_id=%s ORDER BY symbol""",
+                (str(job_id),),
+            )
+            rows = cur.fetchall()
+    return [
+        {
+            "symbol": row[0], "status": row[1], "coverage": row[2] or {},
+            "result": row[3] or {}, "updated_at": row[4],
+        }
+        for row in rows
+    ]
+
+
 def _merge_odr_exit_variant_summaries(per_symbol_results):
     names = (
         "baseline", "target_1r", "target_1_25r", "target_1_5r",

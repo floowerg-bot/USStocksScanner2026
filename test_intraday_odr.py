@@ -232,4 +232,24 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(result["feed"], "sip")
         self.assertEqual(result["symbols_backtested"], 1)
 
+    @patch("intraday_state._connect")
+    def test_read_all_persisted_odr_symbol_results(self, connect):
+        conn = Mock()
+        cursor = Mock()
+        conn.__enter__ = Mock(return_value=conn)
+        conn.__exit__ = Mock(return_value=False)
+        conn.cursor.return_value.__enter__ = Mock(return_value=cursor)
+        conn.cursor.return_value.__exit__ = Mock(return_value=False)
+        cursor.fetchall.return_value = [
+            ("AAPL", "completed", {"coverage_complete": True},
+             {"symbol": "AAPL", "trades": []}, "updated"),
+        ]
+        connect.return_value = conn
+        rows = odr.get_odr_backtest_symbols("job-1")
+        self.assertEqual(rows[0]["symbol"], "AAPL")
+        self.assertEqual(rows[0]["status"], "completed")
+        self.assertEqual(rows[0]["result"]["symbol"], "AAPL")
+        self.assertIn("WHERE job_id=%s", cursor.execute.call_args.args[0])
+        self.assertEqual(cursor.execute.call_args.args[1], ("job-1",))
+
 if __name__=="__main__": unittest.main()

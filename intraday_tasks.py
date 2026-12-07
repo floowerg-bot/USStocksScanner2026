@@ -62,6 +62,30 @@ def update_task_progress(task_id, progress, status="running"):
     return True
 
 
+def get_task(task_id):
+    """Read one durable task registry row without mutating it."""
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT task_id,project,task_type,status,symbols,requested_count,
+                          completed_count,progress,result_summary,error,created_at,
+                          updated_at,completed_at
+                   FROM chatgpt_task_registry WHERE task_id=%s""",
+                (str(task_id),),
+            )
+            row = cur.fetchone()
+    if not row:
+        return None
+    return {
+        "task_id": row[0], "project": row[1], "task_type": row[2],
+        "status": row[3], "symbols": list(row[4] or []),
+        "requested_count": row[5], "completed_count": row[6],
+        "progress": row[7] or {}, "result_summary": row[8] or {},
+        "error": row[9], "created_at": row[10], "updated_at": row[11],
+        "completed_at": row[12],
+    }
+
+
 def finish_task(task_id, status, result=None, error=None):
     allowed = {"completed", "completed_with_coverage_gaps", "failed"}
     if status not in allowed:
@@ -73,7 +97,7 @@ def finish_task(task_id, status, result=None, error=None):
         "average_return_pct", "expectancy_pct_per_trade", "average_mfe_pct",
         "average_mae_pct", "average_time_to_target_minutes",
         "slippage_bps_per_side", "fee_bps_per_side", "coverage_errors",
-        "exit_variant_analysis",
+        "exit_variant_analysis", "symbol_persistence_errors",
         "execution_mode", "orders_submitted",
     )
     summary = {key: result[key] for key in fields if key in (result or {})}

@@ -30,12 +30,29 @@ class TaskRegistryTests(unittest.TestCase):
             "ref-1", "completed",
             result={"total_trades": 9, "win_rate_pct": 20,
                     "exit_variant_analysis": {"baseline": {"average_net_return_pct": -0.1}},
+                    "symbol_persistence_errors": [{"symbol": "AAPL", "error": "db unavailable"}],
                     "trades": [{"x": 1}]},
         )
         params = self.cursor.execute.call_args.args[1]
         self.assertIn('"total_trades": 9', params[1])
         self.assertNotIn('"trades"', params[1])
         self.assertIn('"exit_variant_analysis"', params[1])
+        self.assertIn('"symbol_persistence_errors"', params[1])
+
+    @patch("intraday_tasks._connect")
+    def test_get_task_reads_durable_registry_row(self, connect):
+        connect.return_value = self.conn
+        self.cursor.fetchone.return_value = (
+            "ref-2", "Intraday", "ODR_SIX_MONTH_BACKTEST", "running",
+            ["AAPL", "NVDA"], 2, 1, {"feed": "sip"}, {}, None,
+            "created", "updated", None,
+        )
+        result = intraday_tasks.get_task("ref-2")
+        self.assertEqual(result["task_id"], "ref-2")
+        self.assertEqual(result["symbols"], ["AAPL", "NVDA"])
+        self.assertEqual(result["progress"]["feed"], "sip")
+        self.assertEqual(result["status"], "running")
+        self.cursor.execute.assert_called_once()
 
     def test_finish_task_rejects_running_status(self):
         with self.assertRaises(ValueError):

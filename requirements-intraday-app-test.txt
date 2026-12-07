@@ -1,0 +1,6 @@
+flask
+yfinance
+Pillow
+APScheduler==3.11.0
+lxml
+psycopg[binary]==3.2.12
