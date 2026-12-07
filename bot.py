@@ -22,6 +22,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 from flask import Flask, request
 from recommendations import filter_recommendation_view
+from market_context import fetch_alpaca_news, format_market_context
 
 
 # ==========================================================
@@ -2212,6 +2213,8 @@ def send_individual_analysis(chat_id, symbol):
         return
 
     sharia = check_sharia(symbol)
+    news_result = fetch_alpaca_news([symbol])
+    market_context_text = format_market_context(symbol, news_result)
     price = analysis["price"]
 
     if analysis["entry_allowed"] and sharia == "HALAL":
@@ -2253,6 +2256,7 @@ def send_individual_analysis(chat_id, symbol):
         f"🎯 القرار: <b>{decision}</b>\n"
         f"{levels}\n"
         f"🕌 AAOIFI: {sharia_label(sharia)}\n\n"
+        f"{html.escape(market_context_text)}\n\n"
         "<i>تحليل فني فقط؛ لا يتم إرسال أوامر تداول فعلية.</i>"
     )
 
