@@ -65,6 +65,7 @@ from intraday_reentry import (
     initialize_reentry_storage,
     scan_post_target_reentries,
     format_reentry_alert,
+    post_target_reentry_enabled,
 )
 from twelvedata_ibm_test import run_ibm_source_comparison
 from intraday_state import initialize_intraday_state
@@ -1553,10 +1554,7 @@ def run_intraday_scan(source="automatic"):
                 "Intraday outcome monitoring failed; scan delivery will continue."
             )
 
-        reentry_enabled = (
-            os.getenv("ENABLE_POST_TARGET_REENTRY", "false").strip().lower()
-            in {"1", "true", "yes", "on"}
-        )
+        reentry_enabled = post_target_reentry_enabled()
         reentry_result = {
             "success": False,
             "reason": "Disabled by default; set ENABLE_POST_TARGET_REENTRY=true after isolated validation"
@@ -2907,7 +2905,7 @@ except Exception:
 
 # IN-035 remains opt-in. Do not touch its persistence tables during normal
 # application startup while the protected ODR validation is outstanding.
-if os.getenv("ENABLE_POST_TARGET_REENTRY", "false").strip().lower() in {"1", "true", "yes", "on"}:
+if post_target_reentry_enabled():
     try:
         reentry_storage_result = initialize_reentry_storage()
         logger.info("Post-target re-entry storage initialization: %s", reentry_storage_result)
