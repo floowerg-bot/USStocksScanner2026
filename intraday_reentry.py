@@ -376,7 +376,6 @@ def scan_post_target_reentries(now=None, fetch_bars=None):
         raise ValueError("now must be timezone-aware")
     stamp = stamp.tz_convert("UTC")
     from intraday_recommendations import get_intraday_recommendations
-    from intraday_engine import get_stock_bars, remove_unclosed_candle
 
     recommendations = get_intraday_recommendations(status="TARGET_HIT", limit=1000)
     created = []
@@ -390,6 +389,15 @@ def scan_post_target_reentries(now=None, fetch_bars=None):
             continue
 
     cycles = get_reentry_cycles(status="MONITORING", limit=500)
+    if not cycles:
+        return {
+            "success": True,
+            "cycles_created": sum(bool(x.get("created")) for x in created),
+            "cycles_existing": sum(not bool(x.get("created")) for x in created),
+            "checked_symbols": [], "alerts": [], "errors": [],
+            "orders_submitted": 0, "execution_mode": "READ_ONLY",
+        }
+    from intraday_engine import get_stock_bars, remove_unclosed_candle
     alerts = []
     checked = []
     errors = []
