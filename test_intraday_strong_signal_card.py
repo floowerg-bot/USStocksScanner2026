@@ -7,7 +7,7 @@ from intraday_strong_signal_card import (
     create_strong_strong_buy_card,
     entry_zone,
     promote_signal,
-    qualifies_strong_strong_buy,
+    qualifies_strong_strong_buy,\n    should_send_strong_strong_buy_card,
 )
 
 
@@ -86,6 +86,40 @@ class StrongStrongBuyCardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_strong_strong_buy_card(item)
 
+
+    def test_transition_guard_sends_only_on_entry_and_allows_direct_jump(self):
+        for prior in ("BUY", "STRONG BUY", "WAIT", "AVOID", "SELL"):
+            with self.subTest(prior=prior):
+                state = {"TEST": prior}
+                self.assertTrue(should_send_strong_strong_buy_card(
+                    "TEST", "STRONG STRONG BUY", state
+                ))
+                state["TEST"] = "STRONG STRONG BUY"
+                self.assertFalse(should_send_strong_strong_buy_card(
+                    "TEST", "STRONG STRONG BUY", state
+                ))
+
+    def test_transition_guard_rearms_after_leaving_tier_and_retries_failed_send(self):
+        state = {"TEST": "BUY"}
+        self.assertTrue(should_send_strong_strong_buy_card(
+            "TEST", "STRONG STRONG BUY", state
+        ))
+        # Simulated failed delivery: caller leaves state unchanged, allowing retry.
+        self.assertTrue(should_send_strong_strong_buy_card(
+            "TEST", "STRONG STRONG BUY", state
+        ))
+        self.assertFalse(should_send_strong_strong_buy_card("TEST", "WAIT", state))
+        self.assertEqual(state["TEST"], "WAIT")
+        self.assertTrue(should_send_strong_strong_buy_card(
+            "TEST", "STRONG STRONG BUY", state
+        ))
+
+    def test_transition_guard_ignores_missing_symbol_or_state(self):
+        state = {}
+        self.assertFalse(should_send_strong_strong_buy_card(
+            "", "STRONG STRONG BUY", state
+        ))
+        self.assertFalse(should_send_strong_strong_buy_card("TEST", "BUY", None))
 
 if __name__ == "__main__":
     unittest.main()
