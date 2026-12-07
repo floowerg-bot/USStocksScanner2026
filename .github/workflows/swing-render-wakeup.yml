@@ -18,15 +18,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Run only at 16:00 New York time
+      - name: Run only during 16:00-16:10 New York time
         id: time-gate
         run: |
           set -euo pipefail
           NY_TIME="$(TZ=America/New_York date +%H:%M)"
+          NY_MINUTE="$(TZ=America/New_York date +%M)"
           echo "New York local time: ${NY_TIME}"
-          if [ "${NY_TIME}" != "16:00" ]; then
+          if [ "$(TZ=America/New_York date +%H)" != "16" ] || [ "${NY_MINUTE}" -gt 10 ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "This UTC slot is not the 16:00 New York slot; skipping."
+            echo "Outside the wake-up window; skipping."
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
