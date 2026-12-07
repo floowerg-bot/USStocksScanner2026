@@ -1581,9 +1581,11 @@ def run_intraday_scan(source="automatic"):
             if symbol:
                 if current_signal == "STRONG STRONG BUY" and previous_signal != "STRONG STRONG BUY":
                     strong_card_results.append(item)
-                _STRONG_STRONG_BUY_LAST_SIGNAL[symbol] = current_signal
+                elif current_signal != "STRONG STRONG BUY":
+                    _STRONG_STRONG_BUY_LAST_SIGNAL[symbol] = current_signal
 
         for item in strong_card_results:
+            symbol = str(item.get("symbol") or "").upper()
             try:
                 card = create_strong_strong_buy_card(
                     item,
@@ -1596,9 +1598,11 @@ def run_intraday_scan(source="automatic"):
                         "تحليل فقط — لا توجد أوامر تداول."
                     ),
                 )
+                if photo_sent and symbol:
+                    _STRONG_STRONG_BUY_LAST_SIGNAL[symbol] = "STRONG STRONG BUY"
                 logger.info(
                     "Strong Strong Buy image delivery: %s",
-                    {"symbol": item.get("symbol"), "sent": photo_sent},
+                    {"symbol": symbol, "sent": photo_sent},
                 )
             except Exception:
                 logger.exception(
