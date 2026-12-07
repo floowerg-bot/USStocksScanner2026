@@ -63,7 +63,7 @@ from intraday_odr import (
 )
 from twelvedata_ibm_test import run_ibm_source_comparison
 from intraday_state import initialize_intraday_state
-from intraday_tasks import initialize_task_store, create_task, update_task_progress, finish_task
+from intraday_tasks import initialize_task_store, create_task, update_task_progress, finish_task, get_task\nfrom intraday_odr_reports import reconstruct_odr_backtest_report
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
@@ -578,6 +578,94 @@ def handle_telegram_message(message):
             chat_id=chat_id,
             parse_mode="HTML",
         )
+        return
+
+    if command == "/odr_report":
+        if not TELEGRAM_OWNER_ID or str(chat_id) != str(TELEGRAM_OWNER_ID):
+            send_telegram_message("⛔ هذا الأمر متاح للمالك فقط.", chat_id=chat_id)
+            return
+        parts = text.split(maxsplit=1)
+        job_id = parts[1].strip() if len(parts) > 1 else ""
+        if not job_id or len(job_id) > 128:
+            send_telegram_message("استخدم: /odr_report JOB_ID", chat_id=chat_id)
+            return
+        try:
+            task = get_task(job_id)
+            if not task or task.get("project") != "Intraday" or task.get("task_type") != "ODR_SIX_MONTH_BACKTEST":
+                send_telegram_message("لم أعثر على مهمة ODR مطابقة لهذا الرقم المرجعي.", chat_id=chat_id)
+                return
+            rows = get_odr_backtest_symbols(job_id)
+            report = reconstruct_odr_backtest_report(
+                task.get("symbols") or [],
+                rows,
+                feed=(task.get("result_summary") or {}).get("feed")
+                    or (task.get("progress") or {}).get("feed"),
+            )
+            def pct(value):
+                return "N/A" if value is None else f"{float(value):.3f}%"
+            lines = [
+                "📊 تقرير ODR المستعاد من النتائج المحفوظة",
+                "━━━━━━━━━━━━━━━━━━━━",
+                f"Job: {job_id}",
+                f"حالة سجل المهمة: {task.get('status')}",
+                f"حالة التقرير: {report['report_status']}",
+                f"الفترة: {report['period_days']} يوم | Feed: {report['feed'].upper()}",
+                f"الأسهم المحاسبة: {report['symbols_persisted']}/{report['symbols_requested']}",
+                f"تغطية مكتملة ومحاكاة: {report['symbols_backtested']}",
+                f"فجوات التغطية: {len(report['coverage_errors'])}",
+                f"نتائج مفقودة/غير صالحة: {len(report['missing_symbols'])}",
+                "",
+                f"الصفقات: {report['total_trades']} | المحسومة: {report['resolved_trades']}",
+                f"الأهداف: {report['target_hits']} | الوقف: {report['stop_hits']} | المنتهية: {report['expired']}",
+                f"نسبة الفوز: {pct(report['win_rate_pct'])}",
+                f"معدل الصفقات الخاسرة المحسومة: {pct(report['failed_signal_rate_pct'])}",
+                f"التوقع الصافي لكل صفقة محسومة: {pct(report['expectancy_pct_per_trade'])}",
+                f"متوسط العائد الصافي: {pct(report['average_return_pct'])}",
+                f"متوسط MFE: {pct(report['average_mfe_pct'])} | متوسط MAE: {pct(report['average_mae_pct'])}",
+                f"متوسط زمن بلوغ الهدف: {report['average_time_to_target_minutes'] if report['average_time_to_target_minutes'] is not None else 'N/A'} دقيقة",
+                f"التكاليف: انزلاق {report['slippage_bps_per_side']} نقطة أساس/جهة | رسوم {report['fee_bps_per_side']} نقطة أساس/جهة",
+                "",
+                "تحليل سيناريوهات الخروج:",
+            ]
+            for name, values in (report.get("exit_variant_analysis") or {}).items():
+                lines.append(
+                    f"{name}: صفقات {values.get('trades', 0)} | أهداف {values.get('targets', 0)}"
+                    f" | وقف {values.get('stops', 0)} | عائد متوسط {pct(values.get('average_net_return_pct'))}"
+                    f" | Expectancy {pct(values.get('expectancy_resolved_pct'))}"
+                )
+            if report["coverage_errors"]:
+                lines.extend(["", "ملاحظات التغطية:"])
+                for item in report["coverage_errors"]:
+                    lines.append(f"{item.get('symbol', 'N/A')}: {item.get('error', 'تغطية غير مكتملة')}")
+            if report["missing_symbols"]:
+                lines.extend(["", "الأسهم التي لم تُستعد نتائجها: " + ", ".join(report["missing_symbols"])])
+            lines.extend([
+                "",
+                "تفصيل عدد الصفقات لكل سهم:",
+            ])
+            for item in report["per_symbol"]:
+                lines.append(f"{item.get('symbol', 'N/A')}: {len(item.get('trades') or [])} صفقة")
+            lines.extend([
+                "",
+                "المصدر: السجلات المحفوظة لكل سهم؛ لم تتم إعادة تشغيل الاختبار أو جلب بيانات سوق.",
+                "READ_ONLY | لا توجد أوامر تداول.",
+            ])
+            message = "\\n".join(lines)
+            chunk = ""
+            for line in message.splitlines():
+                if len(chunk) + len(line) + 1 > 3500 and chunk:
+                    send_telegram_message(chunk, chat_id=chat_id)
+                    chunk = ""
+                chunk += line + "\\n"
+            if chunk:
+                send_telegram_message(chunk.rstrip(), chat_id=chat_id)
+        except Exception as exc:
+            logger.exception("ODR report reconstruction failed job=%s", job_id)
+            send_telegram_message(
+                "❌ تعذر استعادة التقرير من السجلات المحفوظة. لم تتم إعادة تشغيل الاختبار. "
+                + str(exc)[:350],
+                chat_id=chat_id,
+            )
         return
 
     if command == "/odr_status":
@@ -2423,19 +2511,32 @@ def odr_history():
 
 
 def _run_odr_backtest_job(job_id, symbols, feed):
+    symbol_persistence_errors = []
+
     def on_progress(update):
         now_text = datetime.now(NEW_YORK).isoformat()
         event = update.get("event", "symbol_complete")
         if event == "symbol_complete":
-            try:
-                save_odr_backtest_symbol(
-                    job_id, update["current_symbol"],
-                    "completed" if update.get("coverage_ok") else "coverage_gap",
-                    coverage=update.get("coverage"), result=update.get("result"),
-                )
-            except Exception:
-                logger.exception("ODR per-symbol persistence failed job=%s symbol=%s",
-                                 job_id, update.get("current_symbol"))
+            symbol = str(update.get("current_symbol") or "UNKNOWN")
+            persisted = False
+            last_error = None
+            for attempt in range(1, 3):
+                try:
+                    save_odr_backtest_symbol(
+                        job_id, symbol,
+                        "completed" if update.get("coverage_ok") else "coverage_gap",
+                        coverage=update.get("coverage"), result=update.get("result"),
+                    )
+                    persisted = True
+                    break
+                except Exception as exc:
+                    last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+                    logger.exception(
+                        "ODR per-symbol persistence failed job=%s symbol=%s attempt=%s",
+                        job_id, symbol, attempt,
+                    )
+            if not persisted:
+                symbol_persistence_errors.append({"symbol": symbol, "error": last_error or "Unknown persistence error"})
         with ODR_BACKTEST_LOCK:
             job = ODR_BACKTEST_JOBS.get(job_id)
             if job is None:
@@ -2445,6 +2546,7 @@ def _run_odr_backtest_job(job_id, symbols, feed):
             progress["total"] = update.get("total", progress.get("total", len(job.get("symbols", []))))
             progress["current_symbol"] = update.get("current_symbol", progress.get("current_symbol"))
             progress["phase"] = update.get("phase", progress.get("phase", "starting"))
+            progress["feed"] = feed
             if event == "backtest_session_complete":
                 progress["sessions_completed"] = update.get("completed_sessions", 0)
                 progress["sessions_total"] = update.get("total_sessions", 0)
@@ -2463,6 +2565,7 @@ def _run_odr_backtest_job(job_id, symbols, feed):
                 progress["coverage_gap_count"] = progress.get("coverage_gap_count", 0) + int(not update.get("coverage_ok", False))
                 progress["trades_found"] = progress.get("trades_found", 0) + int(update.get("symbol_trades", 0))
                 progress["last_error"] = update.get("error")
+                progress["symbol_persistence_error_count"] = len(symbol_persistence_errors)
                 progress["phase"] = "symbol_complete"
             job["progress"] = progress
             job["updated_at"] = now_text
@@ -2485,14 +2588,23 @@ def _run_odr_backtest_job(job_id, symbols, feed):
             )
     try:
         result = run_odr_six_month_backtest(symbols, progress_callback=on_progress, feed=feed)
-        status = "completed" if result.get("success") else "completed_with_coverage_gaps"
+        if symbol_persistence_errors:
+            result["symbol_persistence_errors"] = list(symbol_persistence_errors)
+            status = "failed"
+            persistence_error = (
+                f"{len(symbol_persistence_errors)} per-symbol result(s) could not be saved; "
+                "the historical report is not durably complete."
+            )
+        else:
+            status = "completed" if result.get("success") else "completed_with_coverage_gaps"
+            persistence_error = None
         with ODR_BACKTEST_LOCK:
             previous = ODR_BACKTEST_JOBS.get(job_id, {})
             ODR_BACKTEST_JOBS[job_id] = {
                 **previous, "status": status, "result": result,
                 "updated_at": datetime.now(NEW_YORK).isoformat(),
             }
-        finish_task(job_id, status, result=result)
+        finish_task(job_id, status, result=result, error=persistence_error)
         win_rate = result.get("win_rate_pct")
         expectancy = result.get("expectancy_pct_per_trade")
         average = result.get("average_return_pct")
@@ -2536,6 +2648,21 @@ def _run_odr_backtest_job(job_id, symbols, feed):
             completion_scope = f"السهم: {symbols[0]}"
         else:
             completion_scope = "الأسهم: " + ", ".join(symbols)
+        if symbol_persistence_errors:
+            notice_lines = [
+                "⚠️ انتهى الحساب التاريخي لكن تعذر حفظ بعض نتائج الأسهم في Neon.",
+                f"عدد النتائج غير المحفوظة: {len(symbol_persistence_errors)}",
+                "الحالة: FAILED — لا تعتمد التقرير كسجل مكتمل.",
+            ]
+            for item in symbol_persistence_errors[:5]:
+                notice_lines.append(f"{item['symbol']}: {item['error']}")
+            notice_lines.extend([
+                f"الرقم المرجعي: {job_id}",
+                "لم يتم إعلان المهمة مكتملة لأن استرجاع النتائج غير مضمون.",
+                "ODR فقط | READ_ONLY | لا توجد أوامر تداول.",
+            ])
+            send_telegram_message("\\n".join(notice_lines), chat_id=TELEGRAM_CHAT_ID)
+            return
         send_telegram_message(
             "✅ اكتمل اختبار ODR التاريخي.\n"
             f"{completion_scope}\n"
@@ -2841,95 +2968,96 @@ def start_scheduler():
 
 # ==========================================================
 # STARTUP
-# ==========================================================
+if os.getenv("DISABLE_STARTUP_FOR_TESTS", "false").strip().lower() != "true":
+    # ==========================================================
 
-try:
-    state_result = initialize_intraday_state()
-    logger.info("Intraday state initialization: %s", state_result)
+    try:
+        state_result = initialize_intraday_state()
+        logger.info("Intraday state initialization: %s", state_result)
 
-except Exception:
-    logger.exception("Intraday state initialization failed.")
-
-
-try:
-    task_store_result = initialize_task_store()
-    logger.info("Task store initialization: %s", task_store_result)
-except Exception:
-    logger.exception("Task store initialization failed.")
-
-try:
-    odr_storage_result = initialize_odr_storage()
-    logger.info("ODR storage initialization: %s", odr_storage_result)
-except Exception:
-    logger.exception("ODR storage initialization failed; ODR persistence is unavailable.")
-
-try:
-    recommendations_result = initialize_intraday_recommendations()
-    logger.info(
-        "Intraday recommendations initialization: %s",
-        recommendations_result,
-    )
-
-except Exception:
-    logger.exception(
-        "Intraday recommendations initialization failed. "
-        "Scanning can continue, but recommendation storage is unavailable."
-    )
+    except Exception:
+        logger.exception("Intraday state initialization failed.")
 
 
-register_telegram_webhook()
+    try:
+        task_store_result = initialize_task_store()
+        logger.info("Task store initialization: %s", task_store_result)
+    except Exception:
+        logger.exception("Task store initialization failed.")
 
-# Optional one-shot diagnostic runner. It is enabled only temporarily by the
-# operator through Render environment variables, and is never part of ODR scans.
-if (
-    os.getenv("RUN_TWELVE_DATA_IBM_TEST_ONCE", "false").strip().lower() == "true"
-    and os.getenv("TWELVE_DATA_API_KEY", "").strip()
-):
-    def _run_startup_twelvedata_ibm_test():
-        try:
-            result = run_ibm_source_comparison(
-                progress_callback=lambda event: logger.info(
-                    "Startup IBM source comparison progress: %s", event
-                ),
-                feed_override=os.getenv("IBM_SOURCE_COMPARISON_FEED", "sip"),
-            )
-            comparison = result.get("comparison", {})
-            logger.info(
-                "Startup IBM source comparison finished: success=%s "
-                "Alpaca=%s TwelveData=%s overlap=%s comparison=%s",
-                result.get("success"),
-                result.get("alpaca", {}).get("bars"),
-                result.get("twelve_data", {}).get("bars"),
-                comparison.get("overlap_bars"),
-                comparison,
-            )
-            send_telegram_message(
-                "📊 IBM SIX-MONTH DATA CHECK\n"
-                f"Status: {'SUCCESS' if result.get('success') else 'INCOMPLETE'}\n"
-                f"Alpaca ({result.get('feed', '').upper()}): "
-                f"{result.get('alpaca', {}).get('bars', 0):,} bars / "
-                f"{result.get('alpaca', {}).get('sessions', 0)} sessions\n"
-                f"Twelve Data: {result.get('twelve_data', {}).get('bars', 0):,} bars / "
-                f"{result.get('twelve_data', {}).get('sessions', 0)} sessions\n"
-                f"Matched timestamps: {comparison.get('overlap_bars', 0):,}\n"
-                f"VWAP mean difference: "
-                f"{comparison.get('vwap', {}).get('mean_abs_difference_pct')}%\n"
-                "Alpaca remains the production ODR source. No orders submitted."
-            )
-        except Exception as exc:
-            logger.exception("Startup Twelve Data IBM comparison failed")
-            send_telegram_message(
-                "❌ IBM Twelve Data check failed: " + str(exc)[:500]
-            )
+    try:
+        odr_storage_result = initialize_odr_storage()
+        logger.info("ODR storage initialization: %s", odr_storage_result)
+    except Exception:
+        logger.exception("ODR storage initialization failed; ODR persistence is unavailable.")
 
-    threading.Thread(
-        target=_run_startup_twelvedata_ibm_test,
-        name="startup-twelvedata-ibm-check",
-        daemon=True,
-    ).start()
+    try:
+        recommendations_result = initialize_intraday_recommendations()
+        logger.info(
+            "Intraday recommendations initialization: %s",
+            recommendations_result,
+        )
 
-if ENABLE_SCHEDULER:
-    start_scheduler()
+    except Exception:
+        logger.exception(
+            "Intraday recommendations initialization failed. "
+            "Scanning can continue, but recommendation storage is unavailable."
+        )
+
+
+    register_telegram_webhook()
+
+    # Optional one-shot diagnostic runner. It is enabled only temporarily by the
+    # operator through Render environment variables, and is never part of ODR scans.
+    if (
+        os.getenv("RUN_TWELVE_DATA_IBM_TEST_ONCE", "false").strip().lower() == "true"
+        and os.getenv("TWELVE_DATA_API_KEY", "").strip()
+    ):
+        def _run_startup_twelvedata_ibm_test():
+            try:
+                result = run_ibm_source_comparison(
+                    progress_callback=lambda event: logger.info(
+                        "Startup IBM source comparison progress: %s", event
+                    ),
+                    feed_override=os.getenv("IBM_SOURCE_COMPARISON_FEED", "sip"),
+                )
+                comparison = result.get("comparison", {})
+                logger.info(
+                    "Startup IBM source comparison finished: success=%s "
+                    "Alpaca=%s TwelveData=%s overlap=%s comparison=%s",
+                    result.get("success"),
+                    result.get("alpaca", {}).get("bars"),
+                    result.get("twelve_data", {}).get("bars"),
+                    comparison.get("overlap_bars"),
+                    comparison,
+                )
+                send_telegram_message(
+                    "📊 IBM SIX-MONTH DATA CHECK\n"
+                    f"Status: {'SUCCESS' if result.get('success') else 'INCOMPLETE'}\n"
+                    f"Alpaca ({result.get('feed', '').upper()}): "
+                    f"{result.get('alpaca', {}).get('bars', 0):,} bars / "
+                    f"{result.get('alpaca', {}).get('sessions', 0)} sessions\n"
+                    f"Twelve Data: {result.get('twelve_data', {}).get('bars', 0):,} bars / "
+                    f"{result.get('twelve_data', {}).get('sessions', 0)} sessions\n"
+                    f"Matched timestamps: {comparison.get('overlap_bars', 0):,}\n"
+                    f"VWAP mean difference: "
+                    f"{comparison.get('vwap', {}).get('mean_abs_difference_pct')}%\n"
+                    "Alpaca remains the production ODR source. No orders submitted."
+                )
+            except Exception as exc:
+                logger.exception("Startup Twelve Data IBM comparison failed")
+                send_telegram_message(
+                    "❌ IBM Twelve Data check failed: " + str(exc)[:500]
+                )
+
+        threading.Thread(
+            target=_run_startup_twelvedata_ibm_test,
+            name="startup-twelvedata-ibm-check",
+            daemon=True,
+        ).start()
+
+    if ENABLE_SCHEDULER:
+        start_scheduler()
 
 
 if __name__ == "__main__":
