@@ -588,15 +588,44 @@ def signal_label(signal):
 
 
 def execution_label(item):
+    """
+    Describe the analytical risk gate only.
+    READ_ONLY mode means this system never submits an order.
+    """
     ready = item.get(
         "execution_ready",
         item.get("execution_candidate", False),
     )
 
     if ready is True:
-        return "🟢 READY"
+        return "🟢 RISK GATE: PASS (READ_ONLY)"
+    return "⏸ RISK GATE: BLOCKED (READ_ONLY)"
 
-    return "⏸ NOT READY"
+
+def execution_blocker_summary(item):
+    """
+    Return the actual reason the analytical risk gate did not pass.
+    Never infer blockers from unrelated technical indicators.
+    """
+    if item.get("execution_ready", item.get("execution_candidate")) is True:
+        return "Risk gate passed; READ_ONLY still prevents order submission."
+
+    risk_check = item.get("risk_check")
+    reasons = []
+    if isinstance(risk_check, dict):
+        raw = risk_check.get("reasons", [])
+        if isinstance(raw, str):
+            reasons = [raw]
+        elif isinstance(raw, list):
+            reasons = [str(value).strip() for value in raw if value]
+    if not reasons:
+        if item.get("entry_ready") is not True:
+            reasons = ["Entry timing is not confirmed."]
+        elif item.get("direction") != "BUY":
+            reasons = ["Only BUY direction is eligible."]
+        else:
+            reasons = ["Risk-gate result was not supplied by the scan."]
+    return " | ".join(reasons[:3])[:420]
 
 
 def data_quality_summary(item):
@@ -661,9 +690,11 @@ def format_stock_card(item):
         f"15m Trend: {display_value(item.get('trend_15m'))}",
         f"Trend Aligned: {display_value(item.get('trend_aligned'))}",
         "",
-        f"Execution: {execution_label(item)}",
-        f"Entry Ready: {display_value(item.get('entry_ready'))}",
+        f"Risk Gate: {execution_label(item)}",
+        f"Entry Timing: {'CONFIRMED' if item.get('entry_ready') is True else 'NOT CONFIRMED'}",
+        f"Blocker: {execution_blocker_summary(item)}",
         f"Status: {display_value(item.get('status'))}",
+        f"Mode: {display_value(item.get('execution_mode', 'READ_ONLY'))}",
         data_quality_summary(item),
     ]
 
