@@ -44,7 +44,7 @@ from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
-from intraday_strong_signal_card import promote_signal, create_strong_strong_buy_card
+from intraday_strong_signal_card import (\n    promote_signal,\n    create_strong_strong_buy_card,\n    should_send_strong_strong_buy_card,\n)
 
 from intraday_engine import (
     scan_watchlist,
@@ -1548,7 +1548,7 @@ def run_intraday_scan(source="automatic"):
             }
 
         result = scan_watchlist()
-        # Apply the exceptional tier only to already-qualified STRONG BUY results.
+        # Apply the exceptional tier using current confirmation gates, independent of prior label.
         scan_items = result.get("results", []) if isinstance(result, dict) else []
         if isinstance(result, dict) and isinstance(scan_items, list):
             result["results"] = [
@@ -1577,12 +1577,10 @@ def run_intraday_scan(source="automatic"):
                 continue
             symbol = str(item.get("symbol") or "").upper()
             current_signal = str(item.get("signal") or "").upper().strip()
-            previous_signal = _STRONG_STRONG_BUY_LAST_SIGNAL.get(symbol)
-            if symbol:
-                if current_signal == "STRONG STRONG BUY" and previous_signal != "STRONG STRONG BUY":
-                    strong_card_results.append(item)
-                elif current_signal != "STRONG STRONG BUY":
-                    _STRONG_STRONG_BUY_LAST_SIGNAL[symbol] = current_signal
+            if should_send_strong_strong_buy_card(
+                symbol, current_signal, _STRONG_STRONG_BUY_LAST_SIGNAL
+            ):
+                strong_card_results.append(item)
 
         for item in strong_card_results:
             symbol = str(item.get("symbol") or "").upper()
