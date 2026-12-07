@@ -1073,7 +1073,7 @@ def format_intraday_report(result, source="automatic"):
 
     if opportunities:
         for item in opportunities[:5]:
-            lines.append(format_stock_card(item, show_indicators=show_indicators))
+            lines.append(format_stock_card(item))
     else:
         lines.append("No qualified BUY opportunities in this scan.")
 
@@ -1539,7 +1539,7 @@ def format_intraday_recommendation_alerts(result, opportunities_override=None, s
     ]
 
     for item in opportunities:
-        lines.append(format_stock_card(item))
+        lines.append(format_stock_card(item, show_indicators=show_indicators))
         lines.append("")
 
     lines.extend([
