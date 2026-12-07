@@ -94,16 +94,14 @@ class IntradayReportArchiveTests(unittest.TestCase):
             "created_at": "2026-12-07T21:00:00Z",
         }
         connection = FakeConnection(row)
-        with patch.object(archive.state, "_connect", return_value=connection), \\
-             patch.object(archive.state, "_account_scope", return_value="test-scope"):
+        with patch.object(archive.state, "_connect", return_value=connection), patch.object(archive.state, "_account_scope", return_value="test-scope"):
             found = archive.get_report_archive("IN-20261207-CLOSE", token)
         self.assertIsNotNone(found)
         self.assertEqual(found["image_png"], b"PNG")
         self.assertNotIn("access_token_hash", found)
 
         connection = FakeConnection(row)
-        with patch.object(archive.state, "_connect", return_value=connection), \\
-             patch.object(archive.state, "_account_scope", return_value="test-scope"):
+        with patch.object(archive.state, "_connect", return_value=connection), patch.object(archive.state, "_account_scope", return_value="test-scope"):
             denied = archive.get_report_archive("IN-20261207-CLOSE", "wrong-token")
         self.assertIsNone(denied)
 
