@@ -20,7 +20,7 @@ def _num(value):
 
 def _price(value):
     x = _num(value)
-    return f"\${x:,.2f}" if x is not None else "غير متاح"
+    return f"${x:,.2f}" if x is not None else "غير متاح"
 
 def _stamp(value):
     if isinstance(value, str):
