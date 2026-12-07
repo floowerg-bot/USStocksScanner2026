@@ -144,6 +144,8 @@ def evaluate_reentry(data, now=None, previous_target_hit=False):
         event, reason = "CONTINUATION", "Uptrend remains intact after prior target"
     elif previous_target_hit and pullback_zone and trend and higher_low:
         event, reason = "PULLBACK_WATCH", "Controlled pullback near VWAP with structure intact"
+        if momentum and close > vw:
+            event, reason = "REENTRY_FORMING", "Pullback is stabilizing; early momentum is returning, await full confirmation"
     # Re-entry classifications are valid only inside a cycle that was
     # explicitly started after the original recommendation target was hit.
     # This prevents an ordinary first-entry setup from being mislabeled as
