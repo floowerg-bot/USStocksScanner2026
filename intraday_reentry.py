@@ -199,6 +199,10 @@ def initialize_reentry_storage():
             score INTEGER, payload JSONB NOT NULL DEFAULT '{{}}'::jsonb,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             UNIQUE(cycle_id,event_type,bar_at))""",
+        f"ALTER TABLE {TABLE_CYCLES} ADD COLUMN IF NOT EXISTS recommendation_id BIGINT",
+        f"ALTER TABLE {TABLE_CYCLES} ADD COLUMN IF NOT EXISTS origin_signal TEXT",
+        f"ALTER TABLE {TABLE_CYCLES} ADD COLUMN IF NOT EXISTS target_hit_at TIMESTAMPTZ",
+        f"CREATE UNIQUE INDEX IF NOT EXISTS idx_reentry_cycle_recommendation ON {TABLE_CYCLES}(account_scope,recommendation_id) WHERE recommendation_id IS NOT NULL",
         f"CREATE INDEX IF NOT EXISTS idx_reentry_cycles_monitor ON {TABLE_CYCLES}(account_scope,status,symbol)",
         f"CREATE INDEX IF NOT EXISTS idx_reentry_events_cycle ON {TABLE_EVENTS}(cycle_id,signal_at DESC)",
     ]
@@ -299,3 +303,157 @@ def get_reentry_cycles(status="MONITORING", limit=100):
                 (state._account_scope(), status, limit),
             )
             return cur.fetchall()
+
+
+def start_post_target_cycle(recommendation):
+    """Create exactly one re-entry cycle from a persisted TARGET_HIT recommendation."""
+    if not isinstance(recommendation, dict):
+        raise ValueError("recommendation must be a mapping")
+    if str(recommendation.get("status", "")).upper() != "TARGET_HIT":
+        raise ValueError("Only TARGET_HIT recommendations can start re-entry cycles")
+    recommendation_id = recommendation.get("id")
+    symbol = str(recommendation.get("symbol") or "").strip().upper()
+    target_hit_at = recommendation.get("target_hit_at")
+    if isinstance(target_hit_at, str):
+        target_hit_at = datetime.fromisoformat(target_hit_at.replace("Z", "+00:00"))
+    if not isinstance(recommendation_id, int) or isinstance(recommendation_id, bool):
+        raise ValueError("Persisted recommendation id is required")
+    if not symbol or len(symbol) > 20:
+        raise ValueError("Invalid recommendation symbol")
+    if not isinstance(target_hit_at, datetime) or target_hit_at.tzinfo is None:
+        raise ValueError("Timezone-aware target_hit_at is required")
+    stamp = pd.Timestamp(target_hit_at).tz_convert(NY)
+    session_date = stamp.date()
+    account_scope = state._account_scope()
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            lock_key = f"{account_scope}:recommendation:{recommendation_id}"
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock_key,))
+            cur.execute(
+                f"SELECT id,cycle_no FROM {TABLE_CYCLES} WHERE account_scope=%s AND recommendation_id=%s",
+                (account_scope, recommendation_id),
+            )
+            existing = cur.fetchone()
+            if existing:
+                return {"created": False, "cycle_id": int(existing["id"]),
+                        "cycle_no": int(existing["cycle_no"]), "symbol": symbol}
+            cur.execute(
+                f"""SELECT COALESCE(MAX(cycle_no),0)+1 AS next_cycle_no
+                FROM {TABLE_CYCLES}
+                WHERE account_scope=%s AND symbol=%s AND session_date=%s""",
+                (account_scope, symbol, session_date),
+            )
+            cycle_no = int(cur.fetchone()["next_cycle_no"])
+            cur.execute(
+                f"""INSERT INTO {TABLE_CYCLES}
+                (account_scope,symbol,session_date,cycle_no,origin,
+                 recommendation_id,origin_signal,target_hit_at,started_at)
+                VALUES(%s,%s,%s,%s,'POST_TARGET',%s,%s,%s,%s)
+                ON CONFLICT DO NOTHING RETURNING id""",
+                (account_scope, symbol, session_date, cycle_no, recommendation_id,
+                 str(recommendation.get("signal") or "").upper(),
+                 stamp.to_pydatetime(), stamp.to_pydatetime()),
+            )
+            row = cur.fetchone()
+            if row:
+                return {"created": True, "cycle_id": int(row["id"]),
+                        "cycle_no": cycle_no, "symbol": symbol}
+            cur.execute(
+                f"SELECT id,cycle_no FROM {TABLE_CYCLES} WHERE account_scope=%s AND recommendation_id=%s",
+                (account_scope, recommendation_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise RuntimeError("Unable to create or recover target-hit re-entry cycle")
+            return {"created": False, "cycle_id": int(row["id"]),
+                    "cycle_no": int(row["cycle_no"]), "symbol": symbol}
+
+
+def scan_post_target_reentries(now=None, fetch_bars=None):
+    """Create cycles from stored target hits and evaluate active cycles using closed Alpaca 1m bars."""
+    stamp = pd.Timestamp(now or datetime.now(timezone.utc))
+    if stamp.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    stamp = stamp.tz_convert("UTC")
+    from intraday_recommendations import get_intraday_recommendations
+    from intraday_engine import get_stock_bars, remove_unclosed_candle
+
+    recommendations = get_intraday_recommendations(status="TARGET_HIT", limit=1000)
+    created = []
+    for row in recommendations:
+        if row.get("target_hit_at") is None:
+            continue
+        try:
+            created.append(start_post_target_cycle(row))
+        except Exception:
+            # A malformed historical record must not block other symbols.
+            continue
+
+    cycles = get_reentry_cycles(status="MONITORING", limit=500)
+    alerts = []
+    checked = []
+    errors = []
+    fetcher = fetch_bars or get_stock_bars
+    for cycle in cycles:
+        symbol = str(cycle.get("symbol") or "").upper()
+        started_at = cycle.get("started_at")
+        if not symbol or not isinstance(started_at, datetime) or started_at.tzinfo is None:
+            errors.append({"symbol": symbol or "UNKNOWN", "reason": "Invalid cycle metadata"})
+            continue
+        start_at = max(pd.Timestamp(started_at).tz_convert("UTC"), stamp - pd.Timedelta(days=3))
+        if start_at >= stamp:
+            continue
+        try:
+            frame = fetcher(
+                symbol=symbol, timeframe="1Min", limit=1000,
+                start=start_at.isoformat(), end=stamp.isoformat(),
+            )
+            frame = remove_unclosed_candle(frame, "1Min", now=stamp.to_pydatetime())
+            result = evaluate_reentry(frame, now=stamp.to_pydatetime(), previous_target_hit=True)
+            checked.append(symbol)
+            if result.get("event") in EVENT_TYPES and result.get("event") != "NONE":
+                saved = record_reentry_event(int(cycle["id"]), result)
+                if saved.get("saved"):
+                    alerts.append({"symbol": symbol, "cycle_id": int(cycle["id"]), **result})
+        except Exception as exc:
+            errors.append({"symbol": symbol, "reason": str(exc)[:300]})
+    return {
+        "success": not errors,
+        "cycles_created": sum(bool(x.get("created")) for x in created),
+        "cycles_existing": sum(not bool(x.get("created")) for x in created),
+        "checked_symbols": sorted(set(checked)),
+        "alerts": alerts,
+        "errors": errors,
+        "orders_submitted": 0,
+        "execution_mode": "READ_ONLY",
+    }
+
+
+def format_reentry_alert(item):
+    """Compact bilingual-safe Telegram alert; never presents a broker order."""
+    labels = {
+        "CONTINUATION": "🟢 CONTINUATION",
+        "PULLBACK_WATCH": "🟡 PULLBACK WATCH",
+        "REENTRY_FORMING": "🟠 RE-ENTRY FORMING",
+        "REENTRY_CONFIRMED": "🔵 RE-ENTRY CONFIRMED",
+        "STRONG_STRONG_BUY": "🏆 STRONG STRONG BUY RE-ENTRY",
+        "CHASE_WARNING": "⚠️ CHASE WARNING",
+    }
+    event = str(item.get("event") or "NONE").upper()
+    metrics = item.get("symbol_indicators") or {}
+    lines = [
+        labels.get(event, event),
+        f"Symbol: {item.get('symbol', 'N/A')}",
+        f"Price: {metrics.get('price', 'N/A')}",
+        f"RSI: {metrics.get('rsi', 'N/A')} | RelVol: {metrics.get('relative_volume', 'N/A')}x",
+        f"VWAP: {metrics.get('vwap', 'N/A')} | Score: {metrics.get('score', 'N/A')}",
+        f"Reason: {item.get('reason', 'N/A')}",
+    ]
+    if item.get("entry_price") is not None:
+        lines.extend([
+            f"Analytical Entry: {item['entry_price']}",
+            f"Stop: {item.get('stop_loss', 'N/A')} | Target: {item.get('target_price', 'N/A')}",
+            f"Risk/Reward: {item.get('risk_reward', 'N/A')}",
+        ])
+    lines.extend(["Post-target cycle | Alpaca 1m closed bars", "READ_ONLY — No orders submitted"])
+    return "\\n".join(lines)
