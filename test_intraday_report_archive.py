@@ -71,8 +71,7 @@ class IntradayReportArchiveTests(unittest.TestCase):
     def test_save_stores_only_sha256_token_hash(self):
         token = archive.new_report_access_token()
         connection = FakeConnection()
-        with patch.object(archive.state, "_connect", return_value=connection), \\
-             patch.object(archive.state, "_account_scope", return_value="test-scope"):
+        with patch.object(archive.state, "_connect", return_value=connection), patch.object(archive.state, "_account_scope", return_value="test-scope"):
             result = archive.save_report_archive(
                 "IN-20261207-CLOSE", "closing", date(2026, 12, 7),
                 token, b"PNG", {"items": []},
