@@ -6,6 +6,8 @@ on:
     paths:
       - "intraday_app.py"
       - "intraday_reports.py"
+      - "intraday_report_archive.py"
+      - "test_intraday_report_archive.py"
       - "test_intraday_reports.py"
       - "intraday_ticker_input.py"
       - "test_intraday_ticker_input.py"
