@@ -602,6 +602,7 @@ class TestIntradayRollingSummary(unittest.TestCase):
         self.database.summary_rows = [{
             "signal": "BUY",
             "status": "TARGET_HIT",
+            "risk_approved": True,
             "total": 3,
             "from_date": date(2026, 11, 27),
             "to_date": date(2026, 12, 4),
@@ -619,6 +620,24 @@ class TestIntradayRollingSummary(unittest.TestCase):
         self.assertEqual(result["BUY"]["TARGET_HIT"], 3)
         self.assertEqual(result["BUY"]["total"], 3)
 
+    def test_rolling_summary_separates_risk_blocked_signals(self):
+        common = {
+            "signal": "BUY",
+            "from_date": date(2026, 12, 3),
+            "to_date": date(2026, 12, 4),
+            "sessions_count": 2,
+        }
+        self.database.summary_rows = [
+            {**common, "status": "TARGET_HIT", "risk_approved": True, "total": 2},
+            {**common, "status": "STOP_HIT", "risk_approved": False, "total": 1},
+        ]
+        result = recommendations.get_intraday_recommendation_rolling_summary(
+            5,
+            through_date=date(2026, 12, 4),
+        )
+        self.assertEqual(result["BUY"]["total"], 2)
+        self.assertEqual(result["BUY"]["TARGET_HIT"], 2)
+        self.assertEqual(result["BUY"]["blocked_total"], 1)
 
 
 if __name__ == "__main__":
