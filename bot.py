@@ -1911,54 +1911,36 @@ def recommendation_keyboard(symbol):
     }
 
 
-def send_recommendation_card(chat_id, item):
-    symbol = item["symbol"]
-    price = float(item["price"])
-
-    english = language_of(chat_id) == "en"
-
-    if english:
-
-        message = (
-            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - WATCH'}</b>\n"
-            f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
-            "━━━━━━━━━━━━━━\n"
-            f"💵 Price: ${price:.2f}\n"
-            f"🎯 Indicative target: ${price * 1.10:.2f}\n"
-            f"🛑 Indicative stop: ${price * 0.95:.2f}\n"
-            "━━━━━━━━━━━━━━\n"
-            f"📊 Score: {item['score']}/100\n"
-            f"📈 RSI: {item['rsi']:.1f}\n"
-            f"📦 Volume: {item['volume_ratio']:.2f}x\n"
-            f"🕌 AAOIFI: {item.get('sharia', 'UNKNOWN')}\n"
-            f"🔎 {'Entry conditions met' if item['entry_allowed'] else 'Wait - entry conditions incomplete'}\n\n"
-            "<i>Illustrative levels only. No real orders are placed.</i>"
-        )
-
-    else:
-
-        message = (
-            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - للمراقبة'}</b>\n"
-            f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
-            "━━━━━━━━━━━━━━\n"
-            f"💵 السعر: ${price:.2f}\n"
-            f"🎯 الهدف النظري: ${price * 1.10:.2f}\n"
-            f"🛑 وقف الخسارة النظري: ${price * 0.95:.2f}\n"
-            "━━━━━━━━━━━━━━\n"
-            f"📊 التقييم: {item['score']}/100\n"
-            f"📈 RSI: {item['rsi']:.1f}\n"
-            f"📦 الحجم: {item['volume_ratio']:.2f}x\n"
-            f"🕌 AAOIFI: {sharia_label(item.get('sharia', 'UNKNOWN'))}\n"
-            f"📌 {html.escape(item['rsi_label'])}\n"
-            f"🔎 {'اكتملت جميع شروط الدخول' if item['entry_allowed'] else 'انتظار - شروط الدخول غير مكتملة'}\n\n"
-            "<i>مستويات نظرية وليست ضماناً للنتيجة. لا يتم إرسال أوامر تداول فعلية.</i>"
-        )
-
+def send_recommendation_card(chat_id, item, news_result=None):
+    """Send an Arabic, color-cued recommendation; ticker symbols stay unchanged."""
+    symbol = str(item.get("symbol") or "N/A").upper()
+    price = float(item.get("price") or 0)
+    is_strong = str(item.get("signal") or "").upper() == "STRONG BUY"
+    signal_label = "🟢 شراء قوي" if is_strong else "🟡 مراقبة وانتظار"
+    entry_label = "اكتملت شروط الدخول" if item.get("entry_allowed") else "انتظار — شروط الدخول غير مكتملة"
+    sharia = sharia_label(item.get("sharia", "UNKNOWN"))
+    technical_reason = str(item.get("rsi_label") or "لم تُسجل ملاحظة فنية إضافية")
+    news_text = format_market_context(symbol, news_result)
+    message = (
+        f"<b>{signal_label}</b>\n"
+        f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
+        "━━━━━━━━━━━━━━━━\n"
+        f"💵 <b>السعر الحالي:</b> ${price:.2f}\n"
+        f"🎯 <b>الهدف النظري (+10%):</b> ${price * 1.10:.2f}\n"
+        f"🛑 <b>وقف الخسارة (-5%):</b> ${price * 0.95:.2f}\n"
+        "━━━━━━━━━━━━━━━━\n"
+        f"📊 <b>التقييم:</b> {item.get('score', 0)}/100\n"
+        f"📈 <b>مؤشر القوة النسبية:</b> {float(item.get('rsi') or 0):.1f}\n"
+        f"📦 <b>حجم التداول مقارنة بالمتوسط:</b> {float(item.get('volume_ratio') or 0):.2f}x\n"
+        f"🕌 <b>التوافق الشرعي:</b> {html.escape(str(sharia))}\n"
+        f"🔎 <b>سبب التصنيف الفني:</b> {html.escape(technical_reason)}\n"
+        f"📌 <b>حالة الدخول:</b> {entry_label}\n"
+        "━━━━━━━━━━━━━━━━\n"
+        f"{html.escape(news_text)}\n\n"
+        "<i>تحليل ومتابعة فقط — لا يتم إرسال أوامر تداول فعلية.</i>"
+    )
     result = send_message(
-        chat_id,
-        message,
-        recommendation_keyboard(symbol),
-        "HTML"
+        chat_id, message, recommendation_keyboard(symbol), "HTML"
     )
     return bool(result and result.get("ok"))
 
@@ -2139,12 +2121,13 @@ def scan_market():
 
 
 def send_scan_results(report, recommendations):
+    # One optional batch news lookup for the whole recommendation set.
+    symbols = [item.get("symbol") for item in recommendations if item.get("symbol")]
+    news_result = fetch_alpaca_news(symbols) if symbols else None
     for chat_id in list(chat_ids):
-
         send_message(chat_id, report)
-
         for item in recommendations:
-            send_recommendation_card(chat_id, item)
+            send_recommendation_card(chat_id, item, news_result)
 
 
 def run_scan_and_send():
