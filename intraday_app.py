@@ -2287,13 +2287,18 @@ def send_intraday_daily_report():
             int(rolling.get(signal, {}).get("total", 0))
             for signal in ("BUY", "STRONG BUY")
         )
+        blocked = sum(
+            int(rolling.get(signal, {}).get("blocked_total", 0))
+            for signal in ("BUY", "STRONG BUY")
+        )
         resolved = targets + stops
         rate = f"{targets / resolved * 100:.1f}%" if resolved else "N/A"
         rolling_sections.append(
             f"Latest {period} sessions with recommendations "
             f"({rolling.get('sessions_count', 0)} sessions, "
             f"{rolling.get('from_date') or 'N/A'} to {rolling.get('to_date') or 'N/A'}): "
-            f"{total} recs | Targets {targets} | Stops {stops} | Success {rate}"
+            f"{total} eligible recs | Risk-blocked {blocked} | "
+            f"Targets {targets} | Stops {stops} | Success {rate}"
         )
 
     message += "\n\n" + "\n".join(
