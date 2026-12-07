@@ -14,6 +14,7 @@ import requests
 logger = logging.getLogger(__name__)
 NEWS_URL = "https://data.alpaca.markets/v1beta1/news"
 NEWS_TIMEOUT_SECONDS = 6
+NEWS_DELAY_MINUTES = 15  # stay within Basic-plan delayed news access
 MAX_NEWS_ITEMS = 50
 _SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9.-]{0,9}$")
 
@@ -86,10 +87,14 @@ def fetch_alpaca_news(symbols, api_key=None, secret_key=None, session=None):
         return {"status": "not_configured", "by_symbol": {}, "error": None}
 
     now = datetime.now(timezone.utc)
+    # Alpaca documents a 15-minute delay for accounts without real-time feed access.
+    # Explicitly end the query at that boundary rather than requesting the live window.
+    end_time = now - timedelta(minutes=NEWS_DELAY_MINUTES)
+    start_time = end_time - timedelta(hours=24)
     params = {
         "symbols": ",".join(clean),
-        "start": (now - timedelta(hours=24)).isoformat().replace("+00:00", "Z"),
-        "end": now.isoformat().replace("+00:00", "Z"),
+        "start": start_time.isoformat().replace("+00:00", "Z"),
+        "end": end_time.isoformat().replace("+00:00", "Z"),
         "sort": "desc",
         "limit": MAX_NEWS_ITEMS,
         "include_content": "false",
@@ -128,10 +133,12 @@ def fetch_alpaca_news(symbols, api_key=None, secret_key=None, session=None):
         return {"status": "available", "by_symbol": grouped, "error": None}
     except Exception as exc:
         logger.warning("Optional Alpaca news request unavailable: %s", exc)
+        status_code = getattr(getattr(exc, "response", None), "status_code", None)
         return {
             "status": "unavailable",
             "by_symbol": {symbol: [] for symbol in clean},
             "error": type(exc).__name__,
+            "http_status": status_code,
         }
 
 
@@ -159,7 +166,13 @@ def format_market_context(symbol, news_result=None):
             if article.get("url"):
                 lines.append("  " + str(article["url"])[:500])
     elif status == "unavailable":
-        lines.append("📰 News feed: temporarily unavailable")
+        http_status = result.get("http_status")
+        if http_status == 401:
+            lines.append("📰 News feed: authentication rejected (HTTP 401)")
+        elif http_status == 403:
+            lines.append("📰 News feed: account subscription does not permit this request (HTTP 403)")
+        else:
+            lines.append("📰 News feed: temporarily unavailable")
     else:
         lines.append("📰 News feed: not configured")
     lines.append("ℹ️ News is informational only; it does not change the signal.")
