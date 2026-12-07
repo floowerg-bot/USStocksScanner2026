@@ -2890,7 +2890,8 @@ if (
             result = run_ibm_source_comparison(
                 progress_callback=lambda event: logger.info(
                     "Startup IBM source comparison progress: %s", event
-                )
+                ),
+                feed_override=os.getenv("IBM_SOURCE_COMPARISON_FEED", "sip"),
             )
             comparison = result.get("comparison", {})
             logger.info(
