@@ -79,7 +79,11 @@ def _indicators(frame):
     rs = gain / loss.replace(0, float("nan"))
     rsi = (100 - 100 / (1 + rs)).mask((loss == 0) & (gain > 0), 100)
     typical = (frame.High + frame.Low + frame.Close) / 3
-    session_key = frame.index.tz_convert(NY).date\n    pv = typical * frame.Volume\n    cumulative_pv = pv.groupby(session_key).cumsum()\n    cumulative_volume = frame.Volume.groupby(session_key).cumsum()\n    vwap = cumulative_pv / cumulative_volume.replace(0, float("nan"))
+    session_key = frame.index.tz_convert(NY).date
+    pv = typical * frame.Volume
+    cumulative_pv = pv.groupby(session_key).cumsum()
+    cumulative_volume = frame.Volume.groupby(session_key).cumsum()
+    vwap = cumulative_pv / cumulative_volume.replace(0, float("nan"))
     ema9 = frame.Close.ewm(span=9, adjust=False).mean()
     ema20 = frame.Close.ewm(span=20, adjust=False).mean()
     average_volume = frame.Volume.shift(1).rolling(20, min_periods=10).mean()
