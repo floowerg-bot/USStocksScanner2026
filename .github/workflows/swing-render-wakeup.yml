@@ -1,10 +1,11 @@
-name: Wake Swing Render After Market Close
+name: Wake Swing Render Before Daily Scheduler
 
 on:
   schedule:
-    # 21:20 UTC is after the US market close in both EST and EDT.
-    # This wakes the free Render web service so its existing scheduler can run.
-    - cron: "20 21 * * 1-5"
+    # GitHub cron is UTC. These two slots cover 16:00 America/New_York
+    # in both standard time (21:00 UTC) and daylight time (20:00 UTC).
+    - cron: "0 20 * * 1-5"
+    - cron: "0 21 * * 1-5"
   workflow_dispatch:
 
 concurrency:
@@ -13,11 +14,24 @@ concurrency:
 
 jobs:
   wake-swing:
-    name: Wake Swing service
+    name: Wake Swing service before 16:15 New York task
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Run only at 16:00 New York time
+        id: time-gate
+        run: |
+          set -euo pipefail
+          NY_TIME="$(TZ=America/New_York date +%H:%M)"
+          echo "New York local time: ${NY_TIME}"
+          if [ "${NY_TIME}" != "16:00" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "This UTC slot is not the 16:00 New York slot; skipping."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Wake Render service with retry for cold starts
+        if: steps.time-gate.outputs.skip == 'false'
         env:
           SWING_RENDER_URL: https://us-stocks-scanner-221v.onrender.com
         run: |
