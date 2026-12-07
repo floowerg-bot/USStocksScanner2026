@@ -1553,21 +1553,28 @@ def run_intraday_scan(source="automatic"):
                 "Intraday outcome monitoring failed; scan delivery will continue."
             )
 
+        reentry_enabled = (
+            os.getenv("ENABLE_POST_TARGET_REENTRY", "false").strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
         reentry_result = {
-            "success": False, "reason": "Re-entry scan has not run",
+            "success": False,
+            "reason": "Disabled by default; set ENABLE_POST_TARGET_REENTRY=true after isolated validation"
+            if not reentry_enabled else "Re-entry scan has not run",
             "alerts": [], "orders_submitted": 0, "execution_mode": "READ_ONLY",
         }
-        try:
-            reentry_result = scan_post_target_reentries()
-            for reentry_alert in reentry_result.get("alerts", []):
-                sent = _send_intraday_report_text(format_reentry_alert(reentry_alert))
-                logger.info(
-                    "Post-target re-entry alert delivery: %s",
-                    {"symbol": reentry_alert.get("symbol"),
-                     "event": reentry_alert.get("event"), "sent": sent},
-                )
-        except Exception:
-            logger.exception("Independent post-target re-entry scan failed.")
+        if reentry_enabled:
+            try:
+                reentry_result = scan_post_target_reentries()
+                for reentry_alert in reentry_result.get("alerts", []):
+                    sent = _send_intraday_report_text(format_reentry_alert(reentry_alert))
+                    logger.info(
+                        "Post-target re-entry alert delivery: %s",
+                        {"symbol": reentry_alert.get("symbol"),
+                         "event": reentry_alert.get("event"), "sent": sent},
+                    )
+            except Exception:
+                logger.exception("Independent post-target re-entry scan failed.")
 
         message = format_intraday_recommendation_alerts(result)
         telegram_sent = False
@@ -2898,11 +2905,16 @@ except Exception:
         "Scanning can continue, but recommendation storage is unavailable."
     )
 
-try:
-    reentry_storage_result = initialize_reentry_storage()
-    logger.info("Post-target re-entry storage initialization: %s", reentry_storage_result)
-except Exception:
-    logger.exception("Post-target re-entry storage initialization failed; re-entry scan remains unavailable.")
+# IN-035 remains opt-in. Do not touch its persistence tables during normal
+# application startup while the protected ODR validation is outstanding.
+if os.getenv("ENABLE_POST_TARGET_REENTRY", "false").strip().lower() in {"1", "true", "yes", "on"}:
+    try:
+        reentry_storage_result = initialize_reentry_storage()
+        logger.info("Post-target re-entry storage initialization: %s", reentry_storage_result)
+    except Exception:
+        logger.exception("Post-target re-entry storage initialization failed; re-entry scan remains unavailable.")
+else:
+    logger.info("IN-035 post-target re-entry is disabled; no re-entry storage initialization performed.")
 
 
 register_telegram_webhook()
