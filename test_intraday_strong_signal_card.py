@@ -50,6 +50,13 @@ class StrongStrongBuyCardTests(unittest.TestCase):
     def test_entry_zone_is_two_prices_and_atr_based(self):
         self.assertEqual(entry_zone(qualified_item()), (99.8, 100.2))
 
+    def test_promoted_signal_can_render_its_card(self):
+        item = promote_signal(qualified_item())
+        image_file = create_strong_strong_buy_card(item)
+        image_file.seek(0)
+        image = Image.open(io.BytesIO(image_file.read()))
+        self.assertEqual(image.format, "PNG")
+
     def test_card_is_valid_white_png_using_real_supplied_levels(self):
         image_file = create_strong_strong_buy_card(qualified_item())
         image_file.seek(0)
