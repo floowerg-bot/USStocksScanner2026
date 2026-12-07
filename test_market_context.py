@@ -64,7 +64,7 @@ class MarketContextTests(unittest.TestCase):
         self.assertEqual(result["http_status"], 403)
         text = format_market_context("NVDA", result)
         self.assertIn("HTTP 403", text)
-        self.assertIn("subscription", text)
+        self.assertIn("صلاحية الاشتراك", text)
 
     def test_positive_and_negative_news_assessment(self):
         positive = assess_news_sentiment([{"headline": "Company beats estimates and raises guidance"}])
@@ -95,7 +95,7 @@ class MarketContextTests(unittest.TestCase):
 
     def test_format_never_invents_signal(self):
         text = format_market_context("NVDA", {"status": "available", "by_symbol": {"NVDA": []}})
-        self.assertIn("TradingView:", text)
+        self.assertIn("الرسم البياني:", text)
         self.assertIn("SEC filings:", text)
         self.assertIn("NO_HEADLINES", text)
         self.assertNotIn("BUY", text)
