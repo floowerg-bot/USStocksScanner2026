@@ -1,0 +1,29 @@
+name: Wake Swing Render After Market Close
+
+on:
+  schedule:
+    # 21:20 UTC is after the US market close in both EST and EDT.
+    # This wakes the free Render web service so its existing scheduler can run.
+    - cron: "20 21 * * 1-5"
+  workflow_dispatch:
+
+concurrency:
+  group: swing-render-daily-wakeup
+  cancel-in-progress: false
+
+jobs:
+  wake-swing:
+    name: Wake Swing service
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Wake Render service with retry for cold starts
+        env:
+          SWING_RENDER_URL: https://us-stocks-scanner-221v.onrender.com
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location \
+            --retry 18 --retry-all-errors --retry-delay 10 \
+            --connect-timeout 15 --max-time 30 \
+            "${SWING_RENDER_URL}/"
+          echo "Swing Render service responded successfully."
