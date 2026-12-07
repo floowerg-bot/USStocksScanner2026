@@ -200,6 +200,28 @@ class ReentryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reentry.expire_stale_reentry_cycles(max_age_days=0)
 
+    def test_controlled_pullback_can_emit_early_reentry_forming(self):
+        prices = [100 + i * 0.001 for i in range(40)]
+        frame = bars(prices)
+        n, idx = len(frame), frame.index
+        atr = pd.Series([0.5] * n, index=idx)
+        rsi = pd.Series([59.0] * (n - 1) + [60.0], index=idx)
+        vwap = pd.Series([100.03] * n, index=idx)
+        ema9 = pd.Series([100.035] * n, index=idx)
+        ema20 = pd.Series([100.034] * n, index=idx)
+        relvol = pd.Series([0.9] * n, index=idx)
+        with mock.patch.object(
+            reentry, "_indicators",
+            return_value=(atr, rsi, vwap, ema9, ema20, relvol),
+        ):
+            result = reentry.evaluate_reentry(
+                frame, now=idx[-1] + pd.Timedelta(minutes=1),
+                previous_target_hit=True,
+            )
+        self.assertEqual(result["event"], "REENTRY_FORMING")
+        self.assertIsNone(result["entry_price"])
+        self.assertFalse(result["order_submitted"])
+
 
 if __name__ == "__main__":
     unittest.main()
