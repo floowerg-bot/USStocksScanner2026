@@ -110,6 +110,8 @@ def _render(title, session_date, report_id, rows, opening_only):
                 symbol=str(row.get("symbol") or "N/A").upper()
                 signal=str(row.get("signal") or "").upper()
                 status_label,status_color=_status(row)
+                if not opening_only and str(row.get("status") or "").upper() in ("ACTIVE", "EXPIRED"):
+                    status_label = "مفتوح عند الإغلاق"
                 perf=_performance(row)
                 perf_text=f"{perf:+.2f}%" if perf is not None else "غير متاح"
                 stamp=_stamp(row.get("signal_at"))
