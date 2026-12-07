@@ -943,6 +943,39 @@ def format_stock_card(item):
     }
     reason = str(item.get("reason") or "").strip()
     reason = reason_map.get(reason, reason or "لم يُسجل سبب إضافي")
+    risk_check = item.get("risk_check")
+    risk_approved = (
+        risk_check.get("approved")
+        if isinstance(risk_check, dict)
+        else None
+    )
+    risk_gate_ar = (
+        "PASS" if risk_approved is True
+        else "BLOCKED" if risk_approved is False
+        else "غير متاحة"
+    )
+    risk_reason_map = {
+        "Valid session-start equity is unavailable": "رصيد بداية الجلسة غير متاح",
+        "Daily P/L is not verified for risk authorization": "الربح/الخسارة اليومية غير موثقة لاعتماد المخاطر",
+        "BUY entry timing is not confirmed": "توقيت الدخول لم يتأكد",
+        "Daily loss guard blocked": "حاجز الخسارة اليومية حجب الإشارة",
+        "Insufficient buying power or calculated size is zero": "القوة الشرائية غير كافية أو حجم الصفقة صفر",
+        "Actual position risk exceeds 0.5% limit": "مخاطرة حجم الصفقة تتجاوز حد 0.5%",
+    }
+    raw_risk_reasons = (
+        risk_check.get("reasons", [])
+        if isinstance(risk_check, dict)
+        else []
+    )
+    if isinstance(raw_risk_reasons, str):
+        raw_risk_reasons = [raw_risk_reasons]
+    if not isinstance(raw_risk_reasons, list):
+        raw_risk_reasons = []
+    risk_blockers = [
+        risk_reason_map.get(str(value), str(value))
+        for value in raw_risk_reasons
+        if value is not None and str(value).strip()
+    ]
     lines = [
         "━━━━━━━━━━━━━━━━",
         f"📌 {symbol}",
@@ -963,10 +996,16 @@ def format_stock_card(item):
         f"🔗 توافق الاتجاهات: {yes_no(item.get('trend_aligned'))}",
         "",
         f"🚦 جاهزية التنفيذ: {execution_ar}",
+        f"🛡 بوابة المخاطر: {risk_gate_ar}",
         f"✅ شروط الدخول الفنية مكتملة: {yes_no(item.get('entry_ready'))}",
         f"🛡 جودة البيانات: {html.escape(data_quality_summary(item))}",
         f"📝 سبب التصنيف / الانتظار: {html.escape(reason)}",
     ]
+    if risk_approved is not True and risk_blockers:
+        lines.append(
+            "⛔ سبب حجب المخاطر: "
+            + html.escape("، ".join(risk_blockers[:3])[:300])
+        )
     return "\n".join(lines)
 
 
