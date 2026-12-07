@@ -2879,6 +2879,54 @@ except Exception:
 
 register_telegram_webhook()
 
+# Optional one-shot diagnostic runner. It is enabled only temporarily by the
+# operator through Render environment variables, and is never part of ODR scans.
+if (
+    os.getenv("RUN_TWELVE_DATA_IBM_TEST_ONCE", "false").strip().lower() == "true"
+    and os.getenv("TWELVE_DATA_API_KEY", "").strip()
+):
+    def _run_startup_twelvedata_ibm_test():
+        try:
+            result = run_ibm_source_comparison(
+                progress_callback=lambda event: logger.info(
+                    "Startup IBM source comparison progress: %s", event
+                )
+            )
+            comparison = result.get("comparison", {})
+            logger.info(
+                "Startup IBM source comparison finished: success=%s "
+                "Alpaca=%s TwelveData=%s overlap=%s comparison=%s",
+                result.get("success"),
+                result.get("alpaca", {}).get("bars"),
+                result.get("twelve_data", {}).get("bars"),
+                comparison.get("overlap_bars"),
+                comparison,
+            )
+            send_telegram_message(
+                "📊 IBM SIX-MONTH DATA CHECK\n"
+                f"Status: {'SUCCESS' if result.get('success') else 'INCOMPLETE'}\n"
+                f"Alpaca ({result.get('feed', '').upper()}): "
+                f"{result.get('alpaca', {}).get('bars', 0):,} bars / "
+                f"{result.get('alpaca', {}).get('sessions', 0)} sessions\n"
+                f"Twelve Data: {result.get('twelve_data', {}).get('bars', 0):,} bars / "
+                f"{result.get('twelve_data', {}).get('sessions', 0)} sessions\n"
+                f"Matched timestamps: {comparison.get('overlap_bars', 0):,}\n"
+                f"VWAP mean difference: "
+                f"{comparison.get('vwap', {}).get('mean_abs_difference_pct')}%\n"
+                "Alpaca remains the production ODR source. No orders submitted."
+            )
+        except Exception as exc:
+            logger.exception("Startup Twelve Data IBM comparison failed")
+            send_telegram_message(
+                "❌ IBM Twelve Data check failed: " + str(exc)[:500]
+            )
+
+    threading.Thread(
+        target=_run_startup_twelvedata_ibm_test,
+        name="startup-twelvedata-ibm-check",
+        daemon=True,
+    ).start()
+
 if ENABLE_SCHEDULER:
     start_scheduler()
 
