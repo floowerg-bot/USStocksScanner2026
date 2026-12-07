@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from PIL import Image
-from intraday_reports import create_opening_report_image, create_closing_report_image, _is_opening, _performance
+from intraday_reports import create_opening_report_image, create_closing_report_image, _is_opening, _performance, _price
 
 NY=ZoneInfo("America/New_York")
 class PortraitReportTests(unittest.TestCase):
@@ -15,6 +15,8 @@ class PortraitReportTests(unittest.TestCase):
         self.assertTrue(_is_opening(self.rows[0])); self.assertFalse(_is_opening(self.rows[1]))
     def test_realized_stop_percent(self):
         self.assertAlmostEqual(_performance(self.rows[2]),-2)
+    def test_currency_format_has_no_escape_character(self):
+        self.assertEqual(_price(12.34), "$12.34")
     def test_opening_portrait(self):
         img=Image.open(create_opening_report_image("2026-12-07",self.rows)); self.assertLess(img.width,img.height)
     def test_closing_portrait(self):
