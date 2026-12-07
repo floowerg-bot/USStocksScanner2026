@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime
 from unittest import mock
 from zoneinfo import ZoneInfo
 import pandas as pd
@@ -221,6 +222,37 @@ class ReentryTests(unittest.TestCase):
         self.assertEqual(result["event"], "REENTRY_FORMING")
         self.assertIsNone(result["entry_price"])
         self.assertFalse(result["order_submitted"])
+
+    def test_replay_enters_on_next_bar_and_stop_wins_same_bar_tie(self):
+        frame = bars([100.0] * 40)
+        frame.iloc[30, frame.columns.get_loc("High")] = 102.2
+        frame.iloc[30, frame.columns.get_loc("Low")] = 98.8
+        candidate = {
+            "event": "STRONG_STRONG_BUY",
+            "bar_at": frame.index[29].isoformat(),
+            "signal_at": (frame.index[29] + pd.Timedelta(minutes=1)).isoformat(),
+            "stop_loss": 99.0, "target_price": 102.0,
+        }
+        with mock.patch.object(reentry, "evaluate_reentry", return_value=candidate):
+            result = reentry.backtest_reentry_cycle(
+                "IBM", frame,
+                target_hit_at=frame.index[0] - pd.Timedelta(minutes=1),
+                slippage_bps=0, fee_bps=0,
+                now=frame.index[-1] + pd.Timedelta(minutes=1),
+            )
+        self.assertEqual(result["status"], "STOP_HIT")
+        self.assertEqual(pd.Timestamp(result["entry_at"]), frame.index[30])
+        self.assertEqual(result["orders_submitted"], 0)
+        self.assertEqual(result["execution_mode"], "READ_ONLY")
+
+    def test_replay_rejects_naive_as_of_time(self):
+        frame = bars([100.0] * 40)
+        with self.assertRaises(ValueError):
+            reentry.backtest_reentry_cycle(
+                "IBM", frame,
+                target_hit_at=frame.index[0] - pd.Timedelta(minutes=1),
+                now=datetime(2026, 12, 2, 11, 0),
+            )
 
 
 if __name__ == "__main__":
