@@ -6,7 +6,7 @@ All evaluations require timezone-aware, closed Alpaca 1-minute bars.
 """
 import json
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -93,6 +93,13 @@ def _indicators(frame):
 
 def evaluate_reentry(data, now=None, previous_target_hit=False):
     """Evaluate one closed-bar snapshot; returns an event candidate, never an order."""
+    # Never assume the final row is closed: Alpaca minute timestamps
+    # identify bar start times. Use wall-clock UTC unless a historical
+    # replay supplies its explicit as-of timestamp.
+    if now is None:
+        now = datetime.now(timezone.utc)
+    if pd.Timestamp(now).tzinfo is None:
+        raise ValueError("now must be timezone-aware")
     frame = _clean_closed_bars(data, now=now)
     base = {
         "execution_mode": "READ_ONLY",
