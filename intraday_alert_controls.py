@@ -101,6 +101,21 @@ def set_show_indicators(chat_id, enabled):
     return {"saved": True, "show_indicators": enabled}
 
 
+def should_emit_alert(previous, signal, now, rearm_minutes=15):
+    """Pure state transition rule used by durable Telegram de-duplication."""
+    signal = str(signal or "").strip().upper().replace("_", " ")
+    if signal not in ("BUY", "STRONG BUY"):
+        return False
+    if previous is None:
+        return True
+    if previous.get("is_active"):
+        return previous.get("signal") == "BUY" and signal == "STRONG BUY"
+    last_alert_at = previous.get("last_alert_at")
+    if last_alert_at and now - last_alert_at < timedelta(minutes=rearm_minutes):
+        return False
+    return True
+
+
 def filter_new_alerts(chat_id, items, now=None, rearm_minutes=15):
     """Return only fresh entries/promotions; DB errors intentionally propagate (fail closed)."""
     now = now or datetime.now(NY)
@@ -136,17 +151,8 @@ def filter_new_alerts(chat_id, items, now=None, rearm_minutes=15):
         if not symbol:
             continue
         previous = rows.get(symbol)
-        if previous is None:
+        if should_emit_alert(previous, signal, now, rearm_minutes=rearm_minutes):
             selected.append(item)
-            continue
-        if previous["is_active"]:
-            if previous["signal"] == "BUY" and signal == "STRONG BUY":
-                selected.append(item)  # one-time promotion
-            continue
-        last_alert_at = previous["last_alert_at"]
-        if last_alert_at and now - last_alert_at < timedelta(minutes=rearm_minutes):
-            continue
-        selected.append(item)
     return selected
 
 
