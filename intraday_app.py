@@ -64,7 +64,8 @@ from intraday_odr import (
 )
 from twelvedata_ibm_test import run_ibm_source_comparison
 from intraday_state import initialize_intraday_state
-from intraday_tasks import initialize_task_store, create_task, update_task_progress, finish_task, get_task\nfrom intraday_odr_reports import reconstruct_odr_backtest_report
+from intraday_tasks import initialize_task_store, create_task, update_task_progress, finish_task, get_task
+from intraday_odr_reports import reconstruct_odr_backtest_report
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
@@ -651,13 +652,13 @@ def handle_telegram_message(message):
                 "المصدر: السجلات المحفوظة لكل سهم؛ لم تتم إعادة تشغيل الاختبار أو جلب بيانات سوق.",
                 "READ_ONLY | لا توجد أوامر تداول.",
             ])
-            message = "\\n".join(lines)
+            message = "\n".join(lines)
             chunk = ""
             for line in message.splitlines():
                 if len(chunk) + len(line) + 1 > 3500 and chunk:
                     send_telegram_message(chunk, chat_id=chat_id)
                     chunk = ""
-                chunk += line + "\\n"
+                chunk += line + "\n"
             if chunk:
                 send_telegram_message(chunk.rstrip(), chat_id=chat_id)
         except Exception as exc:
@@ -2662,7 +2663,7 @@ def _run_odr_backtest_job(job_id, symbols, feed):
                 "لم يتم إعلان المهمة مكتملة لأن استرجاع النتائج غير مضمون.",
                 "ODR فقط | READ_ONLY | لا توجد أوامر تداول.",
             ])
-            send_telegram_message("\\n".join(notice_lines), chat_id=TELEGRAM_CHAT_ID)
+            send_telegram_message("\n".join(notice_lines), chat_id=TELEGRAM_CHAT_ID)
             return
         send_telegram_message(
             "✅ اكتمل اختبار ODR التاريخي.\n"
