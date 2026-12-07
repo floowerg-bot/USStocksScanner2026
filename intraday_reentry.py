@@ -6,6 +6,7 @@ All evaluations require timezone-aware, closed Alpaca 1-minute bars.
 """
 import json
 import math
+import os
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -13,6 +14,12 @@ import pandas as pd
 import intraday_state as state
 
 NY = ZoneInfo("America/New_York")
+
+
+def post_target_reentry_enabled(value=None):
+    """Return whether the opt-in IN-035 feature flag is explicitly enabled."""
+    raw = os.getenv("ENABLE_POST_TARGET_REENTRY", "false") if value is None else value
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 TABLE_CYCLES = "intraday_reentry_cycles"
 TABLE_EVENTS = "intraday_reentry_events"
 
