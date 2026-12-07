@@ -1859,6 +1859,18 @@ def _recommendation_details_text(session_date, report_time=None):
             pass
 
         signal_time_text = signal_at.strftime("%H:%M ET") if signal_at else "N/A"
+        risk_approved = row.get("risk_approved") is True
+        risk_reasons = row.get("risk_reasons") or []
+        if isinstance(risk_reasons, str):
+            try:
+                risk_reasons = json.loads(risk_reasons)
+            except (TypeError, ValueError):
+                risk_reasons = [risk_reasons]
+        risk_note = (
+            "Risk gate: PASS"
+            if risk_approved else
+            "⚠️ Risk gate: BLOCKED — " + "; ".join(str(x) for x in risk_reasons)
+        )
         lines.extend([
             f"• {symbol} — {signal}",
             (
@@ -1871,6 +1883,7 @@ def _recommendation_details_text(session_date, report_time=None):
                 f"Result: {status_labels.get(status, status)} | "
                 f"Duration: {duration_text}"
             ),
+            risk_note,
             (
                 f"Post-entry High: {_report_number(high)} "
                 f"(MFE {mfe_text}) | "
@@ -1892,10 +1905,13 @@ def _daily_report_summary_text(summary):
         "📊 INTRADAY — DAILY PERFORMANCE",
         "━━━━━━━━━━━━━━━━━━━━",
         f"📅 Session: {summary.get('session_date', 'N/A')} (New York)",
+        "Performance includes only risk-approved recommendations.",
         "",
     ]
-
-    totals = {"total": 0, "TARGET_HIT": 0, "STOP_HIT": 0, "ACTIVE": 0, "EXPIRED": 0}
+    totals = {
+        "total": 0, "TARGET_HIT": 0, "STOP_HIT": 0,
+        "ACTIVE": 0, "EXPIRED": 0, "blocked": 0,
+    }
     for signal in ("STRONG BUY", "BUY"):
         item = summary.get(signal, {})
         total = int(item.get("total", 0))
@@ -1903,44 +1919,42 @@ def _daily_report_summary_text(summary):
         stop = int(item.get("STOP_HIT", 0))
         active = int(item.get("ACTIVE", 0))
         expired = int(item.get("EXPIRED", 0))
+        blocked = int(item.get("blocked", 0))
         resolved = target + stop
         rate = (target / resolved * 100.0) if resolved else None
-
-        for key in totals:
+        for key in ("total", "TARGET_HIT", "STOP_HIT", "ACTIVE", "EXPIRED"):
             totals[key] += int(item.get(key, 0))
-
+        totals["blocked"] += blocked
         rate_text = f"{rate:.1f}%" if rate is not None else "N/A — no resolved outcomes"
         lines.extend([
             f"{'🟢' if signal == 'STRONG BUY' else '🔵'} {signal}",
             f"Recommendations: {total} | 🎯 Targets: {target} | 🛑 Stops: {stop}",
             f"Success rate: {rate_text}",
             f"⌛ Unresolved: {active} | Expired: {expired}",
+            f"⚠️ Risk-blocked signals excluded: {blocked}",
             "",
         ])
-
     resolved = totals["TARGET_HIT"] + totals["STOP_HIT"]
-    overall_rate = (
-        totals["TARGET_HIT"] / resolved * 100.0
-        if resolved else None
-    )
+    overall_rate = totals["TARGET_HIT"] / resolved * 100.0 if resolved else None
     lines.extend([
         "━━━━━━━━━━━━━━━━━━━━",
         "📈 OVERALL RESULTS",
-        f"Total recommendations: {totals['total']}",
+        f"Total eligible recommendations: {totals['total']}",
         f"🎯 Targets reached: {totals['TARGET_HIT']}",
         f"🛑 Stop losses reached: {totals['STOP_HIT']}",
         f"⌛ Unresolved at close: {totals['ACTIVE']}",
         f"Expired after close: {totals['EXPIRED']}",
+        f"⚠️ Risk-blocked signals excluded: {totals['blocked']}",
         f"Success rate: {f'{overall_rate:.1f}%' if overall_rate is not None else 'N/A — no resolved outcomes'}",
         "",
-        "Success rate = targets ÷ (targets + stops).",
+        "Success rate = targets ÷ (targets + stops), for risk-approved recommendations only.",
+        "Risk-blocked signals remain in the audit details but are excluded from performance.",
         "Unresolved/expired recommendations are excluded from the rate.",
         "If target and stop are touched in the same 1-minute candle, the stop is counted conservatively.",
         "",
         "🔒 Intraday only | READ_ONLY | No orders submitted",
     ])
     return "\n".join(lines)
-
 
 def create_intraday_daily_report_image(
     summary,
@@ -1954,15 +1968,35 @@ def create_intraday_daily_report_image(
     green, red, yellow = "#168A50", "#D64545", "#B7791F"
 
     def font(size, bold=False):
-        path = (
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-            if bold else
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        bundled = os.path.join(
+            os.path.dirname(__file__),
+            "assets", "fonts", "NotoSansArabic[wdth,wght].ttf",
         )
-        try:
-            return ImageFont.truetype(path, size)
-        except OSError:
-            return ImageFont.load_default()
+        candidates = [
+            bundled,
+            "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansArabic-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        for path in candidates:
+            try:
+                face = ImageFont.truetype(path, size)
+                if bold and hasattr(face, "get_variation_axes"):
+                    try:
+                        axes = face.get_variation_axes()
+                        values = [
+                            axis.get("maximum", axis.get("default", 400))
+                            if "weight" in str(axis.get("name", "")).lower()
+                            else axis.get("default", 100)
+                            for axis in axes
+                        ]
+                        face.set_variation_by_axes(values)
+                    except (OSError, ValueError, AttributeError):
+                        pass
+                return face
+            except OSError:
+                continue
+        return ImageFont.load_default()
 
     title_font = font(38, True)
     section_font = font(27, True)
@@ -2026,8 +2060,12 @@ def create_intraday_daily_report_image(
         }.get(str(status or "").upper(), str(status or "N/A").upper())
 
     grouped = {"STRONG BUY": [], "BUY": []}
+    blocked_count = 0
     for row in recommendations:
         if not isinstance(row, dict):
+            continue
+        if row.get("risk_approved") is not True:
+            blocked_count += 1
             continue
         signal = str(row.get("signal") or "").upper().replace("_", " ")
         if signal in grouped:
@@ -2053,7 +2091,7 @@ def create_intraday_daily_report_image(
         margin + 128 + gap
         + 190 + gap
         + detail_height + gap
-        + 190 + gap
+        + 220 + gap
         + 72 + margin
     )
 
@@ -2166,7 +2204,7 @@ def create_intraday_daily_report_image(
 
         y += section_height + gap
 
-    card(y, 190)
+    card(y, 220)
     txt(66, y + 17, "OVERALL PERFORMANCE", blue, section_font)
     total = sum(int(summary.get(s, {}).get("total", 0)) for s in ("BUY", "STRONG BUY"))
     targets = sum(int(summary.get(s, {}).get("TARGET_HIT", 0)) for s in ("BUY", "STRONG BUY"))
@@ -2179,7 +2217,8 @@ def create_intraday_daily_report_image(
     txt(650, y + 67, f"Success rate: {rate}", green if resolved else yellow, value_font)
     txt(70, y + 126, f"TARGET HIT: {targets}   |   STOP HIT: {stops}", ink, body_font)
     txt(70, y + 158, f"OPEN: {active}   |   EXPIRED: {expired}", muted, body_font)
-    y += 190 + gap
+    txt(70, y + 188, f"RISK-BLOCKED SIGNALS EXCLUDED: {blocked_count}", yellow, small_font)
+    y += 220 + gap
 
     card(y, 72)
     txt(66, y + 10, "Current = last recorded price vs entry. Realized = target/stop trigger level vs entry.", muted, small_font)
@@ -2324,13 +2363,18 @@ def send_intraday_daily_report():
             int(rolling.get(signal, {}).get("total", 0))
             for signal in ("BUY", "STRONG BUY")
         )
+        blocked = sum(
+            int(rolling.get(signal, {}).get("blocked_total", 0))
+            for signal in ("BUY", "STRONG BUY")
+        )
         resolved = targets + stops
         rate = f"{targets / resolved * 100:.1f}%" if resolved else "N/A"
         rolling_sections.append(
             f"Latest {period} sessions with recommendations "
             f"({rolling.get('sessions_count', 0)} sessions, "
             f"{rolling.get('from_date') or 'N/A'} to {rolling.get('to_date') or 'N/A'}): "
-            f"{total} recs | Targets {targets} | Stops {stops} | Success {rate}"
+            f"{total} eligible recs | Risk-blocked {blocked} | "
+            f"Targets {targets} | Stops {stops} | Success {rate}"
         )
 
     message += "\n\n" + "\n".join(
