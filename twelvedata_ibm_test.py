@@ -225,7 +225,7 @@ def compare_ibm_sources(alpaca, twelve):
     }
 
 
-def run_ibm_source_comparison(now=None, progress_callback=None):
+def run_ibm_source_comparison(now=None, progress_callback=None, feed_override=None):
     """Run a read-only 183-day IBM comparison against the configured Alpaca feed."""
     from intraday_odr import FEED, fetch_alpaca_bars
 
@@ -233,7 +233,9 @@ def run_ibm_source_comparison(now=None, progress_callback=None):
     if end.tzinfo is None:
         raise ValueError("Timezone-aware now is required")
     end = end.tz_convert(NY)
-    feed = str(FEED or "iex").lower()
+    feed = str(feed_override or FEED or "iex").strip().lower()
+    if feed not in {"iex", "sip"}:
+        raise ValueError("feed_override must be either iex or sip")
     if feed == "sip":
         end -= pd.Timedelta(minutes=16)
     start = end - pd.Timedelta(days=183)
