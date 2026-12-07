@@ -19,6 +19,8 @@ import yfinance as yf
 from market_data import download_history
 import psycopg
 
+from durable_jobs import get_job_by_reference, format_job_status, validate_job_lookup
+
 from psycopg.types.json import Jsonb
 from flask import Flask, request
 from recommendations import filter_recommendation_view
@@ -2783,6 +2785,29 @@ def handle_update(update):
             handle_start(chat)
             return
 
+        if command == "/job":
+            parts = text.split(maxsplit=1)
+            supplied_reference = parts[1].strip() if len(parts) == 2 else ""
+            validation = validate_job_lookup(chat, TELEGRAM_OWNER_ID, supplied_reference)
+            if validation == "FORBIDDEN":
+                send_message(chat, "⛔ هذا الأمر متاح للمالك فقط.")
+                return
+            if validation == "INVALID_REFERENCE":
+                send_message(chat, "الاستخدام: /job SWG-XXXXXXXXXX")
+                return
+            reference = validation
+            try:
+                job = get_job_by_reference(db_connect, reference)
+            except Exception:
+                logger.warning("Swing job queue lookup unavailable; migration may not be active.")
+                send_message(chat, "⚠️ نظام المهام غير مفعّل في قاعدة الإنتاج حالياً.")
+                return
+            if not job:
+                send_message(chat, "لم يتم العثور على المهمة بهذا الرقم.")
+            else:
+                send_message(chat, format_job_status(job))
+            return
+
         if command == "/role":
             send_message(chat, f"صلاحيتك الحالية: {role_of(chat)}")
             return
@@ -3034,6 +3059,7 @@ def handle_update(update):
             return
 
         if command == "/help":
+            send_message(chat, "الأوامر الإضافية:\\n/job SWG-XXXXXXXXXX — استرجاع حالة مهمة (للمالك فقط).")
             show_main_menu(chat)
 
     except Exception:
