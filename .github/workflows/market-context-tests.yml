@@ -30,5 +30,7 @@ jobs:
           python-version: "3.12"
       - name: Install test dependency
         run: python -m pip install --disable-pip-version-check requests
+      - name: Compile Intraday alert modules
+        run: python -m py_compile intraday_app.py intraday_alert_images.py
       - name: Run isolated unit tests
         run: python -m unittest -v test_market_context.py test_intraday_alert_images.py
