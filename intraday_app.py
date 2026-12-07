@@ -61,6 +61,7 @@ from intraday_odr import (
     run_odr_six_month_backtest,
     save_odr_backtest_symbol,
 )
+from twelvedata_ibm_test import run_ibm_source_comparison
 from intraday_state import initialize_intraday_state
 from intraday_tasks import initialize_task_store, create_task, update_task_progress, finish_task
 from intraday_recommendations import (
@@ -109,6 +110,7 @@ logger = logging.getLogger("intraday")
 scan_lock = threading.Lock()
 ODR_BACKTEST_LOCK = threading.Lock()
 ODR_BACKTEST_JOBS = {}
+TWELVE_DATA_IBM_TEST_LOCK = threading.Lock()
 
 scheduler = None
 scheduler_lock = threading.Lock()
@@ -417,6 +419,87 @@ def handle_telegram_message(message):
 
     command = text.split(maxsplit=1)[0].split("@", 1)[0].lower()
 
+    if command == "/twelvedata_ibm_test":
+        if not TELEGRAM_OWNER_ID or str(chat_id) != str(TELEGRAM_OWNER_ID):
+            send_telegram_message("⛔ هذا الأمر متاح للمالك فقط.", chat_id=chat_id)
+            return
+        if not os.getenv("TWELVE_DATA_API_KEY", "").strip():
+            send_telegram_message(
+                "❌ مفتاح TWELVE_DATA_API_KEY غير مضبوط في Render. لم يبدأ الاختبار.",
+                chat_id=chat_id,
+            )
+            return
+        if not TWELVE_DATA_IBM_TEST_LOCK.acquire(blocking=False):
+            send_telegram_message(
+                "⏳ اختبار Twelve Data لـ IBM قيد التشغيل بالفعل.",
+                chat_id=chat_id,
+            )
+            return
+        send_telegram_message(
+            "🧪 بدأ اختبار IBM التاريخي لمدة 6 أشهر.\n"
+            "المقارنة: Twelve Data مقابل Alpaca الحالي.\n"
+            "قد يستغرق تنزيل بيانات Twelve Data عدة دقائق بسبب حدود الخطة المجانية.\n"
+            "🔒 اختبار قراءة فقط — لا تغيير لمصدر ODR ولا أوامر تداول.",
+            chat_id=chat_id,
+        )
+        def run_ibm_test():
+            try:
+                def progress(event):
+                    logger.info(
+                        "IBM source comparison progress: %s",
+                        {k: v for k, v in event.items() if k != "api_key"},
+                    )
+                result = run_ibm_source_comparison(progress_callback=progress)
+                comparison = result.get("comparison", {})
+                ohlcv = comparison.get("ohlcv", {})
+                message = (
+                    "📊 IBM — SIX-MONTH DATA SOURCE COMPARISON\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"Status: {'SUCCESS' if result.get('success') else 'INCOMPLETE'}\n"
+                    f"Period: {result.get('period_start')} → {result.get('period_end')}\n"
+                    f"Alpaca feed: {result.get('feed', '').upper()}\n"
+                    f"Alpaca: {result.get('alpaca', {}).get('bars', 0):,} bars / "
+                    f"{result.get('alpaca', {}).get('sessions', 0)} sessions\n"
+                    f"Twelve Data: {result.get('twelve_data', {}).get('bars', 0):,} bars / "
+                    f"{result.get('twelve_data', {}).get('sessions', 0)} sessions / "
+                    f"{result.get('twelve_data', {}).get('requests', 0)} requests\n"
+                    f"Matched timestamps: {comparison.get('overlap_bars', 0):,}\n"
+                    f"Alpaca-only bars: {comparison.get('alpaca_only_bars', 0):,}\n"
+                    f"Twelve-only bars: {comparison.get('twelve_data_only_bars', 0):,}\n"
+                    f"OHLC mean absolute % diff — Open: {ohlcv.get('open', {}).get('mean_abs_difference_pct')}% | "
+                    f"High: {ohlcv.get('high', {}).get('mean_abs_difference_pct')}% | "
+                    f"Low: {ohlcv.get('low', {}).get('mean_abs_difference_pct')}% | "
+                    f"Close: {ohlcv.get('close', {}).get('mean_abs_difference_pct')}%\n"
+                    f"Volume mean absolute % diff: {ohlcv.get('volume', {}).get('mean_abs_difference_pct')}%\n"
+                    f"VWAP matched sessions: {comparison.get('vwap', {}).get('matched_sessions', 0)} | "
+                    f"mean abs % diff: {comparison.get('vwap', {}).get('mean_abs_difference_pct')}%\n"
+                    "Production ODR source remains Alpaca. No orders submitted."
+                )
+                send_telegram_message(message, chat_id=chat_id)
+                logger.info("IBM source comparison completed success=%s", result.get("success"))
+            except Exception as exc:
+                logger.exception("Twelve Data IBM source comparison failed")
+                send_telegram_message(
+                    "❌ تعذر إكمال اختبار IBM على Twelve Data.\n"
+                    f"السبب: {str(exc)[:500]}\n"
+                    "لم يتم تغيير مصدر Alpaca أو إعدادات ODR.",
+                    chat_id=chat_id,
+                )
+            finally:
+                TWELVE_DATA_IBM_TEST_LOCK.release()
+        worker = threading.Thread(
+            target=run_ibm_test,
+            name="twelvedata-ibm-comparison",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except Exception:
+            TWELVE_DATA_IBM_TEST_LOCK.release()
+            logger.exception("Unable to start Twelve Data IBM comparison thread")
+            send_telegram_message("❌ تعذر بدء مهمة اختبار IBM.", chat_id=chat_id)
+        return
+
     if command == "/odr_backtest":
         if not TELEGRAM_OWNER_ID or str(chat_id) != str(TELEGRAM_OWNER_ID):
             send_telegram_message("⛔ هذا الأمر متاح للمالك فقط.", chat_id=chat_id)
@@ -561,7 +644,8 @@ def handle_telegram_message(message):
             "/role - عرض صلاحيتك\n"
             "/testphoto - إرسال صورة تجريبية للتقرير اليومي\n"
             "/odr_backtest - تشغيل اختبار ODR لآخر ستة أشهر (للمالك فقط)\n"
-            "/odr_status - حالة وتقدم اختبار ODR الحالي\n\n"
+            "/odr_status - حالة وتقدم اختبار ODR الحالي\n"
+            "/twelvedata_ibm_test - مقارنة بيانات IBM التاريخية مع Twelve Data (للمالك فقط)\n\n"
             "Available commands:\n"
             "/start - Open menu\n"
             "/menu - Show menu\n"
@@ -569,7 +653,8 @@ def handle_telegram_message(message):
             "/role - Show your role\n"
             "/testphoto - Send a sample daily report image\n"
             "/odr_backtest - Run the six-month ODR backtest (owner only)\n"
-            "/odr_status - Show ODR backtest progress",
+            "/odr_status - Show ODR backtest progress\n"
+            "/twelvedata_ibm_test - Compare six-month IBM history with Twelve Data (owner only)",
             chat_id=chat_id,
             reply_markup=telegram_main_keyboard(),
         )
@@ -660,7 +745,7 @@ def handle_telegram_message(message):
     # Known bot commands are excluded from ticker parsing.
     reserved_commands = {
         "/start", "/menu", "/help", "/health", "/role", "/testphoto",
-        "/odr_backtest", "/odr_status",
+        "/odr_backtest", "/odr_status", "/twelvedata_ibm_test",
     }
     requested_ticker = (
         None if command in reserved_commands
