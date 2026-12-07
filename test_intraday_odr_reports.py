@@ -62,6 +62,8 @@ class ODRReportReconstructionTests(unittest.TestCase):
         self.assertEqual(report["missing_symbols"], [])
         self.assertEqual(report["execution_mode"], "READ_ONLY")
         self.assertEqual(report["orders_submitted"], 0)
+        self.assertFalse(report["exit_variant_analysis_available"])
+        self.assertEqual(report["exit_variant_analysis"], {})
 
     def test_missing_persisted_symbol_fails_closed(self):
         rows = [{
