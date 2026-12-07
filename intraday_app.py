@@ -2569,7 +2569,9 @@ def archived_intraday_report_image(report_id):
         record = get_report_archive(report_id, token)
         if record is None:
             return jsonify({"success": False, "error": "Report not found or access token invalid."}), 404
-        return app.response_class(record["image_png"], mimetype="image/png")
+        response = app.response_class(record["image_png"], mimetype="image/png")
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
     except Exception:
         logger.exception("Archived Intraday report image retrieval failed.")
         return jsonify({"success": False, "error": "Report archive is unavailable."}), 503
@@ -2582,7 +2584,7 @@ def archived_intraday_report_data(report_id):
         record = get_report_archive(report_id, token)
         if record is None:
             return jsonify({"success": False, "error": "Report not found or access token invalid."}), 404
-        return app.response_class(
+        response = app.response_class(
             json.dumps({
                 "success": True,
                 "report_id": record["report_id"],
@@ -2593,6 +2595,8 @@ def archived_intraday_report_data(report_id):
             }, ensure_ascii=False, default=str),
             mimetype="application/json",
         )
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
     except Exception:
         logger.exception("Archived Intraday report data retrieval failed.")
         return jsonify({"success": False, "error": "Report archive is unavailable."}), 503
