@@ -887,56 +887,65 @@ def data_quality_summary(item):
 
 
 def format_stock_card(item):
-    symbol = item.get("symbol", "UNKNOWN")
-    signal = item.get("signal", "UNKNOWN")
-
+    """Arabic Intraday recommendation card with color-coded status markers."""
+    symbol = str(item.get("symbol") or "UNKNOWN").upper()
+    signal = str(item.get("signal") or "").upper().replace("_", " ")
+    signal_text = {
+        "STRONG BUY": "🟢 شراء قوي", "BUY": "🟢 شراء",
+        "WAIT": "🟡 انتظار", "AVOID": "🔴 تجنب",
+        "SELL": "🔴 مراجعة الخروج",
+    }.get(signal, "⚪ غير محدد")
     levels = item.get("trade_levels")
-
     if not isinstance(levels, dict):
         levels = {}
-
-    entry = item.get("entry_price")
-    if entry is None:
-        entry = levels.get("entry")
-
-    target = item.get("target_price")
-    if target is None:
-        target = levels.get("target")
-
-    stop = item.get("stop_price")
-    if stop is None:
-        stop = levels.get("stop_loss")
-
+    entry = item.get("entry_price", levels.get("entry"))
+    target = item.get("target_price", levels.get("target"))
+    stop = item.get("stop_price", levels.get("stop_loss"))
+    execution = str(execution_label(item) or "").upper()
+    execution_ar = {
+        "READY": "جاهز وفق بوابة المخاطر", "NOT READY": "غير جاهز",
+        "BLOCKED": "محجوب", "APPROVED": "مقبول",
+    }.get(execution, "قيد التحقق" if not execution else execution)
+    def yes_no(value):
+        return "نعم" if value is True else "لا" if value is False else "غير متاح"
+    trend = str(display_value(item.get("trend_15m")))
+    trend_ar = {"BULLISH": "صاعد", "BEARISH": "هابط", "NEUTRAL": "محايد"}.get(trend.upper(), trend)
+    reason_map = {
+        "OPENING_DIP_NOT_STABILISED": "هبوط الافتتاح لم يستقر بعد",
+        "HIGHER_LOW_PENDING": "تكوين قاع أعلى لم يتأكد",
+        "VWAP_RECLAIM_PENDING": "استعادة VWAP لم تتأكد",
+        "SWING_HIGH_BREAK_PENDING": "اختراق القمة السابقة لم يتأكد",
+        "MOMENTUM_NOT_CONFIRMED": "الزخم لم يتأكد",
+        "SCORE_BELOW_70": "التقييم أقل من الحد المطلوب",
+        "RISK_REWARD_BELOW_1_5": "العائد المتوقع مقابل المخاطرة أقل من 1.5",
+        "TRADE_LEVELS_INVALID": "مستويات الصفقة غير صالحة",
+    }
+    reason = str(item.get("reason") or "").strip()
+    reason = reason_map.get(reason, reason or "لم يُسجل سبب إضافي")
     lines = [
         "━━━━━━━━━━━━━━━━",
-        f"📌 {symbol}",
-        f"Signal: {signal_label(signal)}",
-        f"Direction: {display_value(item.get('direction'))}",
-        f"Score: {display_value(item.get('score'))}/100",
+        f"📌 <b>{symbol}</b>",
+        f"📍 <b>التصنيف:</b> {signal_text}",
+        f"🧭 <b>الاتجاه:</b> {trend_ar}",
+        f"📊 <b>التقييم:</b> {display_value(item.get('score'))}/100",
         "",
-        f"💵 Current Price: {display_price(item.get('price'))}",
-        f"🎯 Entry: {display_price(entry)}",
-        f"🏁 Target: {display_price(target)}",
-        f"🛑 Stop Loss: {display_price(stop)}",
+        f"💵 <b>السعر الحالي:</b> {display_price(item.get('price'))}",
+        f"🎯 <b>منطقة الدخول:</b> {display_price(entry)}",
+        f"🏁 <b>الهدف:</b> {display_price(target)}",
+        f"🛑 <b>وقف الخسارة:</b> {display_price(stop)}",
         "",
-        f"📊 VWAP: {display_price(item.get('vwap'))}",
-        f"RSI: {display_value(item.get('rsi'))}",
-        f"ATR: {display_value(item.get('atr'))}",
-        f"Volume: {display_ratio(item.get('volume_ratio'))}",
-        f"15m Trend: {display_value(item.get('trend_15m'))}",
-        f"Trend Aligned: {display_value(item.get('trend_aligned'))}",
+        f"📊 <b>VWAP:</b> {display_price(item.get('vwap'))}",
+        f"📈 <b>مؤشر القوة النسبية:</b> {display_value(item.get('rsi'))}",
+        f"📐 <b>متوسط المدى الحقيقي:</b> {display_value(item.get('atr'))}",
+        f"📦 <b>حجم التداول:</b> {display_ratio(item.get('volume_ratio'))}",
+        f"🕒 <b>اتجاه 15 دقيقة:</b> {trend_ar}",
+        f"🔗 <b>توافق الاتجاهات:</b> {yes_no(item.get('trend_aligned'))}",
         "",
-        f"Execution: {execution_label(item)}",
-        f"Entry Ready: {display_value(item.get('entry_ready'))}",
-        f"Status: {display_value(item.get('status'))}",
-        data_quality_summary(item),
+        f"🚦 <b>جاهزية التنفيذ:</b> {execution_ar}",
+        f"✅ <b>شروط الدخول الفنية مكتملة:</b> {yes_no(item.get('entry_ready'))}",
+        f"🛡 <b>جودة البيانات:</b> {html.escape(data_quality_summary(item))}",
+        f"📝 <b>سبب التصنيف / الانتظار:</b> {html.escape(reason)}",
     ]
-
-    reason = item.get("reason")
-
-    if reason:
-        lines.append(f"Reason: {reason}")
-
     return "\n".join(lines)
 
 
