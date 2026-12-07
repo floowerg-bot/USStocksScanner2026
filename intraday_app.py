@@ -735,23 +735,6 @@ def handle_telegram_message(message):
         else:
             response_text = menu_placeholder(action)
 
-        if item is not None:
-            try:
-                photo = create_intraday_recommendation_image(item)
-                photo_sent = send_telegram_photo(
-                    photo,
-                    f"{requested_ticker} — {str(item.get('signal') or 'تحليل')}",
-                    chat_id=chat_id,
-                )
-                logger.info(
-                    "Intraday individual analysis image delivery: %s",
-                    {"symbol": requested_ticker, "sent": photo_sent},
-                )
-            except Exception:
-                logger.exception(
-                    "Intraday individual analysis image creation failed for %s",
-                    requested_ticker,
-                )
         send_telegram_message(
             response_text,
             chat_id=chat_id,
@@ -793,6 +776,23 @@ def handle_telegram_message(message):
                 f"تعذر تحليل {requested_ticker} حالياً بسبب مشكلة في البيانات أو الخدمة.\n"
                 "Unable to analyze this ticker right now; please try again later."
             )
+        if item is not None:
+            try:
+                photo = create_intraday_recommendation_image(item)
+                photo_sent = send_telegram_photo(
+                    photo,
+                    f"{requested_ticker} — {str(item.get('signal') or 'تحليل')}",
+                    chat_id=chat_id,
+                )
+                logger.info(
+                    "Intraday individual analysis image delivery: %s",
+                    {"symbol": requested_ticker, "sent": photo_sent},
+                )
+            except Exception:
+                logger.exception(
+                    "Intraday individual analysis image creation failed for %s",
+                    requested_ticker,
+                )
         send_telegram_message(
             response_text,
             chat_id=chat_id,
