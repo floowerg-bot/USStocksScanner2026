@@ -1550,7 +1550,7 @@ def run_intraday_scan(source="automatic"):
         result = scan_watchlist()
         # Apply the exceptional tier only to already-qualified STRONG BUY results.
         scan_items = result.get("results", []) if isinstance(result, dict) else []
-        if isinstance(scan_items, list):
+        if isinstance(result, dict) and isinstance(scan_items, list):
             result["results"] = [
                 promote_signal(item) if isinstance(item, dict) else item
                 for item in scan_items
