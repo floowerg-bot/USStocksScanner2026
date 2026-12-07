@@ -1,5 +1,8 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
+
+import requests
 
 from market_context import (
     classify_news_risk, fetch_alpaca_news, format_market_context,
@@ -44,6 +47,24 @@ class MarketContextTests(unittest.TestCase):
         self.assertEqual(len(result["by_symbol"]["NVDA"]), 1)
         self.assertEqual(result["by_symbol"]["AAPL"], [])
         self.assertEqual(session.get.call_count, 1)
+        params = session.get.call_args.kwargs["params"]
+        end_time = datetime.fromisoformat(params["end"].replace("Z", "+00:00"))
+        start_time = datetime.fromisoformat(params["start"].replace("Z", "+00:00"))
+        self.assertLessEqual(end_time, datetime.now(timezone.utc) - timedelta(minutes=14))
+        self.assertAlmostEqual((end_time - start_time).total_seconds(), 24 * 60 * 60, delta=1)
+
+    def test_http_403_is_reported_as_subscription_entitlement(self):
+        session = Mock()
+        response = Mock()
+        response.status_code = 403
+        response.raise_for_status.side_effect = requests.HTTPError(response=response)
+        session.get.return_value = response
+        result = fetch_alpaca_news(["NVDA"], "key", "secret", session=session)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertEqual(result["http_status"], 403)
+        text = format_market_context("NVDA", result)
+        self.assertIn("HTTP 403", text)
+        self.assertIn("subscription", text)
 
     def test_format_never_invents_signal(self):
         text = format_market_context("NVDA", {"status": "available", "by_symbol": {"NVDA": []}})
