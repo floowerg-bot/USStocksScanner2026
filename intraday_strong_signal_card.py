@@ -34,16 +34,17 @@ def _number(value):
 
 
 def qualifies_strong_strong_buy(item):
-    """Return True only for exceptional, fully confirmed existing STRONG BUYs."""
+    """Return True only when all exceptional BUY confirmation gates pass."""
     if not isinstance(item, dict):
         return False
-    signal = str(item.get("signal") or "").upper().replace("_", " ").strip()
+    # The exceptional tier is based on the current analysis gates, not the
+    # previous display label. This allows a direct jump from BUY, WAIT, or
+    # another prior state when every confirmation is independently satisfied.
     score = _number(item.get("score"))
     rsi = _number(item.get("rsi"))
     volume = _number(item.get("volume_ratio"))
     return bool(
-        signal in ("STRONG BUY", "STRONG STRONG BUY")
-        and score is not None and score >= 95
+        score is not None and score >= 95
         and item.get("direction") == "BUY"
         and item.get("entry_ready") is True
         and item.get("trend_aligned") is True
@@ -56,7 +57,7 @@ def qualifies_strong_strong_buy(item):
 
 
 def promote_signal(item):
-    """Return a copy with an upgraded label only when strict criteria pass."""
+    """Return a copy promoted from any prior label when strict gates pass."""
     result = dict(item) if isinstance(item, dict) else {}
     if qualifies_strong_strong_buy(result):
         result["signal"] = "STRONG STRONG BUY"
