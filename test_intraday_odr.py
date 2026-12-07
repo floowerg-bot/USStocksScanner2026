@@ -67,6 +67,12 @@ class ODRTests(unittest.TestCase):
         already_above=analyze(common+[100.2,100.3,100.5,100.6])
         self.assertGreater(already_above["last_price"], already_above["vwap"])
         self.assertEqual(already_above["diagnostics"]["vwap_reclaim"], "WAIT")
+        crossed["symbol"] = "TEST"
+        alert = odr.format_odr_alert(crossed)
+        self.assertIn("HIGHER_LOW:", alert)
+        self.assertIn("VWAP_RECLAIM: PASS", alert)
+        self.assertIn("SWING_HIGH_BREAK:", alert)
+        self.assertIn("ENTRY_GATE:", alert)
 
     @patch("intraday_odr._headers", return_value={})
     @patch("intraday_odr.requests.get")
