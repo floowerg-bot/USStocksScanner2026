@@ -74,7 +74,14 @@ def _render(title, session_date, report_id, rows, opening_only):
     def box(coords, fill, outline=None):
         draw.rounded_rectangle(coords, radius=22, fill=fill, outline=outline, width=2 if outline else 1)
     def txt(x,y,s,color=ink,font=body_f):
-        draw.text((x,y), str(s), fill=color, font=font)
+        value = str(s)
+        try:
+            if any("\u0600" <= char <= "\u06FF" for char in value):
+                draw.text((x,y), value, fill=color, font=font, direction="rtl")
+            else:
+                draw.text((x,y), value, fill=color, font=font)
+        except (TypeError, ValueError):
+            draw.text((x,y), value, fill=color, font=font)
 
     y=28
     box((MARGIN,y,WIDTH-MARGIN,y+132),"#EEF5FC")
