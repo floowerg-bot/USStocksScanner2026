@@ -3,7 +3,7 @@ on:
   push:
     branches: [odr-development]
   pull_request:
-    branches: [intraday-production]
+    branches: [odr-development, intraday-production]
 jobs:
   odr-unit-tests:
     runs-on: ubuntu-latest
