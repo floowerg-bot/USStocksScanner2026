@@ -735,6 +735,23 @@ def handle_telegram_message(message):
         else:
             response_text = menu_placeholder(action)
 
+        if item is not None:
+            try:
+                photo = create_intraday_recommendation_image(item)
+                photo_sent = send_telegram_photo(
+                    photo,
+                    f"{requested_ticker} — {str(item.get('signal') or 'تحليل')}",
+                    chat_id=chat_id,
+                )
+                logger.info(
+                    "Intraday individual analysis image delivery: %s",
+                    {"symbol": requested_ticker, "sent": photo_sent},
+                )
+            except Exception:
+                logger.exception(
+                    "Intraday individual analysis image creation failed for %s",
+                    requested_ticker,
+                )
         send_telegram_message(
             response_text,
             chat_id=chat_id,
@@ -1344,6 +1361,78 @@ def send_telegram_photo(photo, caption, chat_id=None):
     except Exception:
         logger.exception("Telegram photo sending failed.")
         return False
+
+
+def create_intraday_recommendation_image(item):
+    """Create a mobile-friendly Arabic image card using actual scan values only."""
+    symbol = str(item.get("symbol") or "UNKNOWN").upper()
+    signal = str(item.get("signal") or "").upper().replace("_", " ")
+    signal_label = {
+        "STRONG BUY": "شراء قوي", "BUY": "شراء",
+        "WAIT": "انتظار", "AVOID": "تجنب", "SELL": "مراجعة الخروج",
+    }.get(signal, "غير محدد")
+    accent = "#168A50" if signal in ("BUY", "STRONG BUY") else "#B7791F" if signal == "WAIT" else "#D64545"
+    levels = item.get("trade_levels") if isinstance(item.get("trade_levels"), dict) else {}
+    entry = item.get("entry_price", levels.get("entry"))
+    target = item.get("target_price", levels.get("target"))
+    stop = item.get("stop_price", levels.get("stop_loss"))
+    width, height = 1080, 790
+    image = Image.new("RGB", (width, height), "#FFFFFF")
+    draw = ImageDraw.Draw(image)
+
+    def load_font(size, bold=False):
+        paths = (
+            ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+             "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"]
+            if bold else
+            ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+             "/usr/share/fonts/truetype/freefont/FreeSans.ttf"]
+        )
+        for path in paths:
+            if os.path.exists(path):
+                try:
+                    return ImageFont.truetype(path, size)
+                except OSError:
+                    continue
+        return ImageFont.load_default()
+
+    title_font = load_font(58, True)
+    heading_font = load_font(30, True)
+    body_font = load_font(25)
+    small_font = load_font(21)
+
+    def rtl(x, y, value, font, fill="#17212F"):
+        try:
+            draw.text((x, y), str(value), font=font, fill=fill, anchor="ra", direction="rtl")
+        except Exception:
+            draw.text((x, y), str(value), font=font, fill=fill, anchor="ra")
+
+    draw.rounded_rectangle((28, 28, width-28, 150), radius=28, fill="#F1F6FB")
+    rtl(width-65, 42, symbol, title_font)
+    rtl(width-65, 108, signal_label, heading_font, accent)
+
+    draw.rounded_rectangle((28, 175, width-28, 405), radius=26, fill="#F7F9FC")
+    price_rows = [
+        (width-75, "السعر الحالي", display_price(item.get("price")), "#17212F"),
+        (width-340, "منطقة الدخول", display_price(entry), "#1677C8"),
+        (width-605, "الهدف", display_price(target), "#168A50"),
+        (width-870, "وقف الخسارة", display_price(stop), "#D64545"),
+    ]
+    for x, label, value, color in price_rows:
+        rtl(x, 220, label, small_font, "#667085")
+        rtl(x, 285, value, heading_font, color)
+
+    draw.rounded_rectangle((28, 430, width-28, 665), radius=26, fill="#F7F9FC")
+    rtl(width-65, 455, "ملخص التحليل", heading_font, "#1677C8")
+    rtl(width-65, 515, f"التقييم: {display_value(item.get('score'))}/100", body_font)
+    rtl(width-65, 560, f"مؤشر القوة النسبية: {display_value(item.get('rsi'))}", body_font)
+    rtl(width-65, 605, f"VWAP: {display_price(item.get('vwap'))}  |  حجم التداول: {display_ratio(item.get('volume_ratio'))}", small_font)
+    rtl(width-65, 705, "تحليل فقط — لا يتم إرسال أوامر تداول", small_font, "#667085")
+
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    output.seek(0)
+    return output
 
 
 def send_telegram_message(
