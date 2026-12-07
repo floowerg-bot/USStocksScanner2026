@@ -97,7 +97,7 @@ class MarketContextTests(unittest.TestCase):
         text = format_market_context("NVDA", {"status": "available", "by_symbol": {"NVDA": []}})
         self.assertIn("الرسم البياني:", text)
         self.assertIn("إفصاحات الشركة:", text)
-        self.assertIn("NO_HEADLINES", text)
+        self.assertIn("لا توجد عناوين أخبار", text)
         self.assertNotIn("BUY", text)
 
 
