@@ -44,7 +44,11 @@ from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
-from intraday_strong_signal_card import (\n    promote_signal,\n    create_strong_strong_buy_card,\n    should_send_strong_strong_buy_card,\n)
+from intraday_strong_signal_card import (
+    promote_signal,
+    create_strong_strong_buy_card,
+    should_send_strong_strong_buy_card,
+)
 
 from intraday_engine import (
     scan_watchlist,
