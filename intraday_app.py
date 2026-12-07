@@ -58,6 +58,7 @@ from intraday_odr import (
     run_odr_six_month_backtest,
 )
 from intraday_state import initialize_intraday_state
+from intraday_alerts import execution_label, execution_blocker_summary
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
@@ -585,47 +586,6 @@ def signal_label(signal):
 
     normalized = str(signal or "UNKNOWN").upper()
     return labels.get(normalized, f"⚪ {normalized}")
-
-
-def execution_label(item):
-    """
-    Describe the analytical risk gate only.
-    READ_ONLY mode means this system never submits an order.
-    """
-    ready = item.get(
-        "execution_ready",
-        item.get("execution_candidate", False),
-    )
-
-    if ready is True:
-        return "🟢 RISK GATE: PASS (READ_ONLY)"
-    return "⏸ RISK GATE: BLOCKED (READ_ONLY)"
-
-
-def execution_blocker_summary(item):
-    """
-    Return the actual reason the analytical risk gate did not pass.
-    Never infer blockers from unrelated technical indicators.
-    """
-    if item.get("execution_ready", item.get("execution_candidate")) is True:
-        return "Risk gate passed; READ_ONLY still prevents order submission."
-
-    risk_check = item.get("risk_check")
-    reasons = []
-    if isinstance(risk_check, dict):
-        raw = risk_check.get("reasons", [])
-        if isinstance(raw, str):
-            reasons = [raw]
-        elif isinstance(raw, list):
-            reasons = [str(value).strip() for value in raw if value]
-    if not reasons:
-        if item.get("entry_ready") is not True:
-            reasons = ["Entry timing is not confirmed."]
-        elif item.get("direction") != "BUY":
-            reasons = ["Only BUY direction is eligible."]
-        else:
-            reasons = ["Risk-gate result was not supplied by the scan."]
-    return " | ".join(reasons[:3])[:420]
 
 
 def data_quality_summary(item):
