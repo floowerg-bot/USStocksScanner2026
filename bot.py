@@ -22,6 +22,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 from flask import Flask, request
 from recommendations import filter_recommendation_view
+from market_context import fetch_alpaca_news, format_market_context
 
 
 # ==========================================================
@@ -1910,56 +1911,120 @@ def recommendation_keyboard(symbol):
     }
 
 
-def send_recommendation_card(chat_id, item):
-    symbol = item["symbol"]
-    price = float(item["price"])
+def create_swing_recommendation_image(item, news_result=None):
+    """Create a single-stock Arabic recommendation card from actual scan values."""
+    symbol = str(item.get("symbol") or "N/A").upper()
+    price = float(item.get("price") or 0)
+    strong = str(item.get("signal") or "").upper() == "STRONG BUY"
+    accent = "#168A50" if strong else "#B7791F"
+    label = "شراء قوي" if strong else "مراقبة وانتظار"
+    target, stop = price * 1.10, price * 0.95
+    width, height = 1080, 760
+    image = Image.new("RGB", (width, height), "#FFFFFF")
+    draw = ImageDraw.Draw(image)
 
-    english = language_of(chat_id) == "en"
+    def load_font(size, bold=False):
+        path = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+                if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            return ImageFont.load_default()
 
-    if english:
+    title = load_font(58, True)
+    heading = load_font(30, True)
+    body = load_font(26)
+    small = load_font(21)
 
-        message = (
-            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - WATCH'}</b>\n"
-            f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
-            "━━━━━━━━━━━━━━\n"
-            f"💵 Price: ${price:.2f}\n"
-            f"🎯 Indicative target: ${price * 1.10:.2f}\n"
-            f"🛑 Indicative stop: ${price * 0.95:.2f}\n"
-            "━━━━━━━━━━━━━━\n"
-            f"📊 Score: {item['score']}/100\n"
-            f"📈 RSI: {item['rsi']:.1f}\n"
-            f"📦 Volume: {item['volume_ratio']:.2f}x\n"
-            f"🕌 AAOIFI: {item.get('sharia', 'UNKNOWN')}\n"
-            f"🔎 {'Entry conditions met' if item['entry_allowed'] else 'Wait - entry conditions incomplete'}\n\n"
-            "<i>Illustrative levels only. No real orders are placed.</i>"
-        )
+    def rtl(x, y, value, font, fill="#17212F"):
+        try:
+            draw.text((x, y), str(value), font=font, fill=fill, anchor="ra", direction="rtl")
+        except Exception:
+            draw.text((x, y), str(value), font=font, fill=fill, anchor="ra")
 
-    else:
+    draw.rounded_rectangle((28, 28, width-28, 150), radius=28, fill="#F1F6FB")
+    rtl(width-65, 45, symbol, title, "#17212F")
+    rtl(width-65, 112, label, heading, accent)
+    draw.rounded_rectangle((28, 175, width-28, 405), radius=26, fill="#F7F9FC")
+    cells = [
+        (width-80, "السعر الحالي", f"${price:.2f}", "#17212F"),
+        (width-340, "الهدف النظري", f"${target:.2f}", "#168A50"),
+        (width-600, "وقف الخسارة", f"${stop:.2f}", "#D64545"),
+        (width-860, "التقييم", f"{item.get('score', 0)}/100", "#1677C8"),
+    ]
+    for x, label_text, value, color in cells:
+        rtl(x, 215, label_text, small, "#667085")
+        rtl(x, 275, value, heading, color)
+    draw.rounded_rectangle((28, 430, width-28, 610), radius=26, fill="#F7F9FC")
+    rtl(width-65, 455, "ملخص التحليل الفني", heading, "#1677C8")
+    rtl(width-65, 515, f"مؤشر القوة النسبية: {float(item.get('rsi') or 0):.1f}", body)
+    rtl(width-65, 560, f"حجم التداول: {float(item.get('volume_ratio') or 0):.2f}x", body)
+    sharia = str(sharia_label(item.get("sharia", "UNKNOWN")))
+    rtl(width-65, 635, f"التوافق الشرعي: {sharia}", small, "#667085")
+    news_status = "الأخبار: غير متاحة"
+    try:
+        articles = (news_result or {}).get("by_symbol", {}).get(symbol, [])
+        if articles:
+            assessment = format_market_context(symbol, news_result)
+            if "إيجابية" in assessment:
+                news_status = "الأخبار: إيجابية"
+            elif "سلبية" in assessment:
+                news_status = "الأخبار: سلبية"
+            elif "متضاربة" in assessment:
+                news_status = "الأخبار: متضاربة"
+            else:
+                news_status = "الأخبار: غير محسومة"
+        elif (news_result or {}).get("status") == "available":
+            news_status = "الأخبار: لا توجد عناوين حديثة"
+    except Exception:
+        pass
+    rtl(width-65, 685, news_status, small, accent if "إيجابية" in news_status else "#667085")
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    output.seek(0)
+    return output
 
-        message = (
-            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - للمراقبة'}</b>\n"
-            f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
-            "━━━━━━━━━━━━━━\n"
-            f"💵 السعر: ${price:.2f}\n"
-            f"🎯 الهدف النظري: ${price * 1.10:.2f}\n"
-            f"🛑 وقف الخسارة النظري: ${price * 0.95:.2f}\n"
-            "━━━━━━━━━━━━━━\n"
-            f"📊 التقييم: {item['score']}/100\n"
-            f"📈 RSI: {item['rsi']:.1f}\n"
-            f"📦 الحجم: {item['volume_ratio']:.2f}x\n"
-            f"🕌 AAOIFI: {sharia_label(item.get('sharia', 'UNKNOWN'))}\n"
-            f"📌 {html.escape(item['rsi_label'])}\n"
-            f"🔎 {'اكتملت جميع شروط الدخول' if item['entry_allowed'] else 'انتظار - شروط الدخول غير مكتملة'}\n\n"
-            "<i>مستويات نظرية وليست ضماناً للنتيجة. لا يتم إرسال أوامر تداول فعلية.</i>"
-        )
 
-    result = send_message(
-        chat_id,
-        message,
-        recommendation_keyboard(symbol),
-        "HTML"
+def send_recommendation_card(chat_id, item, news_result=None):
+    """Send an Arabic, color-cued recommendation; ticker symbols stay unchanged."""
+    symbol = str(item.get("symbol") or "N/A").upper()
+    price = float(item.get("price") or 0)
+    is_strong = str(item.get("signal") or "").upper() == "STRONG BUY"
+    signal_label = "🟢 شراء قوي" if is_strong else "🟡 مراقبة وانتظار"
+    entry_label = "اكتملت شروط الدخول" if item.get("entry_allowed") else "انتظار — شروط الدخول غير مكتملة"
+    sharia = sharia_label(item.get("sharia", "UNKNOWN"))
+    technical_reason = str(item.get("rsi_label") or "لم تُسجل ملاحظة فنية إضافية")
+    news_text = format_market_context(symbol, news_result)
+    message = (
+        f"<b>{signal_label}</b>\n"
+        f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
+        "━━━━━━━━━━━━━━━━\n"
+        f"💵 <b>السعر الحالي:</b> ${price:.2f}\n"
+        f"🎯 <b>الهدف النظري (+10%):</b> ${price * 1.10:.2f}\n"
+        f"🛑 <b>وقف الخسارة (-5%):</b> ${price * 0.95:.2f}\n"
+        "━━━━━━━━━━━━━━━━\n"
+        f"📊 <b>التقييم:</b> {item.get('score', 0)}/100\n"
+        f"📈 <b>مؤشر القوة النسبية:</b> {float(item.get('rsi') or 0):.1f}\n"
+        f"📦 <b>حجم التداول مقارنة بالمتوسط:</b> {float(item.get('volume_ratio') or 0):.2f}x\n"
+        f"🕌 <b>التوافق الشرعي:</b> {html.escape(str(sharia))}\n"
+        f"🔎 <b>سبب التصنيف الفني:</b> {html.escape(technical_reason)}\n"
+        f"📌 <b>حالة الدخول:</b> {entry_label}\n"
+        "━━━━━━━━━━━━━━━━\n"
+        f"{html.escape(news_text)}\n\n"
+        "<i>تحليل ومتابعة فقط — لا يتم إرسال أوامر تداول فعلية.</i>"
     )
-    return bool(result and result.get("ok"))
+    image_sent = False
+    try:
+        image = create_swing_recommendation_image(item, news_result)
+        image_sent = send_telegram_photo(
+            image, f"{symbol} — {signal_label}", chat_id
+        )
+    except Exception:
+        logger.exception("Swing recommendation image creation failed for %s", symbol)
+    result = send_message(
+        chat_id, message, recommendation_keyboard(symbol), "HTML"
+    )
+    return bool(image_sent or (result and result.get("ok")))
 
 
 # ==========================================================
@@ -2138,12 +2203,13 @@ def scan_market():
 
 
 def send_scan_results(report, recommendations):
+    # One optional batch news lookup for the whole recommendation set.
+    symbols = [item.get("symbol") for item in recommendations if item.get("symbol")]
+    news_result = fetch_alpaca_news(symbols) if symbols else None
     for chat_id in list(chat_ids):
-
         send_message(chat_id, report)
-
         for item in recommendations:
-            send_recommendation_card(chat_id, item)
+            send_recommendation_card(chat_id, item, news_result)
 
 
 def run_scan_and_send():
@@ -2212,6 +2278,8 @@ def send_individual_analysis(chat_id, symbol):
         return
 
     sharia = check_sharia(symbol)
+    news_result = fetch_alpaca_news([symbol])
+    market_context_text = format_market_context(symbol, news_result)
     price = analysis["price"]
 
     if analysis["entry_allowed"] and sharia == "HALAL":
@@ -2253,6 +2321,7 @@ def send_individual_analysis(chat_id, symbol):
         f"🎯 القرار: <b>{decision}</b>\n"
         f"{levels}\n"
         f"🕌 AAOIFI: {sharia_label(sharia)}\n\n"
+        f"{html.escape(market_context_text)}\n\n"
         "<i>تحليل فني فقط؛ لا يتم إرسال أوامر تداول فعلية.</i>"
     )
 
