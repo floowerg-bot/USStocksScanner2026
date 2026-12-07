@@ -1488,10 +1488,10 @@ def format_intraday_recommendation_alerts(result):
     news_result = fetch_alpaca_news(symbols)
 
     lines = [
-        "🟢 INTRADAY BUY ALERTS",
+        "🟢 توصيات التداول اليومي",
         "━━━━━━━━━━━━━━━━",
         f"🕒 Time: {result.get('timestamp', 'N/A')}",
-        f"📌 Qualified recommendations: {len(opportunities)}",
+        f"📌 عدد التوصيات المؤهلة: {len(opportunities)}",
         "",
     ]
 
@@ -1503,8 +1503,8 @@ def format_intraday_recommendation_alerts(result):
         lines.append("")
 
     lines.extend([
-        "🔒 Analytical signals only | READ_ONLY",
-        "🚫 No trading orders are submitted.",
+        "🔒 إشارات تحليلية فقط | قراءة فقط",
+        "🚫 لا يتم إرسال أوامر تداول.",
     ])
     return "\n".join(lines)
 
