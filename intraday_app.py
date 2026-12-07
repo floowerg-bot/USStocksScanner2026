@@ -45,6 +45,7 @@ from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
 from market_context import fetch_alpaca_news, format_market_context
+from intraday_alert_images import is_ready_buy_image_candidate
 
 from intraday_engine import (
     scan_watchlist,
@@ -109,6 +110,8 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("intraday")
 
 scan_lock = threading.Lock()
+# Process-local deduplication: one successful ready-BUY image per symbol/session.
+sent_intraday_ready_image_alerts = set()
 ODR_BACKTEST_LOCK = threading.Lock()
 ODR_BACKTEST_JOBS = {}
 TWELVE_DATA_IBM_TEST_LOCK = threading.Lock()
@@ -1377,7 +1380,7 @@ def create_intraday_recommendation_image(item):
     entry = item.get("entry_price", levels.get("entry"))
     target = item.get("target_price", levels.get("target"))
     stop = item.get("stop_price", levels.get("stop_loss"))
-    width, height = 1080, 790
+    width, height = 1080, 830
     image = Image.new("RGB", (width, height), "#FFFFFF")
     draw = ImageDraw.Draw(image)
 
@@ -1428,7 +1431,8 @@ def create_intraday_recommendation_image(item):
     rtl(width-65, 515, f"التقييم: {display_value(item.get('score'))}/100", body_font)
     rtl(width-65, 560, f"مؤشر القوة النسبية: {display_value(item.get('rsi'))}", body_font)
     rtl(width-65, 605, f"VWAP: {display_price(item.get('vwap'))}  |  حجم التداول: {display_ratio(item.get('volume_ratio'))}", small_font)
-    rtl(width-65, 705, "تحليل فقط — لا يتم إرسال أوامر تداول", small_font, "#667085")
+    rtl(width-65, 680, "جاهزية التنفيذ: READY  |  بوابة المخاطر: PASS", body_font, "#168A50")
+    rtl(width-65, 755, "تحليل فقط — لا يتم إرسال أوامر تداول", small_font, "#667085")
 
     output = io.BytesIO()
     image.save(output, format="PNG", optimize=True)
@@ -1599,6 +1603,65 @@ def format_intraday_recommendation_alerts(result):
     return "\n".join(lines)
 
 
+def send_ready_intraday_recommendation_images(result):
+    """Send one image per fully approved BUY symbol per New York session."""
+    if not isinstance(result, dict):
+        return {"attempted": 0, "sent": 0, "skipped": 0}
+
+    rows = result.get("results", [])
+    if not isinstance(rows, list):
+        return {"attempted": 0, "sent": 0, "skipped": 0}
+
+    session_date = datetime.now(NEW_YORK).date().isoformat()
+    # Keep the in-memory dedupe set bounded to the current session.
+    sent_intraday_ready_image_alerts.difference_update(
+        key for key in tuple(sent_intraday_ready_image_alerts)
+        if key[0] != session_date
+    )
+
+    attempted = sent = skipped = 0
+    for item in rows:
+        if not isinstance(item, dict) or not is_ready_buy_image_candidate(item):
+            continue
+
+        symbol = str(item.get("symbol") or "").strip().upper()
+        if not symbol:
+            skipped += 1
+            continue
+
+        dedupe_key = (session_date, symbol)
+        if dedupe_key in sent_intraday_ready_image_alerts:
+            skipped += 1
+            continue
+
+        attempted += 1
+        signal = str(item.get("signal") or "BUY").upper().replace("_", " ")
+        try:
+            photo = create_intraday_recommendation_image(item)
+            delivered = send_telegram_photo(
+                photo,
+                f"{symbol} — {signal} | READY — RISK PASS | READ_ONLY",
+            )
+        except Exception:
+            logger.exception(
+                "Ready BUY recommendation image failed for %s", symbol
+            )
+            delivered = False
+
+        if delivered:
+            sent_intraday_ready_image_alerts.add(dedupe_key)
+            sent += 1
+        else:
+            logger.warning(
+                "Ready BUY image not delivered; it may retry on the next scan: %s",
+                symbol,
+            )
+
+    summary = {"attempted": attempted, "sent": sent, "skipped": skipped}
+    logger.info("Intraday ready BUY image delivery: %s", summary)
+    return summary
+
+
 # ==========================================================
 # SCAN
 # ==========================================================
@@ -1658,12 +1721,14 @@ def run_intraday_scan(source="automatic"):
         message = format_intraday_recommendation_alerts(result)
         telegram_sent = False
 
+        image_delivery = {"attempted": 0, "sent": 0, "skipped": 0}
         if message:
             telegram_sent = _send_intraday_report_text(message)
             logger.info(
                 "Intraday BUY alert delivery: %s",
                 {"sent": telegram_sent, "qualified_alerts": True},
             )
+            image_delivery = send_ready_intraday_recommendation_images(result)
         else:
             logger.info(
                 "No BUY or STRONG BUY recommendations; no Telegram alert sent."
@@ -1673,6 +1738,7 @@ def run_intraday_scan(source="automatic"):
             "success": True,
             "telegram_sent": telegram_sent,
             "recommendation_storage": recommendation_storage,
+            "image_delivery": image_delivery,
             "odr": odr_result,
             "result": result,
         }
