@@ -56,6 +56,24 @@ def qualifies_strong_strong_buy(item):
     )
 
 
+def should_send_strong_strong_buy_card(symbol, current_signal, last_signals):
+    """Detect entry into STRONG STRONG BUY using caller-owned state.
+
+    The caller records STRONG STRONG BUY only after Telegram confirms delivery,
+    allowing a failed send to retry on the next scan.
+    """
+    if not isinstance(last_signals, dict):
+        return False
+    symbol = str(symbol or "").strip().upper()
+    signal = str(current_signal or "").strip().upper()
+    if not symbol or not signal:
+        return False
+    previous = str(last_signals.get(symbol) or "").strip().upper()
+    if signal == "STRONG STRONG BUY":
+        return previous != "STRONG STRONG BUY"
+    last_signals[symbol] = signal
+    return False
+
 def promote_signal(item):
     """Return a copy promoted from any prior label when strict gates pass."""
     result = dict(item) if isinstance(item, dict) else {}
