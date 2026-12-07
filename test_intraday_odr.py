@@ -42,6 +42,37 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(result["status"],"WATCH")
         self.assertFalse(result["order_submitted"])
         self.assertEqual(result["direction"],"NONE")
+        self.assertIn("diagnostics", result)
+        self.assertEqual(result["diagnostics"]["entry_gate"], "BLOCKED")
+        self.assertIn(result["diagnostics"]["higher_low"], ("PASS", "WAIT"))
+        self.assertIn(result["diagnostics"]["vwap_reclaim"], ("PASS", "WAIT"))
+        self.assertIn(result["diagnostics"]["swing_high_break"], ("PASS", "WAIT"))
+        self.assertTrue(result["entry_blockers"])
+        self.assertFalse(result["execution_candidate"])
+
+    def test_vwap_reclaim_requires_cross_not_just_price_above_vwap(self):
+        def analyze(prices):
+            frame=make_bars(prices)
+            with patch.object(odr, "_atr", return_value=pd.Series([1.0]*len(frame), index=frame.index)), \
+                 patch.object(odr, "_rsi", return_value=pd.Series([55.0]*len(frame), index=frame.index)), \
+                 patch.object(odr, "_higher_low", return_value=(True, 99.0)), \
+                 patch.object(odr, "_ifvg", return_value=(False, None)):
+                return odr.analyze_odr(frame)
+
+        common=[100,99,99.1,99.2,99.3,99.4,99.45,99.5,99.55,99.6,
+                99.65,99.7,99.75,99.8,99.85,99.9,99.95,100,100.05,100.1]
+        crossed=analyze(common+[100.15,100.2,99.5,100.5])
+        self.assertEqual(crossed["diagnostics"]["vwap_reclaim"], "PASS")
+
+        already_above=analyze(common+[100.2,100.3,100.5,100.6])
+        self.assertGreater(already_above["last_price"], already_above["vwap"])
+        self.assertEqual(already_above["diagnostics"]["vwap_reclaim"], "WAIT")
+        crossed["symbol"] = "TEST"
+        alert = odr.format_odr_alert(crossed)
+        self.assertIn("HIGHER_LOW:", alert)
+        self.assertIn("VWAP_RECLAIM: PASS", alert)
+        self.assertIn("SWING_HIGH_BREAK:", alert)
+        self.assertIn("ENTRY_GATE:", alert)
 
     @patch("intraday_odr._headers", return_value={})
     @patch("intraday_odr.requests.get")
