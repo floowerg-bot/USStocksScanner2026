@@ -51,7 +51,12 @@ def _status(row):
         "EXPIRED": ("مفتوح عند الإغلاق", "#B7791F"),
     }.get(status, ("غير محدد", "#667085"))
     if row.get("risk_approved") is not True:
-        label = f"{label} | محجوب مخاطر"
+        label = {
+            "TARGET_HIT": "هدف محجوب",
+            "STOP_HIT": "وقف محجوب",
+            "ACTIVE": "نشط محجوب",
+            "EXPIRED": "منتهي محجوب",
+        }.get(status, "محجوب مخاطر")
         color = "#B7791F"
     return label, color
 
