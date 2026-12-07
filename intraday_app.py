@@ -44,6 +44,7 @@ from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
+from market_context import fetch_alpaca_news, format_market_context
 
 from intraday_engine import (
     scan_watchlist,
@@ -1473,6 +1474,10 @@ def format_intraday_recommendation_alerts(result):
     if not opportunities:
         return ""
 
+    # One optional batched news request per alert batch; never affects signal eligibility.
+    symbols = [item.get("symbol") for item in opportunities if item.get("symbol")]
+    news_result = fetch_alpaca_news(symbols)
+
     lines = [
         "🟢 INTRADAY BUY ALERTS",
         "━━━━━━━━━━━━━━━━",
@@ -1483,6 +1488,9 @@ def format_intraday_recommendation_alerts(result):
 
     for item in opportunities:
         lines.append(format_stock_card(item))
+        context_text = format_market_context(item.get("symbol", ""), news_result)
+        if context_text:
+            lines.append(context_text)
         lines.append("")
 
     lines.extend([
