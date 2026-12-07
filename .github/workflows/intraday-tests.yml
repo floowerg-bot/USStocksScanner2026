@@ -5,6 +5,8 @@ on:
   push:
     paths:
       - "intraday_app.py"
+      - "intraday_reports.py"
+      - "test_intraday_reports.py"
       - "intraday_ticker_input.py"
       - "test_intraday_ticker_input.py"
       - "intraday_signals.py"
@@ -31,6 +33,8 @@ on:
     paths:
       - "intraday_engine.py"
       - "intraday_app.py"
+      - "intraday_reports.py"
+      - "test_intraday_reports.py"
       - "intraday_ticker_input.py"
       - "test_intraday_ticker_input.py"
       - "test_intraday_daily_pnl_integration.py"
@@ -59,11 +63,12 @@ jobs:
 
       - name: Check Intraday app syntax
         run: |
-          python -m py_compile intraday_app.py intraday_tasks.py intraday_engine.py
+          python -m py_compile intraday_app.py intraday_tasks.py intraday_engine.py intraday_reports.py
 
       - name: Run Intraday tests
         run: |
           python -m unittest \
+            test_intraday_reports.py \
             test_intraday.py \
             test_intraday_state.py \
             test_intraday_runner.py \
