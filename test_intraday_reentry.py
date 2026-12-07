@@ -143,6 +143,8 @@ class ReentryTests(unittest.TestCase):
         with mock.patch(
             "intraday_recommendations.get_intraday_recommendations",
             return_value=[],
+        ), mock.patch.object(
+            reentry, "expire_stale_reentry_cycles", return_value={"expired": 0}
         ), mock.patch.object(reentry, "get_reentry_cycles", return_value=[]):
             result = reentry.scan_post_target_reentries(
                 now=pd.Timestamp("2026-12-02T16:00:00Z")
