@@ -44,6 +44,8 @@ from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
+from market_context import fetch_alpaca_news, format_market_context
+from intraday_alert_images import is_ready_buy_image_candidate
 
 from intraday_engine import (
     scan_watchlist,
@@ -108,6 +110,8 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("intraday")
 
 scan_lock = threading.Lock()
+# Process-local deduplication: one successful ready-BUY image per symbol/session.
+sent_intraday_ready_image_alerts = set()
 ODR_BACKTEST_LOCK = threading.Lock()
 ODR_BACKTEST_JOBS = {}
 TWELVE_DATA_IBM_TEST_LOCK = threading.Lock()
@@ -752,6 +756,7 @@ def handle_telegram_message(message):
         else parse_ticker_request(text)
     )
     if requested_ticker:
+        item = None
         try:
             analysis = scan_watchlist(symbols=[requested_ticker])
             results = analysis.get("results", []) if isinstance(analysis, dict) else []
@@ -775,6 +780,23 @@ def handle_telegram_message(message):
                 f"تعذر تحليل {requested_ticker} حالياً بسبب مشكلة في البيانات أو الخدمة.\n"
                 "Unable to analyze this ticker right now; please try again later."
             )
+        if item is not None:
+            try:
+                photo = create_intraday_recommendation_image(item)
+                photo_sent = send_telegram_photo(
+                    photo,
+                    f"{requested_ticker} — {str(item.get('signal') or 'تحليل')}",
+                    chat_id=chat_id,
+                )
+                logger.info(
+                    "Intraday individual analysis image delivery: %s",
+                    {"symbol": requested_ticker, "sent": photo_sent},
+                )
+            except Exception:
+                logger.exception(
+                    "Intraday individual analysis image creation failed for %s",
+                    requested_ticker,
+                )
         send_telegram_message(
             response_text,
             chat_id=chat_id,
@@ -886,56 +908,104 @@ def data_quality_summary(item):
 
 
 def format_stock_card(item):
-    symbol = item.get("symbol", "UNKNOWN")
-    signal = item.get("signal", "UNKNOWN")
-
+    """Arabic Intraday recommendation card with color-coded status markers."""
+    symbol = str(item.get("symbol") or "UNKNOWN").upper()
+    signal = str(item.get("signal") or "").upper().replace("_", " ")
+    signal_text = {
+        "STRONG BUY": "🟢 شراء قوي", "BUY": "🟢 شراء",
+        "WAIT": "🟡 انتظار", "AVOID": "🔴 تجنب",
+        "SELL": "🔴 مراجعة الخروج",
+    }.get(signal, "⚪ غير محدد")
     levels = item.get("trade_levels")
-
     if not isinstance(levels, dict):
         levels = {}
-
-    entry = item.get("entry_price")
-    if entry is None:
-        entry = levels.get("entry")
-
-    target = item.get("target_price")
-    if target is None:
-        target = levels.get("target")
-
-    stop = item.get("stop_price")
-    if stop is None:
-        stop = levels.get("stop_loss")
-
+    entry = item.get("entry_price", levels.get("entry"))
+    target = item.get("target_price", levels.get("target"))
+    stop = item.get("stop_price", levels.get("stop_loss"))
+    execution = str(execution_label(item) or "").upper()
+    execution_ar = {
+        "READY": "جاهز وفق بوابة المخاطر", "NOT READY": "غير جاهز",
+        "BLOCKED": "محجوب", "APPROVED": "مقبول",
+    }.get(execution, "قيد التحقق" if not execution else execution)
+    def yes_no(value):
+        return "نعم" if value is True else "لا" if value is False else "غير متاح"
+    trend = str(display_value(item.get("trend_15m")))
+    trend_ar = {"BULLISH": "صاعد", "BEARISH": "هابط", "NEUTRAL": "محايد"}.get(trend.upper(), trend)
+    reason_map = {
+        "OPENING_DIP_NOT_STABILISED": "هبوط الافتتاح لم يستقر بعد",
+        "HIGHER_LOW_PENDING": "تكوين قاع أعلى لم يتأكد",
+        "VWAP_RECLAIM_PENDING": "استعادة VWAP لم تتأكد",
+        "SWING_HIGH_BREAK_PENDING": "اختراق القمة السابقة لم يتأكد",
+        "MOMENTUM_NOT_CONFIRMED": "الزخم لم يتأكد",
+        "SCORE_BELOW_70": "التقييم أقل من الحد المطلوب",
+        "RISK_REWARD_BELOW_1_5": "العائد المتوقع مقابل المخاطرة أقل من 1.5",
+        "TRADE_LEVELS_INVALID": "مستويات الصفقة غير صالحة",
+    }
+    reason = str(item.get("reason") or "").strip()
+    reason = reason_map.get(reason, reason or "لم يُسجل سبب إضافي")
+    risk_check = item.get("risk_check")
+    risk_approved = (
+        risk_check.get("approved")
+        if isinstance(risk_check, dict)
+        else None
+    )
+    risk_gate_ar = (
+        "PASS" if risk_approved is True
+        else "BLOCKED" if risk_approved is False
+        else "غير متاحة"
+    )
+    risk_reason_map = {
+        "Valid session-start equity is unavailable": "رصيد بداية الجلسة غير متاح",
+        "Daily P/L is not verified for risk authorization": "الربح/الخسارة اليومية غير موثقة لاعتماد المخاطر",
+        "BUY entry timing is not confirmed": "توقيت الدخول لم يتأكد",
+        "Daily loss guard blocked": "حاجز الخسارة اليومية حجب الإشارة",
+        "Insufficient buying power or calculated size is zero": "القوة الشرائية غير كافية أو حجم الصفقة صفر",
+        "Actual position risk exceeds 0.5% limit": "مخاطرة حجم الصفقة تتجاوز حد 0.5%",
+    }
+    raw_risk_reasons = (
+        risk_check.get("reasons", [])
+        if isinstance(risk_check, dict)
+        else []
+    )
+    if isinstance(raw_risk_reasons, str):
+        raw_risk_reasons = [raw_risk_reasons]
+    if not isinstance(raw_risk_reasons, list):
+        raw_risk_reasons = []
+    risk_blockers = [
+        risk_reason_map.get(str(value), str(value))
+        for value in raw_risk_reasons
+        if value is not None and str(value).strip()
+    ]
     lines = [
         "━━━━━━━━━━━━━━━━",
         f"📌 {symbol}",
-        f"Signal: {signal_label(signal)}",
-        f"Direction: {display_value(item.get('direction'))}",
-        f"Score: {display_value(item.get('score'))}/100",
+        f"📍 التصنيف: {signal_text}",
+        f"🧭 الاتجاه: {trend_ar}",
+        f"📊 التقييم: {display_value(item.get('score'))}/100",
         "",
-        f"💵 Current Price: {display_price(item.get('price'))}",
-        f"🎯 Entry: {display_price(entry)}",
-        f"🏁 Target: {display_price(target)}",
-        f"🛑 Stop Loss: {display_price(stop)}",
+        f"💵 السعر الحالي: {display_price(item.get('price'))}",
+        f"🎯 منطقة الدخول: {display_price(entry)}",
+        f"🏁 الهدف: {display_price(target)}",
+        f"🛑 وقف الخسارة: {display_price(stop)}",
         "",
         f"📊 VWAP: {display_price(item.get('vwap'))}",
-        f"RSI: {display_value(item.get('rsi'))}",
-        f"ATR: {display_value(item.get('atr'))}",
-        f"Volume: {display_ratio(item.get('volume_ratio'))}",
-        f"15m Trend: {display_value(item.get('trend_15m'))}",
-        f"Trend Aligned: {display_value(item.get('trend_aligned'))}",
+        f"📈 مؤشر القوة النسبية: {display_value(item.get('rsi'))}",
+        f"📐 متوسط المدى الحقيقي: {display_value(item.get('atr'))}",
+        f"📦 حجم التداول: {display_ratio(item.get('volume_ratio'))}",
+        f"🕒 اتجاه 15 دقيقة: {trend_ar}",
+        f"🔗 توافق الاتجاهات: {yes_no(item.get('trend_aligned'))}",
         "",
-        f"Execution: {execution_label(item)}",
-        f"Entry Ready: {display_value(item.get('entry_ready'))}",
-        f"Status: {display_value(item.get('status'))}",
-        data_quality_summary(item),
+        f"🚦 جاهزية التنفيذ: {execution_ar}",
+        f"🛡 بوابة المخاطر: {risk_gate_ar}",
+        f"✅ شروط الدخول الفنية مكتملة: {yes_no(item.get('entry_ready'))}",
+        f"🛡 جودة البيانات: {html.escape(data_quality_summary(item))}",
+        f"📝 سبب التصنيف / الانتظار: {html.escape(reason)}",
     ]
-
-    reason = item.get("reason")
-
-    if reason:
-        lines.append(f"Reason: {reason}")
-
+    if risk_approved is not True and risk_blockers:
+        lines.append(
+            "⛔ سبب حجب المخاطر: "
+            + html.escape("، ".join(risk_blockers[:3])[:300])
+        )
     return "\n".join(lines)
 
 
@@ -1336,6 +1406,79 @@ def send_telegram_photo(photo, caption, chat_id=None):
         return False
 
 
+def create_intraday_recommendation_image(item):
+    """Create a mobile-friendly Arabic image card using actual scan values only."""
+    symbol = str(item.get("symbol") or "UNKNOWN").upper()
+    signal = str(item.get("signal") or "").upper().replace("_", " ")
+    signal_label = {
+        "STRONG BUY": "شراء قوي", "BUY": "شراء",
+        "WAIT": "انتظار", "AVOID": "تجنب", "SELL": "مراجعة الخروج",
+    }.get(signal, "غير محدد")
+    accent = "#168A50" if signal in ("BUY", "STRONG BUY") else "#B7791F" if signal == "WAIT" else "#D64545"
+    levels = item.get("trade_levels") if isinstance(item.get("trade_levels"), dict) else {}
+    entry = item.get("entry_price", levels.get("entry"))
+    target = item.get("target_price", levels.get("target"))
+    stop = item.get("stop_price", levels.get("stop_loss"))
+    width, height = 1080, 830
+    image = Image.new("RGB", (width, height), "#FFFFFF")
+    draw = ImageDraw.Draw(image)
+
+    def load_font(size, bold=False):
+        paths = (
+            ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+             "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"]
+            if bold else
+            ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+             "/usr/share/fonts/truetype/freefont/FreeSans.ttf"]
+        )
+        for path in paths:
+            if os.path.exists(path):
+                try:
+                    return ImageFont.truetype(path, size)
+                except OSError:
+                    continue
+        return ImageFont.load_default()
+
+    title_font = load_font(58, True)
+    heading_font = load_font(30, True)
+    body_font = load_font(25)
+    small_font = load_font(21)
+
+    def rtl(x, y, value, font, fill="#17212F"):
+        try:
+            draw.text((x, y), str(value), font=font, fill=fill, anchor="ra", direction="rtl")
+        except Exception:
+            draw.text((x, y), str(value), font=font, fill=fill, anchor="ra")
+
+    draw.rounded_rectangle((28, 28, width-28, 150), radius=28, fill="#F1F6FB")
+    rtl(width-65, 42, symbol, title_font)
+    rtl(width-65, 108, signal_label, heading_font, accent)
+
+    draw.rounded_rectangle((28, 175, width-28, 405), radius=26, fill="#F7F9FC")
+    price_rows = [
+        (width-75, "السعر الحالي", display_price(item.get("price")), "#17212F"),
+        (width-340, "منطقة الدخول", display_price(entry), "#1677C8"),
+        (width-605, "الهدف", display_price(target), "#168A50"),
+        (width-870, "وقف الخسارة", display_price(stop), "#D64545"),
+    ]
+    for x, label, value, color in price_rows:
+        rtl(x, 220, label, small_font, "#667085")
+        rtl(x, 285, value, heading_font, color)
+
+    draw.rounded_rectangle((28, 430, width-28, 665), radius=26, fill="#F7F9FC")
+    rtl(width-65, 455, "ملخص التحليل", heading_font, "#1677C8")
+    rtl(width-65, 515, f"التقييم: {display_value(item.get('score'))}/100", body_font)
+    rtl(width-65, 560, f"مؤشر القوة النسبية: {display_value(item.get('rsi'))}", body_font)
+    rtl(width-65, 605, f"VWAP: {display_price(item.get('vwap'))}  |  حجم التداول: {display_ratio(item.get('volume_ratio'))}", small_font)
+    rtl(width-65, 680, "جاهزية التنفيذ: READY  |  بوابة المخاطر: PASS", body_font, "#168A50")
+    rtl(width-65, 755, "تحليل فقط — لا يتم إرسال أوامر تداول", small_font, "#667085")
+
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    output.seek(0)
+    return output
+
+
 def send_telegram_message(
     message,
     chat_id=None,
@@ -1473,23 +1616,89 @@ def format_intraday_recommendation_alerts(result):
     if not opportunities:
         return ""
 
+    # One optional batched news request per alert batch; never affects signal eligibility.
+    symbols = [item.get("symbol") for item in opportunities if item.get("symbol")]
+    news_result = fetch_alpaca_news(symbols)
+
     lines = [
-        "🟢 INTRADAY BUY ALERTS",
+        "🟢 توصيات التداول اليومي",
         "━━━━━━━━━━━━━━━━",
         f"🕒 Time: {result.get('timestamp', 'N/A')}",
-        f"📌 Qualified recommendations: {len(opportunities)}",
+        f"📌 عدد التوصيات المؤهلة: {len(opportunities)}",
         "",
     ]
 
     for item in opportunities:
         lines.append(format_stock_card(item))
+        context_text = format_market_context(item.get("symbol", ""), news_result)
+        if context_text:
+            lines.append(context_text)
         lines.append("")
 
     lines.extend([
-        "🔒 Analytical signals only | READ_ONLY",
-        "🚫 No trading orders are submitted.",
+        "🔒 إشارات تحليلية فقط | قراءة فقط",
+        "🚫 لا يتم إرسال أوامر تداول.",
     ])
     return "\n".join(lines)
+
+
+def send_ready_intraday_recommendation_images(result):
+    """Send one image per fully approved BUY symbol per New York session."""
+    if not isinstance(result, dict):
+        return {"attempted": 0, "sent": 0, "skipped": 0}
+
+    rows = result.get("results", [])
+    if not isinstance(rows, list):
+        return {"attempted": 0, "sent": 0, "skipped": 0}
+
+    session_date = datetime.now(NEW_YORK).date().isoformat()
+    # Keep the in-memory dedupe set bounded to the current session.
+    sent_intraday_ready_image_alerts.difference_update(
+        key for key in tuple(sent_intraday_ready_image_alerts)
+        if key[0] != session_date
+    )
+
+    attempted = sent = skipped = 0
+    for item in rows:
+        if not isinstance(item, dict) or not is_ready_buy_image_candidate(item):
+            continue
+
+        symbol = str(item.get("symbol") or "").strip().upper()
+        if not symbol:
+            skipped += 1
+            continue
+
+        dedupe_key = (session_date, symbol)
+        if dedupe_key in sent_intraday_ready_image_alerts:
+            skipped += 1
+            continue
+
+        attempted += 1
+        signal = str(item.get("signal") or "BUY").upper().replace("_", " ")
+        try:
+            photo = create_intraday_recommendation_image(item)
+            delivered = send_telegram_photo(
+                photo,
+                f"{symbol} — {signal} | READY — RISK PASS | READ_ONLY",
+            )
+        except Exception:
+            logger.exception(
+                "Ready BUY recommendation image failed for %s", symbol
+            )
+            delivered = False
+
+        if delivered:
+            sent_intraday_ready_image_alerts.add(dedupe_key)
+            sent += 1
+        else:
+            logger.warning(
+                "Ready BUY image not delivered; it may retry on the next scan: %s",
+                symbol,
+            )
+
+    summary = {"attempted": attempted, "sent": sent, "skipped": skipped}
+    logger.info("Intraday ready BUY image delivery: %s", summary)
+    return summary
 
 
 # ==========================================================
@@ -1551,12 +1760,14 @@ def run_intraday_scan(source="automatic"):
         message = format_intraday_recommendation_alerts(result)
         telegram_sent = False
 
+        image_delivery = {"attempted": 0, "sent": 0, "skipped": 0}
         if message:
             telegram_sent = _send_intraday_report_text(message)
             logger.info(
                 "Intraday BUY alert delivery: %s",
                 {"sent": telegram_sent, "qualified_alerts": True},
             )
+            image_delivery = send_ready_intraday_recommendation_images(result)
         else:
             logger.info(
                 "No BUY or STRONG BUY recommendations; no Telegram alert sent."
@@ -1566,6 +1777,7 @@ def run_intraday_scan(source="automatic"):
             "success": True,
             "telegram_sent": telegram_sent,
             "recommendation_storage": recommendation_storage,
+            "image_delivery": image_delivery,
             "odr": odr_result,
             "result": result,
         }
