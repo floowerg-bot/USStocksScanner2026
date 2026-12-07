@@ -44,6 +44,7 @@ from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
+from intraday_reports import create_opening_report_image, create_closing_report_image
 
 from intraday_engine import (
     scan_watchlist,
@@ -2145,6 +2146,24 @@ def _send_intraday_report_text(message, max_chars=3800):
     return all(results)
 
 
+def send_intraday_opening_report():
+    """Send the first-session recommendation set as a portrait Telegram image."""
+    now = datetime.now(NEW_YORK)
+    if now.weekday() >= 5:
+        return {"success": False, "reason": "Weekend"}
+    session_date = now.date()
+    try:
+        recommendations = get_intraday_recommendations(session_date=session_date, limit=1000)
+        photo = create_opening_report_image(session_date.isoformat(), recommendations)
+        report_id = f"IN-{session_date.strftime('%Y%m%d')}-OPEN"
+        sent = send_telegram_photo(photo, caption=f"تقرير افتتاح السوق | {session_date} | {report_id}")
+        logger.info("Intraday opening report delivery: %s", {"session_date": str(session_date), "recommendations": len(recommendations), "photo_sent": sent, "report_id": report_id})
+        return {"success": bool(sent), "photo_sent": sent, "count": len(recommendations), "report_id": report_id}
+    except Exception as exc:
+        logger.exception("Intraday opening report failed.")
+        return {"success": False, "reason": str(exc)[:500]}
+
+
 def send_intraday_daily_report():
     """Finalize today's checked outcomes and send the daily Telegram report."""
     now = datetime.now(NEW_YORK)
@@ -2212,11 +2231,7 @@ def send_intraday_daily_report():
             logger.exception("Could not load daily recommendations for image.")
             image_recommendations = []
 
-        photo = create_intraday_daily_report_image(
-            summary,
-            finalized=finalized,
-            recommendations=image_recommendations,
-        )
+        photo = create_closing_report_image(session_date.isoformat(), image_recommendations)
         photo_sent = send_telegram_photo(
             photo,
             caption=f"INTRADAY DAILY PERFORMANCE | {session_date}",
@@ -2807,6 +2822,17 @@ def start_scheduler():
             max_instances=1,
             coalesce=True,
             misfire_grace_time=120,
+        )
+
+        # OPENING PORTRAIT REPORT: after the 09:55 opening scan
+        new_scheduler.add_job(
+            send_intraday_opening_report,
+            CronTrigger(day_of_week="mon-fri", hour=9, minute=56, timezone=NEW_YORK),
+            id="intraday_opening_portrait_report",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=180,
         )
 
         # DAILY OUTCOME REPORT: 16:15 NEW YORK TIME
