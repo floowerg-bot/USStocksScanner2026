@@ -96,7 +96,7 @@ class MarketContextTests(unittest.TestCase):
     def test_format_never_invents_signal(self):
         text = format_market_context("NVDA", {"status": "available", "by_symbol": {"NVDA": []}})
         self.assertIn("الرسم البياني:", text)
-        self.assertIn("SEC filings:", text)
+        self.assertIn("إفصاحات الشركة:", text)
         self.assertIn("NO_HEADLINES", text)
         self.assertNotIn("BUY", text)
 
