@@ -153,6 +153,51 @@ class ReentryTests(unittest.TestCase):
         self.assertEqual(result["orders_submitted"], 0)
         self.assertEqual(result["execution_mode"], "READ_ONLY")
 
+    def test_active_target_cycle_fetches_bars_and_persists_new_event(self):
+        cycle = {
+            "id": 91, "symbol": "IBM",
+            "started_at": pd.Timestamp("2026-12-02T15:00:00Z").to_pydatetime(),
+        }
+        expected = {
+            "event": "STRONG_STRONG_BUY",
+            "reason": "post-target confirmation",
+            "symbol_indicators": {"price": 250.0, "score": 95},
+            "bar_at": "2026-12-02T15:59:00+00:00",
+            "signal_at": "2026-12-02T16:00:00+00:00",
+            "execution_mode": "READ_ONLY",
+            "order_submitted": False,
+        }
+        frame = bars([100 + i * 0.02 for i in range(40)])
+        with mock.patch(
+            "intraday_recommendations.get_intraday_recommendations",
+            return_value=[],
+        ), mock.patch.object(
+            reentry, "expire_stale_reentry_cycles", return_value={"expired": 0}
+        ), mock.patch.object(
+            reentry, "get_reentry_cycles", return_value=[cycle]
+        ), mock.patch(
+            "intraday_engine.get_stock_bars", return_value=frame
+        ) as fetch, mock.patch(
+            "intraday_engine.remove_unclosed_candle", side_effect=lambda data, timeframe, now=None: data
+        ), mock.patch.object(
+            reentry, "evaluate_reentry", return_value=expected
+        ), mock.patch.object(
+            reentry, "record_reentry_event", return_value={"saved": True, "duplicate": False}
+        ) as save:
+            result = reentry.scan_post_target_reentries(
+                now=pd.Timestamp("2026-12-02T16:01:00Z")
+            )
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(save.call_count, 1)
+        self.assertEqual(result["checked_symbols"], ["IBM"])
+        self.assertEqual(result["alerts"][0]["event"], "STRONG_STRONG_BUY")
+        self.assertEqual(result["orders_submitted"], 0)
+        self.assertEqual(result["execution_mode"], "READ_ONLY")
+
+    def test_stale_cycle_expiry_rejects_invalid_age(self):
+        with self.assertRaises(ValueError):
+            reentry.expire_stale_reentry_cycles(max_age_days=0)
+
 
 if __name__ == "__main__":
     unittest.main()
