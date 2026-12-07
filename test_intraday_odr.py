@@ -42,6 +42,13 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(result["status"],"WATCH")
         self.assertFalse(result["order_submitted"])
         self.assertEqual(result["direction"],"NONE")
+        self.assertIn("diagnostics", result)
+        self.assertEqual(result["diagnostics"]["entry_gate"], "BLOCKED")
+        self.assertIn(result["diagnostics"]["higher_low"], ("PASS", "WAIT"))
+        self.assertIn(result["diagnostics"]["vwap_reclaim"], ("PASS", "WAIT"))
+        self.assertIn(result["diagnostics"]["swing_high_break"], ("PASS", "WAIT"))
+        self.assertTrue(result["entry_blockers"])
+        self.assertFalse(result["execution_candidate"])
 
     @patch("intraday_odr._headers", return_value={})
     @patch("intraday_odr.requests.get")
