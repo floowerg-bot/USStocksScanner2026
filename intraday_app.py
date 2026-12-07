@@ -44,6 +44,7 @@ from apscheduler.triggers.cron import CronTrigger
 from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
+from intraday_alert_controls import (initialize_alert_controls, get_preferences, set_show_indicators, filter_new_alerts, record_alerts_sent)
 from intraday_reports import create_opening_report_image, create_closing_report_image
 
 from intraday_engine import (
@@ -619,6 +620,46 @@ def handle_telegram_message(message):
         )
         return
 
+    if command == "/alerts":
+        parts = text.split(maxsplit=1)
+        mode = parts[1].strip().lower() if len(parts) > 1 else "status"
+        try:
+            default_show = str(chat_id) != str(TELEGRAM_OWNER_ID)
+            if mode in ("status", "settings"):
+                pref = get_preferences(chat_id, default_show_indicators=default_show)
+                current = "full" if pref["show_indicators"] else "compact"
+                response = f"إعداداتك الحالية: {current}\n/alerts compact — إخفاء المؤشرات\n/alerts full — إظهار المؤشرات"
+            elif mode in ("compact", "full"):
+                set_show_indicators(chat_id, mode == "full")
+                response = "تم حفظ العرض المختصر لحسابك." if mode == "compact" else "تم إظهار المؤشرات لحسابك."
+            else:
+                response = "استخدم /alerts compact أو /alerts full"
+        except Exception:
+            logger.exception("Telegram preferences operation failed.")
+            response = "تعذر الوصول إلى إعداداتك في Neon حالياً."
+        send_telegram_message(response, chat_id=chat_id, reply_markup=telegram_main_keyboard())
+        return
+
+    if command == "/details":
+        parts = text.split()
+        if len(parts) != 2:
+            send_telegram_message("استخدم: /details MSFT", chat_id=chat_id)
+            return
+        requested = parse_ticker_request(parts[1])
+        if not requested:
+            send_telegram_message("رمز السهم غير صالح.", chat_id=chat_id)
+            return
+        try:
+            analysis = scan_watchlist(symbols=[requested])
+            results = analysis.get("results", []) if isinstance(analysis, dict) else []
+            item = next((x for x in results if isinstance(x, dict) and str(x.get("symbol", "")).upper() == requested), None)
+            response = ("🔬 التحليل الكامل | " + requested + "\n━━━━━━━━━━━━━━━━\n" + format_stock_card(item, show_indicators=True) + "\n\n🔒 READ_ONLY — لا توجد أوامر تداول.") if item else f"تعذر استرجاع تفاصيل {requested} حالياً."
+        except Exception:
+            logger.exception("Manual details request failed for %s", requested)
+            response = f"تعذر استرجاع تفاصيل {requested} حالياً."
+        send_telegram_message(response, chat_id=chat_id, reply_markup=telegram_main_keyboard())
+        return
+
     if command == "/role":
         role = "OWNER" if str(chat_id) == TELEGRAM_OWNER_ID else "USER"
         send_telegram_message(
@@ -720,6 +761,16 @@ def handle_telegram_message(message):
     action = MENU_ITEMS.get(text)
 
     if action:
+        if action == "settings":
+            try:
+                default_show = str(chat_id) != str(TELEGRAM_OWNER_ID)
+                pref = get_preferences(chat_id, default_show_indicators=default_show)
+                mode = "مختصر" if not pref["show_indicators"] else "كامل"
+                response_text = f"⚙️ إعدادات العرض: {mode}\n/alerts compact — إخفاء المؤشرات\n/alerts full — إظهار المؤشرات\n/details MSFT — التحليل الكامل"
+            except Exception:
+                response_text = "تعذر قراءة إعدادات العرض حالياً."
+            send_telegram_message(response_text, chat_id=chat_id, reply_markup=telegram_main_keyboard())
+            return
         if action == "analyze":
             send_telegram_message(
                 menu_placeholder("analyze"),
@@ -746,7 +797,7 @@ def handle_telegram_message(message):
     # Known bot commands are excluded from ticker parsing.
     reserved_commands = {
         "/start", "/menu", "/help", "/health", "/role", "/testphoto",
-        "/odr_backtest", "/odr_status", "/twelvedata_ibm_test",
+        "/alerts", "/details", "/odr_backtest", "/odr_status", "/twelvedata_ibm_test",
     }
     requested_ticker = (
         None if command in reserved_commands
@@ -886,7 +937,7 @@ def data_quality_summary(item):
     return "🟢 Data quality: FRESH"
 
 
-def format_stock_card(item):
+def format_stock_card(item, show_indicators=True):
     symbol = item.get("symbol", "UNKNOWN")
     signal = item.get("signal", "UNKNOWN")
 
@@ -919,24 +970,26 @@ def format_stock_card(item):
         f"🏁 Target: {display_price(target)}",
         f"🛑 Stop Loss: {display_price(stop)}",
         "",
-        f"📊 VWAP: {display_price(item.get('vwap'))}",
-        f"RSI: {display_value(item.get('rsi'))}",
-        f"ATR: {display_value(item.get('atr'))}",
-        f"Volume: {display_ratio(item.get('volume_ratio'))}",
-        f"15m Trend: {display_value(item.get('trend_15m'))}",
-        f"Trend Aligned: {display_value(item.get('trend_aligned'))}",
         "",
-        f"Execution: {execution_label(item)}",
-        f"Entry Ready: {display_value(item.get('entry_ready'))}",
+        f"Risk Gate: {'🟢 PASS' if isinstance(item.get('risk_check'), dict) and item.get('risk_check', {}).get('approved') is True else '⏸ NOT READY'}",
+        f"Entry Ready: {'YES' if item.get('entry_ready') is True else 'NO'}",
+        f"Data Quality: {'FRESH' if isinstance(item.get('data_quality'), dict) and item.get('data_quality') and all(isinstance(v, dict) and v.get('valid') is True for v in item.get('data_quality', {}).values()) else 'CHECK'}",
         f"Status: {display_value(item.get('status'))}",
-        data_quality_summary(item),
     ]
 
+    if show_indicators:
+        lines.extend([
+            "",
+            f"📊 VWAP: {display_price(item.get('vwap'))}",
+            f"RSI: {display_value(item.get('rsi'))}",
+            f"ATR: {display_value(item.get('atr'))}",
+            f"Volume: {display_ratio(item.get('volume_ratio'))}",
+            f"15m Trend: {display_value(item.get('trend_15m'))}",
+            f"Trend Aligned: {display_value(item.get('trend_aligned'))}",
+        ])
     reason = item.get("reason")
-
-    if reason:
+    if reason and show_indicators:
         lines.append(f"Reason: {reason}")
-
     return "\n".join(lines)
 
 
@@ -1020,7 +1073,7 @@ def format_intraday_report(result, source="automatic"):
 
     if opportunities:
         for item in opportunities[:5]:
-            lines.append(format_stock_card(item))
+            lines.append(format_stock_card(item, show_indicators=show_indicators))
     else:
         lines.append("No qualified BUY opportunities in this scan.")
 
@@ -1443,7 +1496,7 @@ def persist_intraday_recommendations(scan_result):
         }
 
 
-def format_intraday_recommendation_alerts(result):
+def format_intraday_recommendation_alerts(result, opportunities_override=None, show_indicators=True):
     """Format text-only alerts for BUY and STRONG BUY recommendations."""
     if not isinstance(result, dict):
         return ""
@@ -1452,12 +1505,15 @@ def format_intraday_recommendation_alerts(result):
     if not isinstance(results, list):
         return ""
 
-    opportunities = [
-        item for item in results
-        if isinstance(item, dict)
-        and str(item.get("signal", "")).upper().strip()
-        in ("BUY", "STRONG BUY", "STRONG_BUY")
-    ]
+    opportunities = (
+        [item for item in opportunities_override if isinstance(item, dict)]
+        if opportunities_override is not None else [
+            item for item in results
+            if isinstance(item, dict)
+            and str(item.get("signal", "")).upper().strip()
+            in ("BUY", "STRONG BUY", "STRONG_BUY")
+        ]
+    )
 
     def sort_key(item):
         signal = str(item.get("signal", "")).upper().strip()
@@ -1549,19 +1605,32 @@ def run_intraday_scan(source="automatic"):
                 "Intraday outcome monitoring failed; scan delivery will continue."
             )
 
-        message = format_intraday_recommendation_alerts(result)
+        message = ""
         telegram_sent = False
-
+        alert_items = []
+        try:
+            scan_items = result.get("results", []) if isinstance(result, dict) else []
+            alert_items = filter_new_alerts(TELEGRAM_CHAT_ID, scan_items)
+            default_show = str(TELEGRAM_CHAT_ID) != str(TELEGRAM_OWNER_ID)
+            preferences = get_preferences(TELEGRAM_CHAT_ID, default_show_indicators=default_show)
+            message = format_intraday_recommendation_alerts(
+                result, opportunities_override=alert_items,
+                show_indicators=preferences["show_indicators"],
+            )
+        except Exception:
+            logger.exception("Durable alert filtering/preferences unavailable; suppressing BUY alerts (fail closed).")
+            alert_items = []
+            message = ""
         if message:
             telegram_sent = _send_intraday_report_text(message)
-            logger.info(
-                "Intraday BUY alert delivery: %s",
-                {"sent": telegram_sent, "qualified_alerts": True},
-            )
+            if telegram_sent:
+                try:
+                    record_alerts_sent(TELEGRAM_CHAT_ID, alert_items)
+                except Exception:
+                    logger.exception("Unable to persist sent Intraday alert state.")
+            logger.info("Intraday BUY alert delivery: %s", {"sent": telegram_sent, "qualified_alerts": len(alert_items)})
         else:
-            logger.info(
-                "No BUY or STRONG BUY recommendations; no Telegram alert sent."
-            )
+            logger.info("No new execution-ready BUY alert; duplicates/ineligible signals suppressed.")
 
         return {
             "success": True,
@@ -2891,17 +2960,14 @@ except Exception:
 
 try:
     recommendations_result = initialize_intraday_recommendations()
-    logger.info(
-        "Intraday recommendations initialization: %s",
-        recommendations_result,
-    )
-
+    logger.info("Intraday recommendations initialization: %s", recommendations_result)
 except Exception:
-    logger.exception(
-        "Intraday recommendations initialization failed. "
-        "Scanning can continue, but recommendation storage is unavailable."
-    )
+    logger.exception("Intraday recommendations initialization failed.")
 
+try:
+    logger.info("Intraday alert controls initialization: %s", initialize_alert_controls())
+except Exception:
+    logger.exception("Intraday alert controls initialization failed; alert delivery will fail closed.")
 
 register_telegram_webhook()
 
