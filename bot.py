@@ -1911,6 +1911,80 @@ def recommendation_keyboard(symbol):
     }
 
 
+def create_swing_recommendation_image(item, news_result=None):
+    """Create a single-stock Arabic recommendation card from actual scan values."""
+    symbol = str(item.get("symbol") or "N/A").upper()
+    price = float(item.get("price") or 0)
+    strong = str(item.get("signal") or "").upper() == "STRONG BUY"
+    accent = "#168A50" if strong else "#B7791F"
+    label = "شراء قوي" if strong else "مراقبة وانتظار"
+    target, stop = price * 1.10, price * 0.95
+    width, height = 1080, 760
+    image = Image.new("RGB", (width, height), "#FFFFFF")
+    draw = ImageDraw.Draw(image)
+
+    def load_font(size, bold=False):
+        path = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+                if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            return ImageFont.load_default()
+
+    title = load_font(58, True)
+    heading = load_font(30, True)
+    body = load_font(26)
+    small = load_font(21)
+
+    def rtl(x, y, value, font, fill="#17212F"):
+        try:
+            draw.text((x, y), str(value), font=font, fill=fill, anchor="ra", direction="rtl")
+        except Exception:
+            draw.text((x, y), str(value), font=font, fill=fill, anchor="ra")
+
+    draw.rounded_rectangle((28, 28, width-28, 150), radius=28, fill="#F1F6FB")
+    rtl(width-65, 45, symbol, title, "#17212F")
+    rtl(width-65, 112, label, heading, accent)
+    draw.rounded_rectangle((28, 175, width-28, 405), radius=26, fill="#F7F9FC")
+    cells = [
+        (width-80, "السعر الحالي", f"${price:.2f}", "#17212F"),
+        (width-340, "الهدف النظري", f"${target:.2f}", "#168A50"),
+        (width-600, "وقف الخسارة", f"${stop:.2f}", "#D64545"),
+        (width-860, "التقييم", f"{item.get('score', 0)}/100", "#1677C8"),
+    ]
+    for x, label_text, value, color in cells:
+        rtl(x, 215, label_text, small, "#667085")
+        rtl(x, 275, value, heading, color)
+    draw.rounded_rectangle((28, 430, width-28, 610), radius=26, fill="#F7F9FC")
+    rtl(width-65, 455, "ملخص التحليل الفني", heading, "#1677C8")
+    rtl(width-65, 515, f"مؤشر القوة النسبية: {float(item.get('rsi') or 0):.1f}", body)
+    rtl(width-65, 560, f"حجم التداول: {float(item.get('volume_ratio') or 0):.2f}x", body)
+    sharia = str(sharia_label(item.get("sharia", "UNKNOWN")))
+    rtl(width-65, 635, f"التوافق الشرعي: {sharia}", small, "#667085")
+    news_status = "الأخبار: غير متاحة"
+    try:
+        articles = (news_result or {}).get("by_symbol", {}).get(symbol, [])
+        if articles:
+            assessment = format_market_context(symbol, news_result)
+            if "إيجابية" in assessment:
+                news_status = "الأخبار: إيجابية"
+            elif "سلبية" in assessment:
+                news_status = "الأخبار: سلبية"
+            elif "متضاربة" in assessment:
+                news_status = "الأخبار: متضاربة"
+            else:
+                news_status = "الأخبار: غير محسومة"
+        elif (news_result or {}).get("status") == "available":
+            news_status = "الأخبار: لا توجد عناوين حديثة"
+    except Exception:
+        pass
+    rtl(width-65, 685, news_status, small, accent if "إيجابية" in news_status else "#667085")
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    output.seek(0)
+    return output
+
+
 def send_recommendation_card(chat_id, item, news_result=None):
     """Send an Arabic, color-cued recommendation; ticker symbols stay unchanged."""
     symbol = str(item.get("symbol") or "N/A").upper()
@@ -1939,10 +2013,18 @@ def send_recommendation_card(chat_id, item, news_result=None):
         f"{html.escape(news_text)}\n\n"
         "<i>تحليل ومتابعة فقط — لا يتم إرسال أوامر تداول فعلية.</i>"
     )
+    image_sent = False
+    try:
+        image = create_swing_recommendation_image(item, news_result)
+        image_sent = send_telegram_photo(
+            image, f"{symbol} — {signal_label}", chat_id
+        )
+    except Exception:
+        logger.exception("Swing recommendation image creation failed for %s", symbol)
     result = send_message(
         chat_id, message, recommendation_keyboard(symbol), "HTML"
     )
-    return bool(result and result.get("ok"))
+    return bool(image_sent or (result and result.get("ok")))
 
 
 # ==========================================================
