@@ -113,6 +113,46 @@ class ReentryTests(unittest.TestCase):
             )
         self.assertNotIn(result["event"], {"REENTRY_CONFIRMED", "STRONG_STRONG_BUY"})
 
+    def test_target_cycle_rejects_non_target_recommendation(self):
+        with self.assertRaises(ValueError):
+            reentry.start_post_target_cycle({
+                "id": 7, "symbol": "IBM", "status": "ACTIVE",
+                "target_hit_at": pd.Timestamp("2026-12-02T15:00:00Z").to_pydatetime(),
+            })
+
+    def test_target_cycle_requires_aware_target_timestamp(self):
+        with self.assertRaises(ValueError):
+            reentry.start_post_target_cycle({
+                "id": 7, "symbol": "IBM", "status": "TARGET_HIT",
+                "target_hit_at": pd.Timestamp("2026-12-02 10:00").to_pydatetime(),
+            })
+
+    def test_reentry_alert_discloses_read_only_and_no_orders(self):
+        message = reentry.format_reentry_alert({
+            "event": "STRONG_STRONG_BUY",
+            "symbol": "IBM",
+            "reason": "Exceptional post-target setup",
+            "symbol_indicators": {"price": 250, "rsi": 66, "relative_volume": 1.5, "vwap": 249, "score": 95},
+            "entry_price": 250, "stop_loss": 248, "target_price": 254, "risk_reward": 2,
+        })
+        self.assertIn("STRONG STRONG BUY RE-ENTRY", message)
+        self.assertIn("READ_ONLY", message)
+        self.assertIn("No orders submitted", message)
+
+    def test_target_cycle_orchestration_is_read_only_when_no_target_hits(self):
+        with mock.patch(
+            "intraday_recommendations.get_intraday_recommendations",
+            return_value=[],
+        ), mock.patch.object(reentry, "get_reentry_cycles", return_value=[]):
+            result = reentry.scan_post_target_reentries(
+                now=pd.Timestamp("2026-12-02T16:00:00Z")
+            )
+        self.assertTrue(result["success"])
+        self.assertEqual(result["cycles_created"], 0)
+        self.assertEqual(result["alerts"], [])
+        self.assertEqual(result["orders_submitted"], 0)
+        self.assertEqual(result["execution_mode"], "READ_ONLY")
+
 
 if __name__ == "__main__":
     unittest.main()
