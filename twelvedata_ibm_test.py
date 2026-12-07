@@ -147,10 +147,17 @@ def _coverage(frame):
     if frame.empty:
         return {"bars": 0, "sessions": 0, "span_days": 0}
     ny = frame.index.tz_convert(NY)
+    bars = int(len(frame))
+    sessions = int(pd.Index(ny.date).nunique())
+    span_days = int((frame.index[-1] - frame.index[0]).total_seconds() // 86400)
     return {
-        "bars": int(len(frame)),
-        "sessions": int(pd.Index(ny.date).nunique()),
-        "span_days": int((frame.index[-1] - frame.index[0]).total_seconds() // 86400),
+        "bars": bars,
+        "sessions": sessions,
+        "span_days": span_days,
+        "coverage_complete": sessions >= 100 and bars >= 30000 and span_days >= 150,
+        "minimum_sessions_required": 100,
+        "minimum_bars_required": 30000,
+        "minimum_span_days_required": 150,
     }
 
 
@@ -249,7 +256,11 @@ def run_ibm_source_comparison(now=None, progress_callback=None):
     comparison = compare_ibm_sources(alpaca, twelve)
     alpaca_coverage, twelve_coverage = _coverage(alpaca), _coverage(twelve)
     return {
-        "success": bool(len(alpaca) and len(twelve) and comparison["overlap_bars"]),
+        "success": bool(
+            alpaca_coverage.get("coverage_complete")
+            and twelve_coverage.get("coverage_complete")
+            and comparison["overlap_bars"]
+        ),
         "symbol": "IBM",
         "period_start": start.isoformat(),
         "period_end": end.isoformat(),
