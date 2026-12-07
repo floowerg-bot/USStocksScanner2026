@@ -162,7 +162,21 @@ def reconstruct_odr_backtest_report(requested_symbols, persisted_rows, feed=None
             sum(target_times) / len(target_times), 2
         ) if target_times else None,
         "confidence_breakdown": confidence,
-        "exit_variant_analysis": odr._merge_odr_exit_variant_summaries(per_symbol),
+        # Older durable rows may predate paired-exit persistence. Never render
+        # empty/default variant metrics as if they were measured results.
+        "exit_variant_analysis": (
+            odr._merge_odr_exit_variant_summaries(per_symbol)
+            if per_symbol and all(
+                isinstance(item.get("exit_variant_analysis"), dict)
+                and item.get("exit_variant_analysis")
+                for item in per_symbol
+            ) else {}
+        ),
+        "exit_variant_analysis_available": bool(per_symbol) and all(
+            isinstance(item.get("exit_variant_analysis"), dict)
+            and bool(item.get("exit_variant_analysis"))
+            for item in per_symbol
+        ),
         "slippage_bps_per_side": odr.SLIPPAGE_BPS,
         "fee_bps_per_side": odr.FEE_BPS,
         "per_symbol": per_symbol,
