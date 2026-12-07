@@ -210,18 +210,26 @@ def start_reentry_cycle(symbol, started_at=None, origin="POST_TARGET"):
         raise ValueError("Invalid cycle origin")
     with state._connect() as conn:
         with conn.cursor() as cur:
+            account_scope = state._account_scope()
+            session_date = stamp.tz_convert(NY).date()
+            # Serialize cycle numbering per account/symbol/session to avoid
+            # concurrent workers allocating the same cycle number.
+            lock_key = f"{account_scope}:{symbol}:{session_date.isoformat()}"
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock_key,))
             cur.execute(
-                f"SELECT COALESCE(MAX(cycle_no),0)+1 FROM {TABLE_CYCLES} WHERE account_scope=%s AND symbol=%s AND session_date=%s",
-                (state._account_scope(), symbol, stamp.tz_convert(NY).date()),
+                f"""SELECT COALESCE(MAX(cycle_no),0)+1 AS next_cycle_no
+                FROM {TABLE_CYCLES}
+                WHERE account_scope=%s AND symbol=%s AND session_date=%s""",
+                (account_scope, symbol, session_date),
             )
-            cycle_no = int(cur.fetchone()[0])
+            cycle_no = int(cur.fetchone()["next_cycle_no"])
             cur.execute(
                 f"""INSERT INTO {TABLE_CYCLES}
                 (account_scope,symbol,session_date,cycle_no,origin,started_at)
                 VALUES(%s,%s,%s,%s,%s,%s) RETURNING id""",
-                (state._account_scope(), symbol, stamp.tz_convert(NY).date(), cycle_no, origin, stamp.to_pydatetime()),
+                (account_scope, symbol, session_date, cycle_no, origin, stamp.to_pydatetime()),
             )
-            cycle_id = int(cur.fetchone()[0])
+            cycle_id = int(cur.fetchone()["id"])
     return {"cycle_id": cycle_id, "cycle_no": cycle_no, "symbol": symbol}
 
 
@@ -239,6 +247,12 @@ def record_reentry_event(cycle_id, result):
         raise ValueError("Valid price and timezone-aware bar/signal timestamps required")
     with state._connect() as conn:
         with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT id FROM {TABLE_CYCLES} WHERE id=%s AND account_scope=%s AND status='MONITORING'",
+                (int(cycle_id), state._account_scope()),
+            )
+            if cur.fetchone() is None:
+                raise LookupError("Monitoring re-entry cycle was not found for this account")
             cur.execute(
                 f"""INSERT INTO {TABLE_EVENTS}
                 (account_scope,cycle_id,event_type,bar_at,signal_at,price,score,payload)
