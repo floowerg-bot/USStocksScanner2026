@@ -1418,8 +1418,18 @@ def persist_intraday_recommendations(scan_result):
         }
 
     try:
+        # The existing recommendation table intentionally supports BUY and
+        # STRONG BUY only. Keep the exceptional tier as a Telegram presentation
+        # label while persisting it under its base STRONG BUY classification.
+        storage_results = [
+            ({**item, "signal": "STRONG BUY"}
+             if isinstance(item, dict)
+             and str(item.get("signal", "")).upper().strip() == "STRONG STRONG BUY"
+             else item)
+            for item in results
+        ]
         storage_result = save_intraday_recommendations(
-            results,
+            storage_results,
             scan_timestamp=scan_result.get("timestamp"),
         )
 
