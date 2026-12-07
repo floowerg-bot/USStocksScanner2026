@@ -2,6 +2,7 @@
 from datetime import datetime, time
 from io import BytesIO
 from math import isfinite
+from pathlib import Path
 from zoneinfo import ZoneInfo
 from PIL import Image, ImageDraw, ImageFont
 import qrcode
@@ -55,22 +56,29 @@ def _status(row):
     return label, color
 
 def _font(size, bold=False):
-    candidates = (
-        [
-            "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
-            "/usr/share/fonts/opentype/noto/NotoSansArabic-Bold.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        ]
-        if bold else
-        [
-            "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-            "/usr/share/fonts/opentype/noto/NotoSansArabic-Regular.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        ]
-    )
+    bundled = Path(__file__).resolve().parent / "assets" / "fonts" / "NotoSansArabic[wdth,wght].ttf"
+    candidates = [
+        str(bundled),
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
     for path in candidates:
         try:
-            return ImageFont.truetype(path, size)
+            face = ImageFont.truetype(path, size)
+            if bold and hasattr(face, "get_variation_axes"):
+                try:
+                    axes = face.get_variation_axes()
+                    values = [
+                        axis.get("maximum", axis.get("default", 400))
+                        if "weight" in str(axis.get("name", "")).lower()
+                        else axis.get("default", 100)
+                        for axis in axes
+                    ]
+                    face.set_variation_by_axes(values)
+                except (OSError, ValueError, AttributeError):
+                    pass
+            return face
         except OSError:
             continue
     return ImageFont.load_default()
