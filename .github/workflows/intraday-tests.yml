@@ -76,6 +76,7 @@ jobs:
           python -m unittest \
             test_intraday_alert_controls.py \
             test_intraday_reports.py \
+            test_intraday_report_archive.py \
             test_intraday.py \
             test_intraday_state.py \
             test_intraday_runner.py \
