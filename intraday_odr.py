@@ -189,9 +189,12 @@ def analyze_odr(data, now=None):
     no_new_low=float(df.Low.tail(3).min())>opening_low
     higher, pivot=_higher_low(df,li)
     typical=(df.High+df.Low+df.Close)/3
+    cumulative_volume=df.Volume.cumsum()
+    vwap_series=(typical*df.Volume).cumsum()/cumulative_volume.replace(0,float("nan"))
     vol=float(df.Volume.sum())
-    vwap=float((typical*df.Volume).sum()/vol) if vol>0 else None
-    vwap_reclaim=bool(vwap and close>vwap and float(df.Close.iloc[-2])<=vwap)
+    vwap=float(vwap_series.iloc[-1]) if vol>0 and pd.notna(vwap_series.iloc[-1]) else None
+    previous_vwap=float(vwap_series.iloc[-2]) if len(vwap_series)>1 and pd.notna(vwap_series.iloc[-2]) else None
+    vwap_reclaim=bool(vwap is not None and previous_vwap is not None and close>vwap and float(df.Close.iloc[-2])<=previous_vwap)
     swing=float(df.High.iloc[-6:-1].max())
     breakout=close>swing
     rnow=float(rsis.iloc[-1]) if pd.notna(rsis.iloc[-1]) else None
@@ -248,7 +251,7 @@ def analyze_odr(data, now=None):
         "opening_price":round(op,6),"opening_low":round(opening_low,6),"dip_pct":round(dip*100,4),
         "bars_after_low":bars_after,"higher_low":bool(higher),"latest_pivot_low":pivot,
         "last_price":round(close,6),"vwap":round(vwap,6) if vwap else None,
-        "vwap_reclaimed":bool(vwap_reclaim_confirmed),"vwap_above":bool(vwap and close>vwap),
+        "vwap_reclaimed":bool(vwap_reclaim_confirmed),"vwap_above":bool(vwap and close>vwap),\n        "previous_vwap":round(previous_vwap,6) if previous_vwap is not None else None,
         "swing_high":round(swing,6),"breakout":bool(breakout),
         "rsi":round(rnow,3) if rnow is not None else None,"momentum_up":momentum,
         "trend_bullish_5m":trend,"atr":round(atr,6),"ifvg_reclaimed":ifvg,"ifvg_zone":zone,
@@ -401,16 +404,15 @@ def format_odr_alert(obs):
     if obs.get("status")=="CONFIRMED":
         lines += ["Entry (analytical): "+str(obs.get("entry_price")),"Target (analytical): "+str(obs.get("target_price")),
                   "Stop (analytical): "+str(obs.get("stop_loss")),"Risk/Reward: "+str(obs.get("risk_reward"))+":1"]
-    else:
-        d=obs.get("diagnostics") or {}
-        lines += [
-          "HIGHER_LOW: "+str(d.get("higher_low","WAIT")),
-          "VWAP_RECLAIM: "+str(d.get("vwap_reclaim","WAIT")),
-          "SWING_HIGH_BREAK: "+str(d.get("swing_high_break","WAIT")),
-          "ENTRY_GATE: "+str(d.get("entry_gate","BLOCKED")),
-        ]
-        blockers=obs.get("entry_blockers") or []
-        if blockers: lines.append("BLOCKERS: "+", ".join(blockers))
+    d=obs.get("diagnostics") or {}
+    lines += [
+      "HIGHER_LOW: "+str(d.get("higher_low","WAIT")),
+      "VWAP_RECLAIM: "+str(d.get("vwap_reclaim","WAIT")),
+      "SWING_HIGH_BREAK: "+str(d.get("swing_high_break","WAIT")),
+      "ENTRY_GATE: "+str(d.get("entry_gate","BLOCKED")),
+    ]
+    blockers=obs.get("entry_blockers") or []
+    if blockers: lines.append("BLOCKERS: "+", ".join(blockers))
     lines += ["ODR is separate | Long-only | READ_ONLY","No orders submitted; hidden/institutional liquidity is not directly observed."]
     return "\n".join(lines)
 
