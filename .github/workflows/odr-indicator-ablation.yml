@@ -1,0 +1,44 @@
+name: ODR indicator ablation research
+on:
+  push:
+    branches: [research/odr-indicator-ablation-v1]
+    paths:
+      - "research/odr_indicator_ablation_v1.py"
+      - "research/run_odr_indicator_ablation.py"
+      - ".github/workflows/odr-indicator-ablation.yml"
+      - "intraday_odr.py"
+  workflow_dispatch:
+    inputs:
+      feed:
+        description: Historical Alpaca feed
+        required: true
+        default: sip
+        type: choice
+        options: [sip, iex]
+jobs:
+  six-month-ablation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip pandas requests
+      - name: Run isolated read-only six-month comparison
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ODR_RESEARCH_FEED: ${{ github.event.inputs.feed || 'sip' }}
+          ODR_BACKTEST_SLIPPAGE_BPS: "5"
+          ODR_BACKTEST_FEE_BPS: "0"
+        run: python -m research.run_odr_indicator_ablation
+      - name: Upload research report
+        uses: actions/upload-artifact@v4
+        with:
+          name: odr-indicator-ablation-${{ github.run_id }}
+          path: odr_indicator_ablation_report.json
+          if-no-files-found: error
+          retention-days: 30
