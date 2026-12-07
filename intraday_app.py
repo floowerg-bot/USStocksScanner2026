@@ -593,24 +593,62 @@ def handle_telegram_message(message):
             return
         try:
             task = get_task(job_id)
-            if not task or task.get("project") != "Intraday" or task.get("task_type") != "ODR_SIX_MONTH_BACKTEST":
+            rows = get_odr_backtest_symbols(job_id)
+            if task and (
+                task.get("project") != "Intraday"
+                or task.get("task_type") != "ODR_SIX_MONTH_BACKTEST"
+            ):
                 send_telegram_message("لم أعثر على مهمة ODR مطابقة لهذا الرقم المرجعي.", chat_id=chat_id)
                 return
-            rows = get_odr_backtest_symbols(job_id)
+            if not rows:
+                send_telegram_message("لا توجد نتائج أسهم محفوظة لهذا الرقم المرجعي.", chat_id=chat_id)
+                return
+
+            # Some historical jobs predate the durable task registry. In that
+            # case recover only the symbols actually persisted, and explicitly
+            # label the report as persisted-rows-only (the original requested
+            # universe cannot be independently verified).
+            if task:
+                requested_symbols = task.get("symbols") or []
+                feed = (
+                    (task.get("result_summary") or {}).get("feed")
+                    or (task.get("progress") or {}).get("feed")
+                )
+                task_status = task.get("status")
+                requested_source = "task_registry"
+            else:
+                requested_symbols = sorted({
+                    str(row.get("symbol") or "").strip().upper()
+                    for row in rows if str(row.get("symbol") or "").strip()
+                })
+                feed = next(
+                    (
+                        (row.get("coverage") or {}).get("feed")
+                        for row in rows if (row.get("coverage") or {}).get("feed")
+                    ),
+                    None,
+                )
+                task_status = "غير متوفر — المهمة أقدم من سجل المهام الدائم"
+                requested_source = "persisted_symbol_rows_only"
+
             report = reconstruct_odr_backtest_report(
-                task.get("symbols") or [],
+                requested_symbols,
                 rows,
-                feed=(task.get("result_summary") or {}).get("feed")
-                    or (task.get("progress") or {}).get("feed"),
+                feed=feed,
             )
+            if not task:
+                report["report_status"] = "RECOVERED_PERSISTED_ROWS_ONLY"
+                report["report_complete"] = False
+                report["success"] = False
             def pct(value):
                 return "N/A" if value is None else f"{float(value):.3f}%"
             lines = [
                 "📊 تقرير ODR المستعاد من النتائج المحفوظة",
                 "━━━━━━━━━━━━━━━━━━━━",
                 f"Job: {job_id}",
-                f"حالة سجل المهمة: {task.get('status')}",
+                f"حالة سجل المهمة: {task_status}",
                 f"حالة التقرير: {report['report_status']}",
+                f"مصدر قائمة الأسهم: {requested_source}",
                 f"الفترة: {report['period_days']} يوم | Feed: {report['feed'].upper()}",
                 f"الأسهم المحاسبة: {report['symbols_persisted']}/{report['symbols_requested']}",
                 f"تغطية مكتملة ومحاكاة: {report['symbols_backtested']}",
@@ -629,11 +667,22 @@ def handle_telegram_message(message):
                 "",
                 "تحليل سيناريوهات الخروج:",
             ]
-            for name, values in (report.get("exit_variant_analysis") or {}).items():
+            if report.get("exit_variant_analysis_available"):
+                for name, values in (report.get("exit_variant_analysis") or {}).items():
+                    lines.append(
+                        f"{name}: صفقات {values.get('trades', 0)} | أهداف {values.get('targets', 0)}"
+                        f" | وقف {values.get('stops', 0)} | عائد متوسط {pct(values.get('average_net_return_pct'))}"
+                        f" | Expectancy {pct(values.get('expectancy_resolved_pct'))}"
+                    )
+            else:
                 lines.append(
-                    f"{name}: صفقات {values.get('trades', 0)} | أهداف {values.get('targets', 0)}"
-                    f" | وقف {values.get('stops', 0)} | عائد متوسط {pct(values.get('average_net_return_pct'))}"
-                    f" | Expectancy {pct(values.get('expectancy_resolved_pct'))}"
+                    "سيناريوهات الخروج البديلة: غير محفوظة في السجلات الأصلية؛ "
+                    "لم تُختلق نتائج ولم يُعَد تشغيل المحاكاة."
+                )
+            if not task:
+                lines.append(
+                    "تنبيه: قائمة الأسهم مشتقة من الصفوف المحفوظة فقط؛ "
+                    "لا يمكن إثبات وجود رمز لم يُحفظ له أي صف."
                 )
             if report["coverage_errors"]:
                 lines.extend(["", "ملاحظات التغطية:"])
