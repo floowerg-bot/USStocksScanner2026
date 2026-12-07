@@ -65,7 +65,10 @@ def _render(title, session_date, report_id, rows, opening_only):
     sections = [("توصيات الافتتاح", opening)] if opening_only else [("توصيات الافتتاح", opening), ("توصيات أثناء الجلسة", intraday)]
     card_h = 190
     section_heights = [74 + max(1, len(items))*card_h + 18 for _, items in sections]
-    height = 360 + sum(section_heights) + 250
+    # Reserve enough room for the QR footer and its final caption line.
+    # The previous 250px footer estimate clipped the portrait canvas for
+    # opening reports with one recommendation (900x892), failing the test.
+    height = 360 + sum(section_heights) + 320
     image = Image.new("RGB", (WIDTH, height), "#FFFFFF")
     draw = ImageDraw.Draw(image)
     ink, muted, blue, green, red = "#17212F", "#667085", "#1677C8", "#168A50", "#D64545"
