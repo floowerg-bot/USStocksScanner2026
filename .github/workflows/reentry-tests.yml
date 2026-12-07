@@ -1,0 +1,17 @@
+name: Intraday re-entry tests
+on:
+  push:
+    branches: [feature/reentry-intelligence-v1]
+  pull_request:
+    branches: [intraday-production]
+jobs:
+  reentry-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip pandas requests "psycopg[binary]>=3.2,<4"
+      - run: python -m py_compile intraday_reentry.py intraday_state.py intraday_engine.py intraday_app.py test_intraday_reentry.py
+      - run: python -m unittest -v test_intraday_reentry.py
