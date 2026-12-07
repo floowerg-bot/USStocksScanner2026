@@ -380,7 +380,16 @@ def scan_post_target_reentries(now=None, fetch_bars=None):
     recommendations = get_intraday_recommendations(status="TARGET_HIT", limit=1000)
     created = []
     for row in recommendations:
-        if row.get("target_hit_at") is None:
+        hit_at = row.get("target_hit_at")
+        if isinstance(hit_at, str):
+            try:
+                hit_at = datetime.fromisoformat(hit_at.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+        if not isinstance(hit_at, datetime) or hit_at.tzinfo is None:
+            continue
+        # Re-entry monitoring is short-lived; old target hits are not revived.
+        if stamp - pd.Timestamp(hit_at).tz_convert("UTC") > pd.Timedelta(days=5):
             continue
         try:
             created.append(start_post_target_cycle(row))
@@ -388,6 +397,7 @@ def scan_post_target_reentries(now=None, fetch_bars=None):
             # A malformed historical record must not block other symbols.
             continue
 
+    expire_stale_reentry_cycles(now=stamp.to_pydatetime(), max_age_days=5)
     cycles = get_reentry_cycles(status="MONITORING", limit=500)
     if not cycles:
         return {
@@ -465,3 +475,22 @@ def format_reentry_alert(item):
         ])
     lines.extend(["Post-target cycle | Alpaca 1m closed bars", "READ_ONLY — No orders submitted"])
     return "\\n".join(lines)
+
+
+def expire_stale_reentry_cycles(now=None, max_age_days=5):
+    """Close abandoned monitoring cycles after a bounded calendar-time window."""
+    if isinstance(max_age_days, bool) or not isinstance(max_age_days, int) or not 1 <= max_age_days <= 30:
+        raise ValueError("max_age_days must be between 1 and 30")
+    stamp = pd.Timestamp(now or datetime.now(timezone.utc))
+    if stamp.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    cutoff = (stamp - pd.Timedelta(days=max_age_days)).to_pydatetime()
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""UPDATE {TABLE_CYCLES}
+                SET status='EXPIRED', ended_at=%s, updated_at=%s
+                WHERE account_scope=%s AND status='MONITORING' AND started_at < %s""",
+                (stamp.to_pydatetime(), stamp.to_pydatetime(), state._account_scope(), cutoff),
+            )
+            return {"expired": max(0, int(cur.rowcount or 0))}
