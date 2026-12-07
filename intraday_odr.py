@@ -207,11 +207,20 @@ def analyze_odr(data, now=None):
     total=float(recent.Volume.sum())
     absorption_proxy=bool(total>0 and down/total>=.55 and no_new_low and recovery)
     watch=bars_after>=3 and recovery and no_new_low
-    score=(15 if dip>=.005 else 10)+(20 if higher else 0)+(20 if vwap and close>vwap else 0)+(20 if breakout else 0)+(10 if momentum else 0)+(10 if trend else 0)+(5 if ifvg else 0)
+    # VWAP reclaim is a crossing event, not merely a last price above VWAP.
+    vwap_reclaim_confirmed=bool(vwap is not None and vwap_reclaim)
+    score=(15 if dip>=.005 else 10)+(20 if higher else 0)+(20 if vwap_reclaim_confirmed else 0)+(20 if breakout else 0)+(10 if momentum else 0)+(10 if trend else 0)+(5 if ifvg else 0)
     status="WATCH" if watch else "NO_SETUP"
     reason="Opening dip stabilised; waiting for confirmed reversal"
     entry=stop=target=rr=None
-    if watch and higher and vwap and close>vwap and breakout and momentum and score>=70:
+    blockers=[]
+    if not watch: blockers.append("OPENING_DIP_NOT_STABILISED")
+    if not higher: blockers.append("HIGHER_LOW_PENDING")
+    if not vwap_reclaim_confirmed: blockers.append("VWAP_RECLAIM_PENDING")
+    if not breakout: blockers.append("SWING_HIGH_BREAK_PENDING")
+    if not momentum: blockers.append("MOMENTUM_NOT_CONFIRMED")
+    if score<70: blockers.append("SCORE_BELOW_70")
+    if watch and higher and vwap_reclaim_confirmed and breakout and momentum and score>=70:
         entry=close
         reversal_low=min(pivot if pivot is not None else opening_low,float(df.Low.tail(3).min()))
         stop=reversal_low-.25*atr
@@ -220,20 +229,33 @@ def analyze_odr(data, now=None):
         if stop>0 and target and entry>stop:
             rr=(target-entry)/(entry-stop)
             if rr>=1.5:
-                status="CONFIRMED"; reason="Higher low + VWAP reclaim + swing breakout + improving momentum"
+                status="CONFIRMED"; reason="Higher low + VWAP reclaim cross + swing breakout + improving momentum"
             else:
                 entry=stop=target=rr=None
                 reason="Structure present but reward/risk below 1.5:1"
+                blockers.append("RISK_REWARD_BELOW_1_5")
+        else:
+            entry=stop=target=rr=None
+            blockers.append("TRADE_LEVELS_INVALID")
+    diagnostics={
+        "higher_low":"PASS" if higher else "WAIT",
+        "vwap_reclaim":"PASS" if vwap_reclaim_confirmed else "WAIT",
+        "swing_high_break":"PASS" if breakout else "WAIT",
+        "entry_gate":"PASS" if status=="CONFIRMED" else "BLOCKED",
+        "blockers":blockers,
+    }
     return {"status":status,"reason":reason,"timestamp":df.index[-1].isoformat(),
         "opening_price":round(op,6),"opening_low":round(opening_low,6),"dip_pct":round(dip*100,4),
         "bars_after_low":bars_after,"higher_low":bool(higher),"latest_pivot_low":pivot,
         "last_price":round(close,6),"vwap":round(vwap,6) if vwap else None,
-        "vwap_reclaimed":bool(vwap and close>vwap),"swing_high":round(swing,6),"breakout":bool(breakout),
+        "vwap_reclaimed":bool(vwap_reclaim_confirmed),"vwap_above":bool(vwap and close>vwap),
+        "swing_high":round(swing,6),"breakout":bool(breakout),
         "rsi":round(rnow,3) if rnow is not None else None,"momentum_up":momentum,
         "trend_bullish_5m":trend,"atr":round(atr,6),"ifvg_reclaimed":ifvg,"ifvg_zone":zone,
         "seller_absorption_estimate":absorption_proxy,
         "seller_absorption_note":"Price/volume proxy only; hidden liquidity and order-book absorption are not directly observed",
-        "score":score,"entry_price":round(entry,6) if entry else None,
+        "score":score,"diagnostics":diagnostics,"entry_blockers":blockers,
+        "entry_price":round(entry,6) if entry else None,
         "stop_loss":round(stop,6) if stop else None,"target_price":round(target,6) if target else None,
         "risk_reward":round(rr,3) if rr else None,"direction":"BUY" if status=="CONFIRMED" else "NONE",
         "order_submitted":False,"execution_candidate":False,"execution_mode":"READ_ONLY"}
@@ -379,7 +401,16 @@ def format_odr_alert(obs):
     if obs.get("status")=="CONFIRMED":
         lines += ["Entry (analytical): "+str(obs.get("entry_price")),"Target (analytical): "+str(obs.get("target_price")),
                   "Stop (analytical): "+str(obs.get("stop_loss")),"Risk/Reward: "+str(obs.get("risk_reward"))+":1"]
-    else: lines.append("Waiting for higher-low + VWAP reclaim + swing-high break.")
+    else:
+        d=obs.get("diagnostics") or {}
+        lines += [
+          "HIGHER_LOW: "+str(d.get("higher_low","WAIT")),
+          "VWAP_RECLAIM: "+str(d.get("vwap_reclaim","WAIT")),
+          "SWING_HIGH_BREAK: "+str(d.get("swing_high_break","WAIT")),
+          "ENTRY_GATE: "+str(d.get("entry_gate","BLOCKED")),
+        ]
+        blockers=obs.get("entry_blockers") or []
+        if blockers: lines.append("BLOCKERS: "+", ".join(blockers))
     lines += ["ODR is separate | Long-only | READ_ONLY","No orders submitted; hidden/institutional liquidity is not directly observed."]
     return "\n".join(lines)
 
