@@ -574,12 +574,32 @@ class ProductionScannerTests(unittest.TestCase):
         send_photo.assert_called_once()
 
 
+    def test_scheduled_market_scan_sends_report_and_recommendations(self):
+        original = bot.watch_schedule.copy()
+        bot.watch_schedule.clear()
+        today = pd.Timestamp.now(tz=bot.NY).date().isoformat()
+        recommendations = [{"symbol": "NVDA", "signal": "STRONG BUY"}]
+        try:
+            with (
+                patch.object(bot, "save_json", return_value=True),
+                patch.object(bot, "scan_market", return_value=("market scan report", recommendations)) as scan,
+                patch.object(bot, "send_scan_results", return_value=True) as deliver,
+            ):
+                self.assertTrue(bot.run_scheduled_market_scan(today))
+            scan.assert_called_once()
+            deliver.assert_called_once_with("market scan report", recommendations)
+            self.assertIn("market_scan_last_attempt_at", bot.watch_schedule)
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original)
+
     def test_scheduler_retries_watchlist_when_scan_returns_false(self):
         original = bot.watch_schedule.copy()
         bot.watch_schedule.clear()
         try:
             with (
                 patch.object(bot, "save_json", return_value=True),
+                patch.object(bot, "run_scheduled_market_scan", return_value=True) as market_scan,
                 patch.object(bot, "update_recommendation_prices") as update,
                 patch.object(bot, "check_watchlist_alerts", side_effect=[False, True]) as watch,
                 patch.object(bot, "send_daily_performance_report", return_value=True) as report,
@@ -593,6 +613,7 @@ class ProductionScannerTests(unittest.TestCase):
                 second = bot.run_scheduled_tasks("2026-12-07")
                 self.assertTrue(second)
 
+            market_scan.assert_called_once_with("2026-12-07")
             update.assert_called_once()
             self.assertEqual(watch.call_count, 2)
             report.assert_called_once()
@@ -687,6 +708,7 @@ class ProductionScannerTests(unittest.TestCase):
         try:
             with (
                 patch.object(bot, "save_json", return_value=True),
+                patch.object(bot, "run_scheduled_market_scan", return_value=True) as market_scan,
                 patch.object(bot, "update_recommendation_prices", side_effect=[RuntimeError("temporary"), 0]) as update,
                 patch.object(bot, "check_watchlist_alerts", return_value=True),
                 patch.object(bot, "send_daily_performance_report", return_value=True),
@@ -705,6 +727,7 @@ class ProductionScannerTests(unittest.TestCase):
         try:
             with (
                 patch.object(bot, "save_json", return_value=False),
+                patch.object(bot, "run_scheduled_market_scan", return_value=True),
                 patch.object(bot, "update_recommendation_prices", return_value=1),
                 patch.object(bot, "check_watchlist_alerts", return_value=False),
                 patch.object(bot, "send_daily_performance_report", return_value=False),
@@ -721,12 +744,14 @@ class ProductionScannerTests(unittest.TestCase):
         try:
             with (
                 patch.object(bot, "save_json", return_value=True),
+                patch.object(bot, "run_scheduled_market_scan", return_value=True) as market_scan,
                 patch.object(bot, "update_recommendation_prices", return_value=1) as update,
                 patch.object(bot, "check_watchlist_alerts", return_value=True) as watch,
                 patch.object(bot, "send_daily_performance_report", return_value=True) as report,
             ):
                 self.assertTrue(bot.run_scheduled_tasks("2026-12-10"))
                 self.assertTrue(bot.run_scheduled_tasks("2026-12-10"))
+            market_scan.assert_called_once_with("2026-12-10")
             update.assert_called_once()
             watch.assert_called_once()
             report.assert_called_once()
