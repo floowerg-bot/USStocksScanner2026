@@ -81,6 +81,7 @@ from intraday_tasks import (initialize_task_store, create_task, update_task_prog
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
+    finalize_intraday_recommendation_event_migration,
     get_intraday_recommendations,
     get_intraday_recommendation_summary,
     get_intraday_recommendation_rolling_summary,
@@ -133,6 +134,8 @@ scheduler = None
 scheduler_lock = threading.Lock()
 
 TELEGRAM_WEBHOOK_REGISTERED = False
+EVENT_MIGRATION_READY = False
+ROLLOUT_WARMUP_SECONDS = 75
 TELEGRAM_WEBHOOK_URL = (
     "https://intraday-engine.onrender.com/telegram/webhook"
 )
@@ -1678,6 +1681,17 @@ def run_odr_scan(source="scheduled"):
 
 def run_intraday_scan(source="automatic"):
 
+    if not EVENT_MIGRATION_READY:
+        logger.warning(
+            "Intraday scan held during zero-downtime rollout warm-up."
+        )
+        return {
+            "success": False,
+            "reason": "Startup migration warm-up is still in progress.",
+            "execution_mode": "READ_ONLY",
+            "orders_submitted": 0,
+        }
+
     if not scan_lock.acquire(blocking=False):
         logger.warning(
             "Scan skipped because another scan is already running."
@@ -3175,6 +3189,46 @@ def health():
 # SCHEDULER
 # ==========================================================
 
+def complete_startup_rollout():
+    """
+    Wait for Render's previous instance to drain, then finalize the
+    backward-incompatible recommendation index migration and resume jobs.
+    """
+    global EVENT_MIGRATION_READY
+
+    try:
+        migration = finalize_intraday_recommendation_event_migration()
+        if not isinstance(migration, dict) or not migration.get("success"):
+            raise RuntimeError("Recommendation event migration did not complete")
+
+        EVENT_MIGRATION_READY = True
+
+        if scheduler is not None and scheduler.running:
+            scheduler.resume()
+
+        logger.info(
+            "Intraday rollout warm-up completed; scheduler resumed. %s",
+            migration,
+        )
+    except Exception:
+        logger.exception(
+            "Intraday rollout warm-up failed; scheduled scans remain paused."
+        )
+
+
+def schedule_startup_rollout():
+    timer = threading.Timer(
+        ROLLOUT_WARMUP_SECONDS,
+        complete_startup_rollout,
+    )
+    timer.daemon = True
+    timer.start()
+    logger.info(
+        "Intraday scheduler rollout warm-up scheduled for %s seconds.",
+        ROLLOUT_WARMUP_SECONDS,
+    )
+
+
 def start_scheduler():
 
     global scheduler
@@ -3346,14 +3400,16 @@ def start_scheduler():
         )
 
         try:
-            new_scheduler.start()
+            new_scheduler.start(paused=True)
             scheduler = new_scheduler
 
             logger.info(
-                "Intraday scheduler started: "
-                "weekdays, every minute, 09:30-16:00 New York time."
+                "Intraday scheduler prepared in paused mode: "
+                "BUY scans every minute, ODR every five minutes, "
+                "weekdays 09:30-16:00 New York time."
             )
             log_scheduler_jobs(scheduler, logger)
+            schedule_startup_rollout()
 
         except Exception:
             logger.exception("Failed to start Intraday scheduler.")
@@ -3454,6 +3510,8 @@ if (
 
 if ENABLE_SCHEDULER:
     start_scheduler()
+else:
+    schedule_startup_rollout()
 
 
 if __name__ == "__main__":
