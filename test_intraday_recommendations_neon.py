@@ -149,17 +149,17 @@ def run_test():
             session_date=session_date,
         )
 
-        if summary["BUY"]["total"] != 2:
-            raise RuntimeError(f"BUY summary mismatch: {summary}")
+        if summary["BUY"]["total"] != 0 or summary["BUY"]["blocked"] != 2:
+            raise RuntimeError(f"BUY blocked-summary mismatch: {summary}")
 
-        if summary["STRONG BUY"]["total"] != 1:
-            raise RuntimeError(f"STRONG BUY summary mismatch: {summary}")
+        if summary["STRONG BUY"]["total"] != 0 or summary["STRONG BUY"]["blocked"] != 1:
+            raise RuntimeError(f"STRONG BUY blocked-summary mismatch: {summary}")
 
-        if summary["BUY"]["ACTIVE"] != 1:
-            raise RuntimeError(f"BUY active count mismatch: {summary}")
+        if summary["BUY"]["blocked_ACTIVE"] != 2:
+            raise RuntimeError(f"BUY blocked-active count mismatch: {summary}")
 
-        if summary["STRONG BUY"]["ACTIVE"] != 1:
-            raise RuntimeError(f"STRONG BUY active count mismatch: {summary}")
+        if summary["STRONG BUY"]["blocked_ACTIVE"] != 1:
+            raise RuntimeError(f"STRONG BUY blocked-active count mismatch: {summary}")
 
         print("PASS: BUY and STRONG BUY summaries separated")
 
