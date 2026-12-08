@@ -156,13 +156,6 @@ def initialize_intraday_recommendations():
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
-            UNIQUE (
-                account_scope,
-                session_date,
-                symbol,
-                signal
-            ),
-
             CHECK (stop_loss < entry_price),
             CHECK (target_price > entry_price)
         )
@@ -175,6 +168,24 @@ def initialize_intraday_recommendations():
         """
         ALTER TABLE intraday_recommendations
         ADD COLUMN IF NOT EXISTS realized_return_pct NUMERIC(12, 6)
+        """,
+
+        """
+        ALTER TABLE intraday_recommendations
+        DROP CONSTRAINT IF EXISTS
+        intraday_recommendations_account_scope_session_date_symbol_signal_key
+        """,
+
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS
+        idx_intraday_recommendations_alert_event
+        ON intraday_recommendations (
+            account_scope,
+            session_date,
+            symbol,
+            signal,
+            signal_at
+        )
         """,
         """
         CREATE INDEX IF NOT EXISTS
@@ -417,7 +428,8 @@ def save_intraday_recommendations(
             account_scope,
             session_date,
             symbol,
-            signal
+            signal,
+            signal_at
         )
         DO NOTHING
         RETURNING id
