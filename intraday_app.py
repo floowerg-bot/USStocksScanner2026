@@ -87,6 +87,7 @@ from intraday_recommendations import (
     get_intraday_recommendations,
     update_intraday_recommendation_outcomes,
     backfill_missing_intraday_outcome_metrics,
+    save_intraday_recommendation_deliveries,
 )
 
 
@@ -1458,6 +1459,69 @@ def send_telegram_message(
         return False
 
 
+def _send_intraday_alert_text(message, max_chars=3800):
+    """Send an alert and return Telegram message IDs for audit linkage."""
+    chunks = []
+    current = ""
+
+    for line in str(message).splitlines(keepends=True):
+        remaining = line
+        while remaining:
+            available = max_chars - len(current)
+            if available <= 0:
+                chunks.append(current)
+                current = ""
+                available = max_chars
+            piece = remaining[:available]
+            current += piece
+            remaining = remaining[len(piece):]
+            if len(current) >= max_chars:
+                chunks.append(current)
+                current = ""
+
+    if current:
+        chunks.append(current)
+    if not chunks:
+        chunks = [""]
+
+    message_ids = []
+    errors = []
+
+    for chunk in chunks:
+        try:
+            if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+                raise RuntimeError("Telegram bot token or chat ID is missing")
+            response = requests.post(
+                f"{TELEGRAM_API}/sendMessage",
+                json={
+                    "chat_id": str(TELEGRAM_CHAT_ID),
+                    "text": chunk,
+                },
+                timeout=15,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or payload.get("ok") is not True:
+                raise RuntimeError("Telegram API did not confirm message delivery")
+            result = payload.get("result")
+            message_id = result.get("message_id") if isinstance(result, dict) else None
+            if not isinstance(message_id, int):
+                raise RuntimeError("Telegram response omitted message_id")
+            message_ids.append(message_id)
+        except Exception as exc:
+            logger.exception("Intraday alert Telegram delivery failed.")
+            errors.append(str(exc)[:500])
+            break
+
+    return {
+        "sent": len(message_ids) == len(chunks),
+        "message_ids": message_ids,
+        "chunks_total": len(chunks),
+        "chunks_sent": len(message_ids),
+        "error": " | ".join(errors) if errors else None,
+    }
+
+
 # ==========================================================
 # INTRADAY RECOMMENDATION STORAGE
 # ==========================================================
@@ -1675,25 +1739,61 @@ def run_intraday_scan(source="automatic"):
             logger.exception("Durable alert filtering/preferences unavailable; suppressing BUY alerts (fail closed).")
             alert_items = []
             message = ""
+        telegram_delivery = {
+            "sent": False,
+            "message_ids": [],
+            "chunks_total": 0,
+            "chunks_sent": 0,
+            "error": None,
+        }
         if message:
             delivery_started = time.monotonic()
-            telegram_sent = _send_intraday_report_text(message)
+            telegram_delivery = _send_intraday_alert_text(message)
+            telegram_sent = bool(telegram_delivery.get("sent"))
             delivery_duration = round(time.monotonic() - delivery_started, 3)
-            if telegram_sent:
-                # Persist the exact newly-qualified alert snapshot, not every
-                # repeated scan. Later alerts become independent immutable rows.
+
+            # Persist only if Telegram confirmed at least one message. Every
+            # stored recommendation gets the exact Telegram message IDs.
+            if telegram_delivery.get("message_ids"):
                 recommendation_storage = persist_intraday_recommendations({
                     **result,
                     "results": alert_items,
                 })
-                try:
-                    record_alerts_sent(TELEGRAM_CHAT_ID, alert_items)
-                except Exception:
-                    logger.exception("Unable to persist sent Intraday alert state.")
+                if recommendation_storage.get("success"):
+                    try:
+                        save_intraday_recommendation_deliveries(
+                            recommendation_storage.get("recommendation_ids", []),
+                            TELEGRAM_CHAT_ID,
+                            telegram_delivery.get("message_ids", []),
+                            delivery_status=(
+                                "SENT" if telegram_sent else "PARTIAL"
+                            ),
+                            sent_at=datetime.now(NEW_YORK),
+                            error=telegram_delivery.get("error"),
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Unable to persist Telegram delivery linkage."
+                        )
+
+                    # Do not re-arm the same signal unless all chunks arrived.
+                    if telegram_sent:
+                        try:
+                            record_alerts_sent(TELEGRAM_CHAT_ID, alert_items)
+                        except Exception:
+                            logger.exception(
+                                "Unable to persist sent Intraday alert state."
+                            )
+                else:
+                    logger.error(
+                        "Telegram alert sent but recommendation persistence failed: %s",
+                        recommendation_storage,
+                    )
+
             logger.info(
                 "Intraday BUY alert delivery: %s",
                 {
-                    "sent": telegram_sent,
+                    **telegram_delivery,
                     "qualified_alerts": len(alert_items),
                     "delivery_seconds": delivery_duration,
                     "scan_seconds": result.get("scan_duration_seconds"),
@@ -1706,6 +1806,7 @@ def run_intraday_scan(source="automatic"):
         return {
             "success": True,
             "telegram_sent": telegram_sent,
+            "telegram_delivery": telegram_delivery,
             "recommendation_storage": recommendation_storage,
             "odr": odr_result,
             "result": result,
