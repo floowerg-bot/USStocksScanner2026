@@ -102,6 +102,30 @@ class TestOpeningSessionEntryTiming(unittest.TestCase):
         source = inspect.getsource(engine.analyze_stock)
         self.assertNotIn("if is_opening_range_period(now):", source)
 
+    def test_render_rollout_delays_scheduler_and_legacy_constraint_removal(self):
+        from pathlib import Path
+
+        app_source = Path(__file__).with_name("intraday_app.py").read_text()
+        recommendation_source = Path(__file__).with_name(
+            "intraday_recommendations.py"
+        ).read_text()
+
+        self.assertIn("new_scheduler.start(paused=True)", app_source)
+        self.assertIn("ROLLOUT_WARMUP_SECONDS = 75", app_source)
+        self.assertIn("if not EVENT_MIGRATION_READY:", app_source)
+        self.assertIn(
+            "def finalize_intraday_recommendation_event_migration",
+            recommendation_source,
+        )
+        self.assertNotIn(
+            "DROP CONSTRAINT IF EXISTS",
+            recommendation_source.split(
+                "def initialize_intraday_recommendations", 1
+            )[1].split(
+                "def finalize_intraday_recommendation_event_migration", 1
+            )[0],
+        )
+
     def test_orders_remain_read_only(self):
         source = inspect.getsource(engine)
         self.assertNotIn("requests.post(", source)
