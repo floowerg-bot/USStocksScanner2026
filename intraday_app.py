@@ -1761,47 +1761,50 @@ def run_intraday_scan(source="automatic"):
             "error": None,
         }
         if message:
+            # Commit immutable recommendation events BEFORE Telegram delivery.
+            # This guarantees every attempted alert has a durable local record.
+            recommendation_storage = persist_intraday_recommendations({
+                **result,
+                "results": alert_items,
+            })
+
+            if not recommendation_storage.get("success"):
+                raise RuntimeError(
+                    "Recommendation event persistence failed; Telegram send was withheld"
+                )
+
             delivery_started = time.monotonic()
             telegram_delivery = _send_intraday_alert_text(message)
             telegram_sent = bool(telegram_delivery.get("sent"))
             delivery_duration = round(time.monotonic() - delivery_started, 3)
 
-            # Persist only if Telegram confirmed at least one message. Every
-            # stored recommendation gets the exact Telegram message IDs.
-            if telegram_delivery.get("message_ids"):
-                recommendation_storage = persist_intraday_recommendations({
-                    **result,
-                    "results": alert_items,
-                })
-                if recommendation_storage.get("success"):
-                    try:
-                        save_intraday_recommendation_deliveries(
-                            recommendation_storage.get("recommendation_ids", []),
-                            TELEGRAM_CHAT_ID,
-                            telegram_delivery.get("message_ids", []),
-                            delivery_status=(
-                                "SENT" if telegram_sent else "PARTIAL"
-                            ),
-                            sent_at=datetime.now(NEW_YORK),
-                            error=telegram_delivery.get("error"),
+            # Persist actual Telegram response IDs and the final delivery state.
+            try:
+                message_ids = telegram_delivery.get("message_ids", [])
+                save_intraday_recommendation_deliveries(
+                    recommendation_storage.get("recommendation_ids", []),
+                    TELEGRAM_CHAT_ID,
+                    message_ids,
+                    delivery_status=(
+                        "SENT" if telegram_sent else (
+                            "PARTIAL" if message_ids else "FAILED"
                         )
-                    except Exception:
-                        logger.exception(
-                            "Unable to persist Telegram delivery linkage."
-                        )
+                    ),
+                    sent_at=datetime.now(NEW_YORK) if message_ids else None,
+                    error=telegram_delivery.get("error"),
+                )
+            except Exception:
+                logger.exception(
+                    "Unable to persist Telegram delivery linkage."
+                )
 
-                    # Do not re-arm the same signal unless all chunks arrived.
-                    if telegram_sent:
-                        try:
-                            record_alerts_sent(TELEGRAM_CHAT_ID, alert_items)
-                        except Exception:
-                            logger.exception(
-                                "Unable to persist sent Intraday alert state."
-                            )
-                else:
-                    logger.error(
-                        "Telegram alert sent but recommendation persistence failed: %s",
-                        recommendation_storage,
+            # Do not re-arm the same signal unless all chunks arrived.
+            if telegram_sent:
+                try:
+                    record_alerts_sent(TELEGRAM_CHAT_ID, alert_items)
+                except Exception:
+                    logger.exception(
+                        "Unable to persist sent Intraday alert state."
                     )
 
             logger.info(
