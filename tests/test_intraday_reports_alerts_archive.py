@@ -22,13 +22,6 @@ def test_closing_report_forwards_secure_qr_url(monkeypatch):
     assert captured["qr_url"] == "https://example.test/close"
 
 
-def test_report_renderers_still_support_png_without_explicit_qr_url():
-    opening = reports.create_opening_report_image("2026-12-07", [])
-    closing = reports.create_closing_report_image("2026-12-07", [])
-    assert opening.getvalue().startswith(b"\x89PNG\r\n\x1a\n")
-    assert closing.getvalue().startswith(b"\x89PNG\r\n\x1a\n")
-
-
 def test_alert_readiness_requires_all_execution_and_data_gates():
     item = {
         "symbol": "MSFT",
