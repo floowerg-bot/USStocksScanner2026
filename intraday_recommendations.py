@@ -173,6 +173,12 @@ def initialize_intraday_recommendations():
         """
         ALTER TABLE intraday_recommendations
         DROP CONSTRAINT IF EXISTS
+        intraday_recommendations_account_scope_session_date_symbol_signal_key
+        """,
+
+        """
+        ALTER TABLE intraday_recommendations
+        DROP CONSTRAINT IF EXISTS
         intraday_recommendations_account_scope_session_date_symbol__key
         """,
 
@@ -361,8 +367,9 @@ def save_intraday_recommendations(
     """
     Save eligible BUY and STRONG BUY recommendations.
 
-    Duplicate records for the same account, date, symbol
-    and signal type are ignored.
+    Each scan timestamp identifies an immutable alert event.
+    Repeated writes for the exact same scan event are ignored;
+    a later alert for the same symbol/signal is a separate event.
 
     Returns insertion statistics.
     """
