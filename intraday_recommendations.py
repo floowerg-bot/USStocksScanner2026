@@ -212,6 +212,29 @@ def initialize_intraday_recommendations():
             signal_at
         )
         """,
+
+        """
+        CREATE TABLE IF NOT EXISTS intraday_recommendation_deliveries (
+            id BIGSERIAL PRIMARY KEY,
+            recommendation_id BIGINT NOT NULL
+                REFERENCES intraday_recommendations(id) ON DELETE CASCADE,
+            chat_id TEXT NOT NULL,
+            telegram_message_ids TEXT NOT NULL DEFAULT '[]',
+            delivery_status TEXT NOT NULL
+                CHECK (delivery_status IN ('SENT', 'PARTIAL', 'FAILED')),
+            sent_at TIMESTAMPTZ,
+            error TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (recommendation_id, chat_id)
+        )
+        """,
+
+        """
+        CREATE INDEX IF NOT EXISTS
+        idx_intraday_recommendation_deliveries_chat_sent
+        ON intraday_recommendation_deliveries (chat_id, sent_at DESC)
+        """,
     ]
 
     with state._connect() as conn:
@@ -418,6 +441,7 @@ def save_intraday_recommendations(
 
     inserted = 0
     duplicates = 0
+    recommendation_ids = []
 
     if not prepared:
         return {
@@ -497,15 +521,120 @@ def save_intraday_recommendations(
 
                 if row:
                     inserted += 1
+                    recommendation_ids.append(int(row["id"]))
                 else:
                     duplicates += 1
+                    cur.execute(
+                        """
+                        SELECT id
+                        FROM intraday_recommendations
+                        WHERE account_scope = %s
+                          AND session_date = %s
+                          AND symbol = %s
+                          AND signal = %s
+                          AND signal_at = %s
+                        """,
+                        (
+                            account_scope,
+                            item["session_date"],
+                            item["symbol"],
+                            item["signal"],
+                            item["signal_at"],
+                        ),
+                    )
+                    existing = cur.fetchone()
+                    if existing:
+                        recommendation_ids.append(int(existing["id"]))
 
     return {
         "success": True,
         "inserted": inserted,
         "duplicates": duplicates,
         "rejected": len(results) - len(prepared),
+        "recommendation_ids": recommendation_ids,
     }
+
+
+def save_intraday_recommendation_deliveries(
+    recommendation_ids,
+    chat_id,
+    telegram_message_ids,
+    delivery_status="SENT",
+    sent_at=None,
+    error=None,
+):
+    """Persist Telegram delivery evidence for each recommendation event."""
+    ids = []
+    for value in recommendation_ids or []:
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            continue
+        if value > 0 and value not in ids:
+            ids.append(value)
+
+    if not ids:
+        return {"success": True, "saved": 0, "skipped": True}
+
+    chat_id = str(chat_id or "").strip()
+    if not chat_id:
+        raise ValueError("Telegram chat_id is required")
+
+    status = str(delivery_status or "").upper()
+    if status not in ("SENT", "PARTIAL", "FAILED"):
+        raise ValueError("Invalid Telegram delivery status")
+
+    message_ids = []
+    for value in telegram_message_ids or []:
+        try:
+            message_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if message_id > 0 and message_id not in message_ids:
+            message_ids.append(message_id)
+
+    timestamp = _normalize_timestamp(sent_at) if sent_at is not None else None
+    encoded_ids = json.dumps(message_ids)
+
+    sql = """
+        INSERT INTO intraday_recommendation_deliveries (
+            recommendation_id,
+            chat_id,
+            telegram_message_ids,
+            delivery_status,
+            sent_at,
+            error
+        )
+        VALUES (%s, %s, %s, %s, %s, %s)
+        ON CONFLICT (recommendation_id, chat_id)
+        DO UPDATE SET
+            telegram_message_ids = EXCLUDED.telegram_message_ids,
+            delivery_status = EXCLUDED.delivery_status,
+            sent_at = EXCLUDED.sent_at,
+            error = EXCLUDED.error,
+            updated_at = NOW()
+        RETURNING recommendation_id
+    """
+
+    saved = 0
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            for recommendation_id in ids:
+                cur.execute(
+                    sql,
+                    (
+                        recommendation_id,
+                        chat_id,
+                        encoded_ids,
+                        status,
+                        timestamp,
+                        str(error)[:1000] if error else None,
+                    ),
+                )
+                if cur.fetchone():
+                    saved += 1
+
+    return {"success": True, "saved": saved, "status": status}
 
 
 # ==========================================================
