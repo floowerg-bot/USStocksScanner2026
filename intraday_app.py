@@ -32,6 +32,7 @@ import json
 import logging
 import math
 import threading
+import time
 import uuid
 import hmac
 import io
@@ -1583,31 +1584,46 @@ def run_intraday_scan(source="automatic"):
     try:
         logger.info("Starting Intraday scan: %s", source)
 
-        # ODR runs independently from the existing signal scanner and risk gates.
+        # Keep ODR at its established five-minute cadence while the BUY
+        # entry scanner moves to one-minute cadence. Manual scans still run ODR.
+        run_odr_now = (
+            source != "automatic"
+            or datetime.now(NEW_YORK).minute % 5 == 0
+        )
         odr_result = {
             "success": False, "skipped": True,
-            "reason": "ODR scan has not run", "orders_submitted": 0,
+            "reason": (
+                "ODR five-minute cadence; next scheduled interval"
+                if not run_odr_now else "ODR scan has not run"
+            ),
+            "orders_submitted": 0,
+            "execution_mode": "READ_ONLY",
         }
-        try:
-            odr_result = scan_odr_market(DEFAULT_SYMBOLS)
-            odr_result["outcome_monitor"] = monitor_odr_outcomes()
-            for odr_alert in odr_result.get("alerts", []):
-                sent = _send_intraday_report_text(format_odr_alert(odr_alert))
-                logger.info(
-                    "ODR state alert delivery: %s",
-                    {"symbol": odr_alert.get("symbol"), "sent": sent},
-                )
-        except Exception as odr_exc:
-            logger.exception("Independent ODR scan failed; standard Intraday scan continues.")
-            odr_result = {
-                "success": False, "reason": str(odr_exc)[:500],
-                "orders_submitted": 0, "execution_mode": "READ_ONLY",
-            }
+        if run_odr_now:
+            try:
+                odr_result = scan_odr_market(DEFAULT_SYMBOLS)
+                odr_result["outcome_monitor"] = monitor_odr_outcomes()
+                for odr_alert in odr_result.get("alerts", []):
+                    sent = _send_intraday_report_text(format_odr_alert(odr_alert))
+                    logger.info(
+                        "ODR state alert delivery: %s",
+                        {"symbol": odr_alert.get("symbol"), "sent": sent},
+                    )
+            except Exception as odr_exc:
+                logger.exception("Independent ODR scan failed; standard Intraday scan continues.")
+                odr_result = {
+                    "success": False, "reason": str(odr_exc)[:500],
+                    "orders_submitted": 0, "execution_mode": "READ_ONLY",
+                }
 
         result = scan_watchlist()
-        recommendation_storage = (
-            persist_intraday_recommendations(result)
-        )
+        recommendation_storage = {
+            "success": True,
+            "inserted": 0,
+            "duplicates": 0,
+            "rejected": 0,
+            "reason": "No new Telegram alert has been delivered yet",
+        }
 
         try:
             monitor_result = monitor_intraday_recommendation_outcomes()
@@ -1637,13 +1653,30 @@ def run_intraday_scan(source="automatic"):
             alert_items = []
             message = ""
         if message:
+            delivery_started = time.monotonic()
             telegram_sent = _send_intraday_report_text(message)
+            delivery_duration = round(time.monotonic() - delivery_started, 3)
             if telegram_sent:
+                # Persist the exact newly-qualified alert snapshot, not every
+                # repeated scan. Later alerts become independent immutable rows.
+                recommendation_storage = persist_intraday_recommendations({
+                    **result,
+                    "results": alert_items,
+                })
                 try:
                     record_alerts_sent(TELEGRAM_CHAT_ID, alert_items)
                 except Exception:
                     logger.exception("Unable to persist sent Intraday alert state.")
-            logger.info("Intraday BUY alert delivery: %s", {"sent": telegram_sent, "qualified_alerts": len(alert_items)})
+            logger.info(
+                "Intraday BUY alert delivery: %s",
+                {
+                    "sent": telegram_sent,
+                    "qualified_alerts": len(alert_items),
+                    "delivery_seconds": delivery_duration,
+                    "scan_seconds": result.get("scan_duration_seconds"),
+                    "scan_timestamp": result.get("timestamp"),
+                },
+            )
         else:
             logger.info("No new execution-ready BUY alert; duplicates/ineligible signals suppressed.")
 
