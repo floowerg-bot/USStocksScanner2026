@@ -96,6 +96,45 @@ def run_test():
         print("PASS: Duplicate prevented")
         print("PASS: WAIT rejected")
 
+        recommendation_ids = saved.get("recommendation_ids", [])
+        if len(recommendation_ids) != 2:
+            raise RuntimeError(
+                f"Expected two distinct recommendation IDs, got {recommendation_ids}"
+            )
+
+        delivery = recommendations.save_intraday_recommendation_deliveries(
+            recommendation_ids,
+            chat_id="__test_telegram_chat__",
+            telegram_message_ids=[987654321],
+            delivery_status="SENT",
+            sent_at=timestamp,
+        )
+        if delivery.get("saved") != 2:
+            raise RuntimeError(f"Telegram delivery linkage failed: {delivery}")
+
+        with state._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT recommendation_id, telegram_message_ids, delivery_status
+                    FROM intraday_recommendation_deliveries
+                    WHERE chat_id = %s
+                    """,
+                    ("__test_telegram_chat__",),
+                )
+                delivery_rows = cur.fetchall()
+
+        if len(delivery_rows) != 2:
+            raise RuntimeError("Expected Telegram delivery evidence for both recommendations")
+        if any(
+            row["delivery_status"] != "SENT"
+            or "987654321" not in row["telegram_message_ids"]
+            for row in delivery_rows
+        ):
+            raise RuntimeError("Telegram message IDs were not linked to recommendation rows")
+
+        print("PASS: Telegram message IDs linked to recommendation IDs")
+
         # 3. A later alert for the same ticker and signal is a distinct event.
         from datetime import timedelta
         later_timestamp = timestamp.replace(second=0, microsecond=0) + timedelta(minutes=1)
@@ -114,6 +153,8 @@ def run_test():
         )
         if later_saved.get("inserted") != 1:
             raise RuntimeError(f"Expected a new later AAPL event, got {later_saved}")
+        if len(later_saved.get("recommendation_ids", [])) != 1:
+            raise RuntimeError("Later alert did not return its own recommendation ID")
         print("PASS: Later same-symbol/signal alert stored as a distinct event")
 
         # 4. Verify real database retrieval
