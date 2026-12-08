@@ -71,7 +71,7 @@ from intraday_odr import (
 )
 from twelvedata_ibm_test import run_ibm_source_comparison
 from intraday_state import initialize_intraday_state
-from intraday_tasks import initialize_task_store, create_task, update_task_progress, finish_task
+from intraday_tasks import (initialize_task_store, create_task, update_task_progress, finish_task, get_task_reference, get_task_by_reference)
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
@@ -102,6 +102,7 @@ TELEGRAM_WEBHOOK_SECRET = os.getenv(
 INTRADAY_SHARED_SECRET = os.getenv(
     "INTRADAY_SHARED_SECRET", ""
 )
+TASK_REGISTRY_SHARED_SECRET = os.getenv("TASK_REGISTRY_SHARED_SECRET", "").strip()
 
 ENABLE_SCHEDULER = (
     os.getenv("ENABLE_INTRADAY_SCHEDULER", "true").lower()
@@ -2602,6 +2603,68 @@ def archived_intraday_report_data(report_id):
         return jsonify({"success": False, "error": "Report archive is unavailable."}), 503
 
 
+@app.route("/tasks/external", methods=["POST"])
+def register_external_task():
+    """Register a completed companion-service task in the shared reference registry."""
+    if not TASK_REGISTRY_SHARED_SECRET:
+        return jsonify({"success": False, "error": "Task registry secret is not configured."}), 503
+    supplied = request.headers.get("X-Task-Registry-Secret", "")
+    if not hmac.compare_digest(supplied, TASK_REGISTRY_SHARED_SECRET):
+        return jsonify({"success": False, "error": "Unauthorized."}), 401
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"success": False, "error": "Invalid JSON body."}), 400
+    project = str(payload.get("project", "")).strip()
+    task_type = str(payload.get("task_type", "")).strip()
+    if project.lower() != "swing" or not task_type:
+        return jsonify({"success": False, "error": "Only named Swing tasks can be registered."}), 400
+    status = str(payload.get("status", "completed")).strip()
+    if status not in {"completed", "completed_with_coverage_gaps", "failed"}:
+        return jsonify({"success": False, "error": "Invalid terminal status."}), 400
+    task_id = uuid.uuid4().hex
+    symbols = payload.get("symbols", [])
+    if not isinstance(symbols, list):
+        return jsonify({"success": False, "error": "symbols must be a list."}), 400
+    try:
+        created = create_task(task_id, "Swing", task_type, symbols)
+        finish_task(
+            task_id, status,
+            result=payload.get("result") if isinstance(payload.get("result"), dict) else {},
+            error=payload.get("error"),
+        )
+        return jsonify({
+            "success": True,
+            "reference_code": created["reference_code"],
+            "project": "Swing",
+            "status": status,
+        }), 201
+    except Exception:
+        logger.exception("External Swing task registration failed.")
+        return jsonify({"success": False, "error": "Task registration failed."}), 500
+
+
+@app.route("/tasks/<reference_code>", methods=["GET"])
+def shared_task_lookup(reference_code):
+    """Protected lookup used by the companion service and reference retrieval workflow."""
+    if not TASK_REGISTRY_SHARED_SECRET:
+        return jsonify({"success": False, "error": "Task registry secret is not configured."}), 503
+    supplied = request.headers.get("X-Task-Registry-Secret", "")
+    if not hmac.compare_digest(supplied, TASK_REGISTRY_SHARED_SECRET):
+        return jsonify({"success": False, "error": "Unauthorized."}), 401
+    try:
+        task = get_task_by_reference(reference_code)
+        if task is None:
+            return jsonify({"success": False, "error": "Task reference not found."}), 404
+        return app.response_class(
+            json.dumps({"success": True, "task": task}, ensure_ascii=False, default=str),
+            mimetype="application/json",
+            headers={"Cache-Control": "private, no-store"},
+        )
+    except Exception:
+        logger.exception("Shared task lookup failed.")
+        return jsonify({"success": False, "error": "Task registry unavailable."}), 503
+
+
 @app.route("/intraday/scan", methods=["POST"])
 def manual_scan():
 
@@ -2767,12 +2830,13 @@ def _run_odr_backtest_job(job_id, symbols, feed):
             completion_scope = f"السهم: {symbols[0]}"
         else:
             completion_scope = "الأسهم: " + ", ".join(symbols)
+        reference_code = get_task_reference(job_id) or job_id
         send_telegram_message(
             "✅ اكتمل اختبار ODR التاريخي.\n"
             f"{completion_scope}\n"
             f"الحالة: {status}\n"
-            "الرقم المرجعي:\n"
-            f"<code>{job_id}</code>\n"
+            "رمز المهمة:\n"
+            f"<code>{reference_code}</code>\n"
             "📩 انسخ الرقم المرجعي وأرسله إلى ChatGPT لاسترجاع التقرير الكامل.\n"
             "🔒 محاكاة فقط — لا توجد أوامر تداول.",
             chat_id=TELEGRAM_CHAT_ID,
