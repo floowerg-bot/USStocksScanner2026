@@ -96,14 +96,34 @@ def run_test():
         print("PASS: Duplicate prevented")
         print("PASS: WAIT rejected")
 
-        # 3. Verify real database retrieval
+        # 3. A later alert for the same ticker and signal is a distinct event.
+        from datetime import timedelta
+        later_timestamp = timestamp.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        later_event = make_item("AAPL", "BUY")
+        later_event["price"] = 101.0
+        later_event["trade_levels"] = {
+            "valid": True,
+            "direction": "BUY",
+            "entry": 101.0,
+            "target": 111.0,
+            "stop_loss": 96.0,
+        }
+        later_saved = recommendations.save_intraday_recommendations(
+            [later_event],
+            scan_timestamp=later_timestamp,
+        )
+        if later_saved.get("inserted") != 1:
+            raise RuntimeError(f"Expected a new later AAPL event, got {later_saved}")
+        print("PASS: Later same-symbol/signal alert stored as a distinct event")
+
+        # 4. Verify real database retrieval
         rows = recommendations.get_intraday_recommendations(
             session_date=session_date,
             limit=100,
         )
 
-        if len(rows) != 2:
-            raise RuntimeError(f"Expected 2 database rows, got {len(rows)}")
+        if len(rows) != 3:
+            raise RuntimeError(f"Expected 3 database rows, got {len(rows)}")
 
         retrieved = {
             (row["symbol"], row["signal"])
@@ -118,14 +138,18 @@ def run_test():
         if retrieved != expected:
             raise RuntimeError(f"Retrieved records mismatch: {retrieved}")
 
-        print("PASS: Real recommendation records retrieved")
+        aapl_rows = [row for row in rows if row["symbol"] == "AAPL"]
+        if len(aapl_rows) != 2 or len({row["signal_at"] for row in aapl_rows}) != 2:
+            raise RuntimeError("Distinct AAPL alert event snapshots were not preserved")
 
-        # 4. Verify separate summary
+        print("PASS: Real recommendation event records retrieved")
+
+        # 5. Verify separate summary
         summary = recommendations.get_intraday_recommendation_summary(
             session_date=session_date,
         )
 
-        if summary["BUY"]["total"] != 1:
+        if summary["BUY"]["total"] != 2:
             raise RuntimeError(f"BUY summary mismatch: {summary}")
 
         if summary["STRONG BUY"]["total"] != 1:
