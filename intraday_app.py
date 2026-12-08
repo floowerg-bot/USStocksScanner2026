@@ -21,7 +21,8 @@ Adds:
 
 SCHEDULER:
 - Session baseline: 09:25 New York time
-- Market scans: every 5 minutes from 09:30 to 16:00
+- BUY entry scans: every minute from 09:30 to 16:00
+- ODR scans: every five minutes, independently
 - Weekdays only
 - No overlapping scans
 - Missed jobs are not accumulated
