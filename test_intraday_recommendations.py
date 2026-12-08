@@ -358,6 +358,20 @@ class TestIntradayRecommendations(unittest.TestCase):
     # DATABASE SAVE
     # ------------------------------------------------------
 
+    def test_finalize_migration_drops_legacy_daily_unique_constraint(self):
+        result = recommendations.finalize_intraday_recommendation_event_migration()
+
+        self.assertTrue(result["success"])
+        self.assertTrue(result["legacy_unique_constraint_removed"])
+        self.assertIn(
+            "DROP CONSTRAINT IF EXISTS",
+            self.database.last_query,
+        )
+        self.assertIn(
+            "intraday_recommendations_account_scope_session_date_symbol__key",
+            self.database.last_query,
+        )
+
     def test_save_buy_recommendation(self):
         item = self.valid_recommendation()
 
