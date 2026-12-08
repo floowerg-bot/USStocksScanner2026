@@ -122,6 +122,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("intraday")
 
 scan_lock = threading.Lock()
+odr_scan_lock = threading.Lock()
 ODR_BACKTEST_LOCK = threading.Lock()
 ODR_BACKTEST_JOBS = {}
 TWELVE_DATA_IBM_TEST_LOCK = threading.Lock()
@@ -1566,6 +1567,47 @@ def format_intraday_recommendation_alerts(result, opportunities_override=None, s
 
 
 # ==========================================================
+# INDEPENDENT ODR SCAN
+# ==========================================================
+
+
+def run_odr_scan(source="scheduled"):
+    """Run the independent ODR monitor without blocking BUY scan scheduling."""
+    if not odr_scan_lock.acquire(blocking=False):
+        logger.warning("ODR scan skipped because another ODR scan is running.")
+        return {
+            "success": False,
+            "skipped": True,
+            "reason": "An ODR scan is already running",
+            "orders_submitted": 0,
+            "execution_mode": "READ_ONLY",
+        }
+
+    try:
+        logger.info("Starting independent ODR scan: %s", source)
+        result = scan_odr_market(DEFAULT_SYMBOLS)
+        result["outcome_monitor"] = monitor_odr_outcomes()
+        for alert in result.get("alerts", []):
+            sent = _send_intraday_report_text(format_odr_alert(alert))
+            logger.info(
+                "ODR state alert delivery: %s",
+                {"symbol": alert.get("symbol"), "sent": sent},
+            )
+        return result
+    except Exception as exc:
+        logger.exception("Independent ODR scan failed.")
+        return {
+            "success": False,
+            "reason": str(exc)[:500],
+            "orders_submitted": 0,
+            "execution_mode": "READ_ONLY",
+        }
+    finally:
+        odr_scan_lock.release()
+
+
+
+# ==========================================================
 # SCAN
 # ==========================================================
 
@@ -1584,37 +1626,17 @@ def run_intraday_scan(source="automatic"):
     try:
         logger.info("Starting Intraday scan: %s", source)
 
-        # Keep ODR at its established five-minute cadence while the BUY
-        # entry scanner moves to one-minute cadence. Manual scans still run ODR.
-        run_odr_now = (
-            source != "automatic"
-            or datetime.now(NEW_YORK).minute % 5 == 0
-        )
+        # ODR runs on its own five-minute scheduler and lock so it cannot
+        # hold up the one-minute BUY entry scanner.
         odr_result = {
-            "success": False, "skipped": True,
-            "reason": (
-                "ODR five-minute cadence; next scheduled interval"
-                if not run_odr_now else "ODR scan has not run"
-            ),
+            "success": True,
+            "skipped": True,
+            "reason": "ODR is scheduled independently every five minutes",
             "orders_submitted": 0,
             "execution_mode": "READ_ONLY",
         }
-        if run_odr_now:
-            try:
-                odr_result = scan_odr_market(DEFAULT_SYMBOLS)
-                odr_result["outcome_monitor"] = monitor_odr_outcomes()
-                for odr_alert in odr_result.get("alerts", []):
-                    sent = _send_intraday_report_text(format_odr_alert(odr_alert))
-                    logger.info(
-                        "ODR state alert delivery: %s",
-                        {"symbol": odr_alert.get("symbol"), "sent": sent},
-                    )
-            except Exception as odr_exc:
-                logger.exception("Independent ODR scan failed; standard Intraday scan continues.")
-                odr_result = {
-                    "success": False, "reason": str(odr_exc)[:500],
-                    "orders_submitted": 0, "execution_mode": "READ_ONLY",
-                }
+        if source != "automatic":
+            odr_result = run_odr_scan(source=source)
 
         result = scan_watchlist()
         recommendation_storage = {
@@ -3120,6 +3142,56 @@ def start_scheduler():
             ),
             kwargs={"source": "automatic"},
             id="intraday_regular_scan",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
+                # ODR remains on its original five-minute cadence, independently
+        # from the higher-frequency BUY entry scan.
+        new_scheduler.add_job(
+            run_odr_scan,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour=9,
+                minute="30-55/5",
+                timezone=NEW_YORK,
+            ),
+            kwargs={"source": "scheduled"},
+            id="intraday_odr_opening_scan",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
+        new_scheduler.add_job(
+            run_odr_scan,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour="10-15",
+                minute="*/5",
+                timezone=NEW_YORK,
+            ),
+            kwargs={"source": "scheduled"},
+            id="intraday_odr_regular_scan",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
+        new_scheduler.add_job(
+            run_odr_scan,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour=16,
+                minute=0,
+                timezone=NEW_YORK,
+            ),
+            kwargs={"source": "scheduled"},
+            id="intraday_odr_final_scan",
             replace_existing=True,
             max_instances=1,
             coalesce=True,
