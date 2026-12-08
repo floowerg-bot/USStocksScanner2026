@@ -633,6 +633,25 @@ def save_odr_backtest_symbol(job_id, symbol, status, coverage=None, result=None)
     return True
 
 
+def _odr_backtest_record(row):
+    """Normalize psycopg dict_row and tuple_row results."""
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return {
+            "status": row.get("status"),
+            "coverage": row.get("coverage"),
+            "result": row.get("result"),
+            "updated_at": row.get("updated_at"),
+        }
+    return {
+        "status": row[0],
+        "coverage": row[1],
+        "result": row[2],
+        "updated_at": row[3],
+    }
+
+
 def get_odr_backtest_symbol(job_id, symbol):
     import intraday_state as state
     with state._connect() as conn:
@@ -640,7 +659,7 @@ def get_odr_backtest_symbol(job_id, symbol):
             cur.execute("SELECT status,coverage,result,updated_at FROM intraday_odr_backtest_symbols WHERE job_id=%s AND symbol=%s",
                         (str(job_id),str(symbol).upper()))
             row=cur.fetchone()
-    return None if not row else {"status":row[0],"coverage":row[1],"result":row[2],"updated_at":row[3]}
+    return _odr_backtest_record(row)
 
 
 def _merge_odr_exit_variant_summaries(per_symbol_results):
