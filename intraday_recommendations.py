@@ -177,12 +177,6 @@ def initialize_intraday_recommendations():
         """,
 
         """
-        ALTER TABLE intraday_recommendations
-        DROP CONSTRAINT IF EXISTS
-        intraday_recommendations_account_scope_session_date_symbol__key
-        """,
-
-        """
         CREATE UNIQUE INDEX IF NOT EXISTS
         idx_intraday_recommendations_alert_event
         ON intraday_recommendations (
@@ -249,6 +243,28 @@ def initialize_intraday_recommendations():
     return {
         "success": True,
         "table": TABLE_NAME,
+    }
+
+
+def finalize_intraday_recommendation_event_migration():
+    """
+    Remove the legacy daily symbol/signal uniqueness after the old app
+    instance has drained during a zero-downtime Render rollout.
+    """
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                ALTER TABLE intraday_recommendations
+                DROP CONSTRAINT IF EXISTS
+                intraday_recommendations_account_scope_session_date_symbol__key
+                """
+            )
+
+    logger.info("Intraday recommendation event migration finalized.")
+    return {
+        "success": True,
+        "legacy_unique_constraint_removed": True,
     }
 
 
