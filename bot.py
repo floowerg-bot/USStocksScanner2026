@@ -2140,17 +2140,33 @@ def scan_market():
 
 
 def send_scan_results(report, recommendations):
-    for chat_id in list(chat_ids):
+    """Deliver one market-scan report and its recommendation cards to all chats."""
+    if not chat_ids:
+        logger.warning("Market scan results not sent: no registered Telegram chats.")
+        return False
 
-        send_message(chat_id, report)
+    complete = True
+    for chat_id in list(chat_ids):
+        report_result = send_message(chat_id, report)
+        if not report_result or not report_result.get("ok"):
+            complete = False
+            logger.warning("Market scan report delivery failed for chat %s", chat_id)
+            continue
 
         for item in recommendations:
-            send_recommendation_card(chat_id, item)
+            if not send_recommendation_card(chat_id, item):
+                complete = False
+                logger.warning(
+                    "Market scan recommendation delivery failed: chat=%s symbol=%s",
+                    chat_id, item.get("symbol")
+                )
+
+    return complete
 
 
 def run_scan_and_send():
     report, recommendations = scan_market()
-    send_scan_results(report, recommendations)
+    return send_scan_results(report, recommendations)
 
 
 # ==========================================================
@@ -3458,11 +3474,66 @@ def _run_scheduled_task(marker, today, callback, success_check):
     return True
 
 
+def run_scheduled_market_scan(today):
+    """
+    Run the full Nasdaq-100 + Dow Jones scan after the US market close.
+    Failed scans/deliveries remain retryable, but attempts are throttled to
+    avoid repeatedly hitting market-data providers during an outage.
+    """
+    now = datetime.now(NY)
+    last_attempt_value = watch_schedule.get("market_scan_last_attempt_at")
+    if last_attempt_value:
+        try:
+            last_attempt = pd.Timestamp(last_attempt_value)
+            if last_attempt.tzinfo is None:
+                last_attempt = last_attempt.tz_localize("UTC")
+            last_attempt = last_attempt.tz_convert(NY)
+            if (
+                last_attempt.date().isoformat() == today
+                and now - last_attempt.to_pydatetime() < timedelta(minutes=30)
+            ):
+                return False
+        except Exception:
+            logger.warning("Invalid market scan retry timestamp; allowing a new attempt.")
+
+    previous_attempt = watch_schedule.get("market_scan_last_attempt_at")
+    watch_schedule["market_scan_last_attempt_at"] = now.isoformat()
+    if not save_json(WATCH_SCHEDULE_FILE, watch_schedule):
+        if previous_attempt is None:
+            watch_schedule.pop("market_scan_last_attempt_at", None)
+        else:
+            watch_schedule["market_scan_last_attempt_at"] = previous_attempt
+        logger.error("Could not persist market scan attempt timestamp.")
+        return False
+
+    report, recommendations = scan_market()
+    if (
+        report.startswith("⚠️ فحص السوق غير مكتمل")
+        or report.startswith("❌ حدث خطأ")
+        or report.startswith("⏳")
+    ):
+        logger.warning("Scheduled market scan not complete; retry will be throttled.")
+        return False
+
+    delivered = send_scan_results(report, recommendations)
+    logger.info(
+        "Scheduled Swing market scan: delivered=%s recommendations=%s date=%s",
+        delivered, len(recommendations), today
+    )
+    return delivered
+
+
 def run_scheduled_tasks(today):
     """
     Run each daily task independently and persist its completion only after
     successful execution. Failed or busy tasks remain eligible for retry.
     """
+    market_scan_ok = _run_scheduled_task(
+        "market_scan_date",
+        today,
+        lambda: run_scheduled_market_scan(today),
+        lambda result: result is True,
+    )
     recommendation_ok = _run_scheduled_task(
         "recommendation_update_date",
         today,
@@ -3482,7 +3553,7 @@ def run_scheduled_tasks(today):
         lambda result: result is True,
     )
 
-    all_complete = recommendation_ok and watchlist_ok and report_ok
+    all_complete = market_scan_ok and recommendation_ok and watchlist_ok and report_ok
     if all_complete and watch_schedule.get("last_run_date") != today:
         previous = watch_schedule.get("last_run_date")
         watch_schedule["last_run_date"] = today
