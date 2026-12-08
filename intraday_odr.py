@@ -1,5 +1,6 @@
 """Independent ODR Opening Dip Reversal engine. Long-only, READ_ONLY, separate storage."""
 import json, logging, math, os, time
+from collections.abc import Mapping
 from datetime import datetime, timedelta, time as dt_time
 from zoneinfo import ZoneInfo
 import pandas as pd
@@ -35,6 +36,14 @@ def _ny(value=None):
     if not isinstance(value, datetime) or value.tzinfo is None:
         raise ValueError("Timezone-aware datetime required")
     return value.astimezone(NY)
+
+
+def _odr_signal_start(signal_at):
+    """Normalize DB timestamp values (datetime or ISO string) before adding one minute."""
+    parsed = pd.Timestamp(signal_at)
+    if pd.isna(parsed) or parsed.tzinfo is None:
+        raise ValueError("Timezone-aware ODR signal_at timestamp required")
+    return parsed.tz_convert("UTC") + pd.Timedelta(minutes=1)
 
 
 def _headers():
@@ -301,11 +310,20 @@ def initialize_odr_storage():
     return {"success":True,"table":TABLE}
 
 
-def _previous_odr_status(row):
-    """Read status from psycopg tuple_row or dict_row results."""
+def _odr_row_to_dict(row, columns):
+    """Normalize psycopg tuple rows and mapping rows without assuming numeric keys."""
     if row is None:
         return None
-    if isinstance(row, dict):
+    if isinstance(row, Mapping):
+        return dict(row)
+    return dict(zip(columns, row))
+
+
+def _previous_odr_status(row):
+    """Read status from psycopg tuple_row or any Mapping row."""
+    if row is None:
+        return None
+    if isinstance(row, Mapping):
         return row.get("status")
     try:
         return row[0]
@@ -355,7 +373,7 @@ def get_odr_observations(session_date=None, limit=100):
             else:
                 cur.execute("SELECT session_date,symbol,status,observed_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,exit_price,realized_return_pct,metrics FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s ORDER BY observed_at DESC LIMIT %s",(state._account_scope(),session_date,int(limit)))
             rows=cur.fetchall()
-    return [dict(zip(columns,row)) for row in rows]
+    return [_odr_row_to_dict(row, columns) for row in rows]
 
 
 def monitor_odr_outcomes(now=None):
@@ -372,9 +390,19 @@ def monitor_odr_outcomes(now=None):
             cur.execute("SELECT symbol,entry_price,target_price,stop_loss,COALESCE(signal_at,observed_at),highest_price,lowest_price FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND status='CONFIRMED'",(state._account_scope(),now.date()))
             rows=cur.fetchall()
     resolved=[]
-    for symbol,entry,target,stop,signal_at,high_seen,low_seen in rows:
+    outcome_columns=("symbol","entry_price","target_price","stop_loss","signal_at","highest_price","lowest_price")
+    for raw_row in rows:
+        symbol="UNKNOWN"
         try:
-            start=signal_at+timedelta(minutes=1)
+            outcome = _odr_row_to_dict(raw_row, outcome_columns)
+            symbol=outcome["symbol"]
+            entry=outcome["entry_price"]
+            target=outcome["target_price"]
+            stop=outcome["stop_loss"]
+            signal_at=outcome["signal_at"]
+            high_seen=outcome["highest_price"]
+            low_seen=outcome["lowest_price"]
+            start=_odr_signal_start(signal_at)
             frame,_=fetch_alpaca_bars(symbol,start,now,page_limit=1000,max_pages=2)
             if len(frame):
                 frame=frame.loc[frame.index+pd.Timedelta(minutes=1)<=pd.Timestamp(now).tz_convert("UTC")]
@@ -634,22 +662,11 @@ def save_odr_backtest_symbol(job_id, symbol, status, coverage=None, result=None)
 
 
 def _odr_backtest_record(row):
-    """Normalize psycopg dict_row and tuple_row results."""
-    if row is None:
+    """Normalize psycopg mapping rows and positional tuple rows."""
+    record = _odr_row_to_dict(row, ("status", "coverage", "result", "updated_at"))
+    if record is None:
         return None
-    if isinstance(row, dict):
-        return {
-            "status": row.get("status"),
-            "coverage": row.get("coverage"),
-            "result": row.get("result"),
-            "updated_at": row.get("updated_at"),
-        }
-    return {
-        "status": row[0],
-        "coverage": row[1],
-        "result": row[2],
-        "updated_at": row[3],
-    }
+    return {key: record.get(key) for key in ("status", "coverage", "result", "updated_at")}
 
 
 def get_odr_backtest_symbol(job_id, symbol):
