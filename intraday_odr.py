@@ -392,15 +392,16 @@ def monitor_odr_outcomes(now=None):
     resolved=[]
     outcome_columns=("symbol","entry_price","target_price","stop_loss","signal_at","highest_price","lowest_price")
     for raw_row in rows:
-        outcome = _odr_row_to_dict(raw_row, outcome_columns)
-        symbol=outcome["symbol"]
-        entry=outcome["entry_price"]
-        target=outcome["target_price"]
-        stop=outcome["stop_loss"]
-        signal_at=outcome["signal_at"]
-        high_seen=outcome["highest_price"]
-        low_seen=outcome["lowest_price"]
+        symbol="UNKNOWN"
         try:
+            outcome = _odr_row_to_dict(raw_row, outcome_columns)
+            symbol=outcome["symbol"]
+            entry=outcome["entry_price"]
+            target=outcome["target_price"]
+            stop=outcome["stop_loss"]
+            signal_at=outcome["signal_at"]
+            high_seen=outcome["highest_price"]
+            low_seen=outcome["lowest_price"]
             start=_odr_signal_start(signal_at)
             frame,_=fetch_alpaca_bars(symbol,start,now,page_limit=1000,max_pages=2)
             if len(frame):
