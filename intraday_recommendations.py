@@ -20,7 +20,7 @@ import json
 import logging
 import math
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import intraday_state as state
@@ -332,11 +332,33 @@ def _prepare_recommendation(item, timestamp):
     if not isinstance(risk_reasons, list):
         risk_reasons = []
 
+    event_timestamp = timestamp
+    entry_timing = item.get("entry_timing")
+    if isinstance(entry_timing, dict) and entry_timing.get("timestamp") is not None:
+        raw_entry_timestamp = entry_timing.get("timestamp")
+        if isinstance(raw_entry_timestamp, str):
+            try:
+                raw_entry_timestamp = datetime.fromisoformat(
+                    raw_entry_timestamp.replace("Z", "+00:00")
+                )
+            except ValueError:
+                return None
+        if (
+            not isinstance(raw_entry_timestamp, datetime)
+            or raw_entry_timestamp.tzinfo is None
+        ):
+            return None
+        # The 1m candle timestamp is its start; the signal is confirmed at
+        # candle close. Outcome monitoring must begin after that close.
+        event_timestamp = _normalize_timestamp(
+            raw_entry_timestamp + timedelta(minutes=1)
+        )
+
     return {
         "symbol": symbol,
         "signal": signal,
-        "signal_at": timestamp,
-        "session_date": timestamp.date(),
+        "signal_at": event_timestamp,
+        "session_date": event_timestamp.date(),
 
         "observed_price": observed_price,
 
