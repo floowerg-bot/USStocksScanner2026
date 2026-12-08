@@ -173,7 +173,7 @@ def initialize_intraday_recommendations():
         """
         ALTER TABLE intraday_recommendations
         DROP CONSTRAINT IF EXISTS
-        intraday_recommendations_account_scope_session_date_symbol_signal_key
+        intraday_recommendations_account_scope_session_date_symbol__key
         """,
 
         """
