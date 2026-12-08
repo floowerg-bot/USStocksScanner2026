@@ -1,5 +1,6 @@
 """Independent ODR Opening Dip Reversal engine. Long-only, READ_ONLY, separate storage."""
 import json, logging, math, os, time
+from collections.abc import Mapping
 from datetime import datetime, timedelta, time as dt_time
 from zoneinfo import ZoneInfo
 import pandas as pd
@@ -309,11 +310,20 @@ def initialize_odr_storage():
     return {"success":True,"table":TABLE}
 
 
-def _previous_odr_status(row):
-    """Read status from psycopg tuple_row or dict_row results."""
+def _odr_row_to_dict(row, columns):
+    """Normalize psycopg tuple rows and mapping rows without assuming numeric keys."""
     if row is None:
         return None
-    if isinstance(row, dict):
+    if isinstance(row, Mapping):
+        return dict(row)
+    return dict(zip(columns, row))
+
+
+def _previous_odr_status(row):
+    """Read status from psycopg tuple_row or any Mapping row."""
+    if row is None:
+        return None
+    if isinstance(row, Mapping):
         return row.get("status")
     try:
         return row[0]
@@ -363,7 +373,7 @@ def get_odr_observations(session_date=None, limit=100):
             else:
                 cur.execute("SELECT session_date,symbol,status,observed_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,exit_price,realized_return_pct,metrics FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s ORDER BY observed_at DESC LIMIT %s",(state._account_scope(),session_date,int(limit)))
             rows=cur.fetchall()
-    return [dict(zip(columns,row)) for row in rows]
+    return [_odr_row_to_dict(row, columns) for row in rows]
 
 
 def monitor_odr_outcomes(now=None):
@@ -642,22 +652,11 @@ def save_odr_backtest_symbol(job_id, symbol, status, coverage=None, result=None)
 
 
 def _odr_backtest_record(row):
-    """Normalize psycopg dict_row and tuple_row results."""
-    if row is None:
+    """Normalize psycopg mapping rows and positional tuple rows."""
+    record = _odr_row_to_dict(row, ("status", "coverage", "result", "updated_at"))
+    if record is None:
         return None
-    if isinstance(row, dict):
-        return {
-            "status": row.get("status"),
-            "coverage": row.get("coverage"),
-            "result": row.get("result"),
-            "updated_at": row.get("updated_at"),
-        }
-    return {
-        "status": row[0],
-        "coverage": row[1],
-        "result": row[2],
-        "updated_at": row[3],
-    }
+    return {key: record.get(key) for key in ("status", "coverage", "result", "updated_at")}
 
 
 def get_odr_backtest_symbol(job_id, symbol):
