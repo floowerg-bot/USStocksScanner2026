@@ -15,6 +15,7 @@ No orders submitted.
 import inspect
 import unittest
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from unittest.mock import patch
 
 import pandas as pd
@@ -22,6 +23,93 @@ import pandas as pd
 import intraday_signals
 import intraday_risk as risk
 import intraday_engine
+
+
+# ==========================================================
+# OPENING ENTRY TIMING
+# ==========================================================
+
+class TestOpeningEntryTiming(unittest.TestCase):
+
+    NY = ZoneInfo("America/New_York")
+
+    def make_bars(self, start, periods, freq):
+        index = pd.date_range(start, periods=periods, freq=freq, tz="UTC")
+        return pd.DataFrame(
+            {
+                "Open": [100.0] * periods,
+                "High": [101.0] * periods,
+                "Low": [99.0] * periods,
+                "Close": [100.0] * periods,
+                "Volume": [1000.0] * periods,
+            },
+            index=index,
+        )
+
+    def test_prior_session_15m_context_is_allowed_during_opening_window(self):
+        now = datetime(2026, 12, 8, 9, 36, tzinfo=self.NY)
+        prior_15m = self.make_bars("2026-12-07 20:45:00", 1, "15min")
+        valid, reason = intraday_engine.validate_candle_freshness(
+            prior_15m,
+            "15Min",
+            now,
+            allow_prior_session_15m=True,
+        )
+        self.assertTrue(valid, reason)
+
+    def test_prior_session_15m_context_is_not_allowed_after_opening_window(self):
+        now = datetime(2026, 12, 8, 9, 46, tzinfo=self.NY)
+        prior_15m = self.make_bars("2026-12-07 20:45:00", 1, "15min")
+        valid, reason = intraday_engine.validate_candle_freshness(
+            prior_15m,
+            "15Min",
+            now,
+            allow_prior_session_15m=True,
+        )
+        self.assertFalse(valid)
+        self.assertIn("Stale", reason)
+
+    def test_opening_context_does_not_bypass_stale_one_minute_data(self):
+        now = datetime(2026, 12, 8, 9, 36, tzinfo=self.NY)
+        stale_1m = self.make_bars("2026-12-08 14:20:00", 1, "1min")
+        valid, reason = intraday_engine.validate_candle_freshness(
+            stale_1m,
+            "1Min",
+            now,
+            allow_prior_session_15m=True,
+        )
+        self.assertFalse(valid)
+        self.assertIn("Stale", reason)
+
+    def test_opening_timeframes_sync_with_prior_session_15m_context(self):
+        one_minute = self.make_bars("2026-12-08 14:35:00", 1, "1min")
+        five_minute = self.make_bars("2026-12-08 14:30:00", 1, "5min")
+        prior_fifteen = self.make_bars("2026-12-07 20:45:00", 1, "15min")
+
+        valid, reason = intraday_engine.validate_timeframe_synchronization(
+            one_minute,
+            five_minute,
+            prior_fifteen,
+            allow_prior_session_15m=True,
+        )
+        self.assertTrue(valid, reason)
+
+    def test_prior_session_15m_is_rejected_without_opening_context_flag(self):
+        one_minute = self.make_bars("2026-12-08 14:35:00", 1, "1min")
+        five_minute = self.make_bars("2026-12-08 14:30:00", 1, "5min")
+        prior_fifteen = self.make_bars("2026-12-07 20:45:00", 1, "15min")
+
+        valid, reason = intraday_engine.validate_timeframe_synchronization(
+            one_minute,
+            five_minute,
+            prior_fifteen,
+            allow_prior_session_15m=False,
+        )
+        self.assertFalse(valid)
+        self.assertIn("too old", reason)
+
+    def test_only_one_completed_current_session_five_minute_bar_is_required(self):
+        self.assertEqual(intraday_engine.MIN_SESSION_BARS, 1)
 
 
 # ==========================================================
