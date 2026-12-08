@@ -1,10 +1,12 @@
-
+ 
 name: Intraday V1.5 Tests
 
 on:
   push:
     paths:
       - "intraday_app.py"
+      - "intraday_scheduler_monitor.py"
+      - "test_intraday_scheduler_monitor.py"
       - "intraday_alert_controls.py"
       - "test_intraday_alert_controls.py"
       - "intraday_reports.py"
@@ -37,6 +39,8 @@ on:
     paths:
       - "intraday_engine.py"
       - "intraday_app.py"
+      - "intraday_scheduler_monitor.py"
+      - "test_intraday_scheduler_monitor.py"
       - "intraday_alert_controls.py"
       - "test_intraday_alert_controls.py"
       - "intraday_reports.py"
@@ -69,11 +73,12 @@ jobs:
 
       - name: Check Intraday app syntax
         run: |
-          python -m py_compile intraday_app.py intraday_alert_controls.py intraday_tasks.py intraday_engine.py intraday_reports.py intraday_report_archive.py
+          python -m py_compile intraday_app.py intraday_scheduler_monitor.py intraday_alert_controls.py intraday_tasks.py intraday_engine.py intraday_reports.py intraday_report_archive.py
 
       - name: Run Intraday tests
         run: |
           python -m unittest \
+            test_intraday_scheduler_monitor.py \
             test_intraday_alert_controls.py \
             test_intraday_reports.py \
             test_intraday_report_archive.py \
