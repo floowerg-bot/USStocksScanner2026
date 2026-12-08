@@ -1,4 +1,4 @@
-from intraday_odr import _previous_odr_status
+from intraday_odr import _odr_backtest_record, _previous_odr_status
 
 
 def test_previous_status_reads_psycopg_dict_row():
