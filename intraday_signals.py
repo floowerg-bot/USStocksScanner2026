@@ -38,6 +38,7 @@ MAX_ENTRY_DEVIATION_ATR = 0.25
 
 MAX_1M_AHEAD_OF_5M_SECONDS = 120
 MAX_15M_AGE_SECONDS = 20 * 60
+PRIOR_SESSION_15M_MAX_AGE_SECONDS = 5 * 24 * 60 * 60
 
 NY_TIMEZONE = "America/New_York"
 
@@ -381,7 +382,12 @@ def _validate_history(df, name):
     return True, None
 
 
-def _validate_timeframe_sync(df1, df5, df15):
+def _validate_timeframe_sync(
+    df1,
+    df5,
+    df15,
+    allow_prior_session_15m=False,
+):
     """
     Compare candle CLOSE timestamps, not candle start times.
 
@@ -427,7 +433,12 @@ def _validate_timeframe_sync(df1, df5, df15):
         close_1m - close_15m
     ).total_seconds()
 
-    if trend_age > MAX_15M_AGE_SECONDS:
+    max_trend_age = (
+        PRIOR_SESSION_15M_MAX_AGE_SECONDS
+        if allow_prior_session_15m
+        else MAX_15M_AGE_SECONDS
+    )
+    if trend_age > max_trend_age:
         return False, (
             "15-minute trend data is too old"
         )
@@ -635,6 +646,7 @@ def analyze_intraday_signal(
     bars_5m,
     bars_15m,
     session_bars_5m=None,
+    allow_prior_session_15m=False,
 ):
     """
     BUY-only intraday analysis.
@@ -744,6 +756,7 @@ def analyze_intraday_signal(
         df1,
         df5,
         df15,
+        allow_prior_session_15m=allow_prior_session_15m,
     )
 
     if not synchronized:

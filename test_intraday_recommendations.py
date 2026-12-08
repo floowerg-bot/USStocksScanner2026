@@ -10,7 +10,7 @@ No trading orders are submitted.
 
 import unittest
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import intraday_recommendations as recommendations
@@ -63,13 +63,15 @@ class FakeCursor:
                 session_date,
                 symbol,
                 signal,
-            ) = self.last_params[:4]
+                signal_at,
+            ) = self.last_params[:5]
 
             key = (
                 account_scope,
                 session_date,
                 symbol,
                 signal,
+                signal_at,
             )
 
             if key in self.database.inserted:
@@ -83,6 +85,7 @@ class FakeCursor:
                     "session_date": session_date,
                     "symbol": symbol,
                     "signal": signal,
+                    "signal_at": signal_at,
                     "status": "ACTIVE",
                 }
 
@@ -355,6 +358,20 @@ class TestIntradayRecommendations(unittest.TestCase):
     # DATABASE SAVE
     # ------------------------------------------------------
 
+    def test_finalize_migration_drops_legacy_daily_unique_constraint(self):
+        result = recommendations.finalize_intraday_recommendation_event_migration()
+
+        self.assertTrue(result["success"])
+        self.assertTrue(result["legacy_unique_constraint_removed"])
+        self.assertIn(
+            "DROP CONSTRAINT IF EXISTS",
+            self.database.last_query,
+        )
+        self.assertIn(
+            "intraday_recommendations_account_scope_session_date_symbol__key",
+            self.database.last_query,
+        )
+
     def test_save_buy_recommendation(self):
         item = self.valid_recommendation()
 
@@ -401,6 +418,57 @@ class TestIntradayRecommendations(unittest.TestCase):
         self.assertEqual(second["inserted"], 0)
         self.assertEqual(second["duplicates"], 1)
         self.assertEqual(len(self.database.rows), 1)
+
+    def test_later_alert_same_symbol_and_signal_is_a_distinct_event(self):
+        item = self.valid_recommendation()
+
+        first = recommendations.save_intraday_recommendations(
+            [item],
+            scan_timestamp=self.timestamp,
+        )
+        later = recommendations.save_intraday_recommendations(
+            [item],
+            scan_timestamp=self.timestamp + timedelta(minutes=1),
+        )
+
+        self.assertEqual(first["inserted"], 1)
+        self.assertEqual(later["inserted"], 1)
+        self.assertEqual(len(self.database.rows), 2)
+        self.assertNotEqual(
+            self.database.rows[0]["signal_at"],
+            self.database.rows[1]["signal_at"],
+        )
+
+    def test_signal_at_uses_confirmed_entry_candle_close(self):
+        item = self.valid_recommendation()
+        item["entry_timing"] = {
+            "timestamp": "2026-12-03T14:59:00+00:00"
+        }
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertEqual(
+            prepared["signal_at"],
+            datetime.fromisoformat("2026-12-03T10:00:00-05:00"),
+        )
+        self.assertEqual(
+            prepared["session_date"],
+            date(2026, 12, 3),
+        )
+
+    def test_invalid_entry_candle_timestamp_is_rejected(self):
+        item = self.valid_recommendation()
+        item["entry_timing"] = {"timestamp": "not-a-time"}
+
+        prepared = recommendations._prepare_recommendation(
+            item,
+            self.timestamp,
+        )
+
+        self.assertIsNone(prepared)
 
     def test_buy_and_strong_buy_are_separate(self):
         buy = self.valid_recommendation(

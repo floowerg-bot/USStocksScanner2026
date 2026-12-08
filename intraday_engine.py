@@ -33,8 +33,12 @@ SECURITY:
 import os
 import math
 import logging
+import time
 import requests
 import pandas as pd
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import local
 
 from datetime import datetime, timedelta, time as dt_time
 from zoneinfo import ZoneInfo
@@ -113,7 +117,9 @@ MAX_CANDLE_AGE_SECONDS = {
     "15Min": 1200,
 }
 
-MIN_SESSION_BARS = 2
+MIN_SESSION_BARS = 1
+MAX_ANALYSIS_WORKERS = 4
+PRIOR_SESSION_15M_MAX_AGE_SECONDS = 5 * 24 * 60 * 60
 
 CLOSE_BEFORE_MARKET_END_MINUTES = 10
 MAX_CLOCK_DIFFERENCE_SECONDS = 300
@@ -710,6 +716,7 @@ def capture_intraday_session_start(now=None):
 # ==========================================================
 
 SESSION = requests.Session()
+_HTTP_LOCAL = local()
 
 
 def _headers():
@@ -726,7 +733,14 @@ def _headers():
 
 
 def _get(url, params=None, timeout=20):
-    response = SESSION.get(
+    # Each worker owns its own requests.Session; requests.Session is not
+    # documented as thread-safe and must not be shared across scan workers.
+    session = getattr(_HTTP_LOCAL, "session", None)
+    if session is None:
+        session = requests.Session()
+        _HTTP_LOCAL.session = session
+
+    response = session.get(
         url,
         headers=_headers(),
         params=params,
@@ -1410,7 +1424,12 @@ def remove_unclosed_candle(df, timeframe, now=None):
 # CANDLE FRESHNESS
 # ==========================================================
 
-def validate_candle_freshness(df, timeframe, now=None):
+def validate_candle_freshness(
+    df,
+    timeframe,
+    now=None,
+    allow_prior_session_15m=False,
+):
     if df is None or df.empty:
         return False, "No candles available"
 
@@ -1444,7 +1463,21 @@ def validate_candle_freshness(df, timeframe, now=None):
 
     age = max(0, age)
 
-    if age > MAX_CANDLE_AGE_SECONDS[timeframe]:
+    max_age = MAX_CANDLE_AGE_SECONDS[timeframe]
+
+    # At the open, the last completed 15m candle belongs to the prior
+    # regular session. It is valid as higher-timeframe trend context only;
+    # current 1m/5m data must still pass their strict freshness checks.
+    if allow_prior_session_15m and timeframe == "15Min":
+        now_ny = now.astimezone(NY)
+        latest_close_ny = latest_close.astimezone(NY)
+        if (
+            now_ny.time() < dt_time(9, 45)
+            and latest_close_ny.date() < now_ny.date()
+        ):
+            max_age = PRIOR_SESSION_15M_MAX_AGE_SECONDS
+
+    if age > max_age:
         return False, (
             f"Stale {timeframe} data: "
             f"{int(age)} seconds since candle close"
@@ -1573,6 +1606,7 @@ def validate_timeframe_synchronization(
     bars_1m,
     bars_5m,
     bars_15m,
+    allow_prior_session_15m=False,
 ):
     frames = {
         "1m": (bars_1m, 1),
@@ -1609,7 +1643,10 @@ def validate_timeframe_synchronization(
     if latest_15m > latest_1m:
         return False, "15m trend data is newer than entry data"
 
-    if latest_1m - latest_15m > pd.Timedelta(minutes=20):
+    if (
+        latest_1m - latest_15m > pd.Timedelta(minutes=20)
+        and not allow_prior_session_15m
+    ):
         return False, "15m trend data is too old"
 
     return True, "Timeframes synchronized"
@@ -1808,14 +1845,6 @@ def analyze_stock(
             "WAIT",
         )
 
-    if is_opening_range_period(now):
-        return _blocked_result(
-            base_result,
-            "OPENING_RANGE",
-            "First 15 minutes are observation only",
-            "WAIT",
-        )
-
     if is_closing_window(now, market_clock):
         return _blocked_result(
             base_result,
@@ -1911,6 +1940,12 @@ def analyze_stock(
             session_message,
         )
 
+    allow_prior_session_15m = bool(
+        now.time() < dt_time(9, 45)
+        and not bars_15m.empty
+        and bars_15m.index[-1].tz_convert(NY).date() < now.date()
+    )
+
     # ------------------------------------------------------
     # Validate historical frames
     # ------------------------------------------------------
@@ -1928,6 +1963,9 @@ def analyze_stock(
             frame,
             timeframe,
             now,
+            allow_prior_session_15m=(
+                allow_prior_session_15m and timeframe == "15Min"
+            ),
         )
 
         freshness[timeframe] = {
@@ -1963,6 +2001,7 @@ def analyze_stock(
             bars_1m,
             bars_5m,
             bars_15m,
+            allow_prior_session_15m=allow_prior_session_15m,
         )
     )
 
@@ -1984,6 +2023,7 @@ def analyze_stock(
         bars_5m=bars_5m,
         bars_15m=bars_15m,
         session_bars_5m=session_bars_5m,
+        allow_prior_session_15m=allow_prior_session_15m,
     )
 
     result.update(base_result)
@@ -2314,6 +2354,7 @@ def scan_watchlist(
             "Neon is the only production state source."
         )
 
+    scan_started_monotonic = time.monotonic()
     fixed_time = now is not None
     scan_now = _as_ny(now)
 
@@ -2377,70 +2418,62 @@ def scan_watchlist(
         calculate_positions_unrealized_pnl(positions)
     )
 
-    results = []
-
-    # ------------------------------------------------------
-    # SCAN SYMBOLS
-    # ------------------------------------------------------
-
-    for symbol in symbols:
+    def analyze_one_symbol(symbol):
         try:
             symbol_now = (
                 scan_now
                 if fixed_time
                 else _as_ny()
             )
-
-            result = analyze_stock(
+            return analyze_stock(
                 symbol=symbol,
                 session_start_equity=session_start,
                 daily_pnl=verified_pnl,
                 daily_pnl_display=display_pnl,
-                daily_pnl_verified=(
-                    session_state["daily_pnl_verified"]
-                ),
-                risk_usable=(
-                    session_state["daily_pnl_risk_usable"]
-                ),
+                daily_pnl_verified=session_state["daily_pnl_verified"],
+                risk_usable=session_state["daily_pnl_risk_usable"],
                 now=symbol_now,
                 account=account,
                 positions=positions,
                 market_clock=market_clock,
             )
-
-            results.append(result)
-
-        except requests.RequestException:
-            logger.exception(
-                "Alpaca request failed for %s",
-                symbol,
-            )
-
-            results.append({
+        except requests.RequestException as exc:
+            logger.exception("Alpaca request failed for %s", symbol)
+            return {
                 "symbol": symbol,
                 "status": "DATA_ERROR",
                 "signal": "AVOID",
                 "execution_candidate": False,
                 "order_submitted": False,
                 "execution_mode": "READ_ONLY",
-                "error": "Alpaca data request failed",
-            })
-
-        except Exception:
-            logger.exception(
-                "Analysis failed for %s",
-                symbol,
-            )
-
-            results.append({
+                "error": str(exc)[:300],
+            }
+        except Exception as exc:
+            logger.exception("Analysis failed for %s", symbol)
+            return {
                 "symbol": symbol,
                 "status": "ANALYSIS_ERROR",
                 "signal": "AVOID",
                 "execution_candidate": False,
                 "order_submitted": False,
                 "execution_mode": "READ_ONLY",
-                "error": "Stock analysis failed",
-            })
+                "error": str(exc)[:300],
+            }
+
+    # Analyze symbols concurrently with a bounded worker count. Results are
+    # reassembled in watchlist order so report ordering remains deterministic.
+    if symbols:
+        with ThreadPoolExecutor(
+            max_workers=min(MAX_ANALYSIS_WORKERS, len(symbols))
+        ) as executor:
+            results = list(executor.map(analyze_one_symbol, symbols))
+    else:
+        results = []
+
+    scan_duration_seconds = round(
+        time.monotonic() - scan_started_monotonic,
+        3,
+    )
 
     close_time = get_market_close_time(market_clock)
 
@@ -2450,6 +2483,8 @@ def scan_watchlist(
         "data_feed": DATA_FEED,
 
         "symbols_scanned": len(symbols),
+        "scan_duration_seconds": scan_duration_seconds,
+        "analysis_workers": min(MAX_ANALYSIS_WORKERS, len(symbols)) if symbols else 0,
 
         "current_account_equity": account["equity"],
         "session_start_equity": session_start,

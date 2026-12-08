@@ -40,6 +40,11 @@ def run_neon_roundtrip_test():
             "DATABASE_URL secret is missing"
         )
 
+    # CI may point at a clean Neon test branch. Initialize the exact
+    # application-owned state schema before exercising the round-trip.
+    from intraday_state import initialize_intraday_state
+    initialize_intraday_state()
+
     test_scope = (
         "__neon_roundtrip_test__:"
         + uuid.uuid4().hex

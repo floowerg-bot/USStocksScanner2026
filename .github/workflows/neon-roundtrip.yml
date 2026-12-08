@@ -3,6 +3,8 @@ name: Neon Round-Trip Test
 
 on:
   push:
+    branches:
+      - intraday-production
     paths:
       - "intraday_recommendations.py"
       - "intraday_state.py"

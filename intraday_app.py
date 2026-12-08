@@ -21,7 +21,8 @@ Adds:
 
 SCHEDULER:
 - Session baseline: 09:25 New York time
-- Market scans: every 5 minutes from 09:30 to 16:00
+- BUY entry scans: every minute from 09:30 to 16:00
+- ODR scans: every five minutes, independently
 - Weekdays only
 - No overlapping scans
 - Missed jobs are not accumulated
@@ -32,6 +33,7 @@ import json
 import logging
 import math
 import threading
+import time
 import uuid
 import hmac
 import io
@@ -79,12 +81,14 @@ from intraday_tasks import (initialize_task_store, create_task, update_task_prog
 from intraday_recommendations import (
     initialize_intraday_recommendations,
     save_intraday_recommendations,
+    finalize_intraday_recommendation_event_migration,
     get_intraday_recommendations,
     get_intraday_recommendation_summary,
     get_intraday_recommendation_rolling_summary,
     get_intraday_recommendations,
     update_intraday_recommendation_outcomes,
     backfill_missing_intraday_outcome_metrics,
+    save_intraday_recommendation_deliveries,
 )
 
 
@@ -121,6 +125,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("intraday")
 
 scan_lock = threading.Lock()
+odr_scan_lock = threading.Lock()
 ODR_BACKTEST_LOCK = threading.Lock()
 ODR_BACKTEST_JOBS = {}
 TWELVE_DATA_IBM_TEST_LOCK = threading.Lock()
@@ -129,6 +134,8 @@ scheduler = None
 scheduler_lock = threading.Lock()
 
 TELEGRAM_WEBHOOK_REGISTERED = False
+EVENT_MIGRATION_READY = False
+ROLLOUT_WARMUP_SECONDS = 75
 TELEGRAM_WEBHOOK_URL = (
     "https://intraday-engine.onrender.com/telegram/webhook"
 )
@@ -1455,6 +1462,69 @@ def send_telegram_message(
         return False
 
 
+def _send_intraday_alert_text(message, max_chars=3800):
+    """Send an alert and return Telegram message IDs for audit linkage."""
+    chunks = []
+    current = ""
+
+    for line in str(message).splitlines(keepends=True):
+        remaining = line
+        while remaining:
+            available = max_chars - len(current)
+            if available <= 0:
+                chunks.append(current)
+                current = ""
+                available = max_chars
+            piece = remaining[:available]
+            current += piece
+            remaining = remaining[len(piece):]
+            if len(current) >= max_chars:
+                chunks.append(current)
+                current = ""
+
+    if current:
+        chunks.append(current)
+    if not chunks:
+        chunks = [""]
+
+    message_ids = []
+    errors = []
+
+    for chunk in chunks:
+        try:
+            if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+                raise RuntimeError("Telegram bot token or chat ID is missing")
+            response = requests.post(
+                f"{TELEGRAM_API}/sendMessage",
+                json={
+                    "chat_id": str(TELEGRAM_CHAT_ID),
+                    "text": chunk,
+                },
+                timeout=15,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or payload.get("ok") is not True:
+                raise RuntimeError("Telegram API did not confirm message delivery")
+            result = payload.get("result")
+            message_id = result.get("message_id") if isinstance(result, dict) else None
+            if not isinstance(message_id, int):
+                raise RuntimeError("Telegram response omitted message_id")
+            message_ids.append(message_id)
+        except Exception as exc:
+            logger.exception("Intraday alert Telegram delivery failed.")
+            errors.append(str(exc)[:500])
+            break
+
+    return {
+        "sent": len(message_ids) == len(chunks),
+        "message_ids": message_ids,
+        "chunks_total": len(chunks),
+        "chunks_sent": len(message_ids),
+        "error": " | ".join(errors) if errors else None,
+    }
+
+
 # ==========================================================
 # INTRADAY RECOMMENDATION STORAGE
 # ==========================================================
@@ -1565,10 +1635,62 @@ def format_intraday_recommendation_alerts(result, opportunities_override=None, s
 
 
 # ==========================================================
+# INDEPENDENT ODR SCAN
+# ==========================================================
+
+
+def run_odr_scan(source="scheduled"):
+    """Run the independent ODR monitor without blocking BUY scan scheduling."""
+    if not odr_scan_lock.acquire(blocking=False):
+        logger.warning("ODR scan skipped because another ODR scan is running.")
+        return {
+            "success": False,
+            "skipped": True,
+            "reason": "An ODR scan is already running",
+            "orders_submitted": 0,
+            "execution_mode": "READ_ONLY",
+        }
+
+    try:
+        logger.info("Starting independent ODR scan: %s", source)
+        result = scan_odr_market(DEFAULT_SYMBOLS)
+        result["outcome_monitor"] = monitor_odr_outcomes()
+        for alert in result.get("alerts", []):
+            sent = _send_intraday_report_text(format_odr_alert(alert))
+            logger.info(
+                "ODR state alert delivery: %s",
+                {"symbol": alert.get("symbol"), "sent": sent},
+            )
+        return result
+    except Exception as exc:
+        logger.exception("Independent ODR scan failed.")
+        return {
+            "success": False,
+            "reason": str(exc)[:500],
+            "orders_submitted": 0,
+            "execution_mode": "READ_ONLY",
+        }
+    finally:
+        odr_scan_lock.release()
+
+
+
+# ==========================================================
 # SCAN
 # ==========================================================
 
 def run_intraday_scan(source="automatic"):
+
+    if not EVENT_MIGRATION_READY:
+        logger.warning(
+            "Intraday scan held during zero-downtime rollout warm-up."
+        )
+        return {
+            "success": False,
+            "reason": "Startup migration warm-up is still in progress.",
+            "execution_mode": "READ_ONLY",
+            "orders_submitted": 0,
+        }
 
     if not scan_lock.acquire(blocking=False):
         logger.warning(
@@ -1583,31 +1705,26 @@ def run_intraday_scan(source="automatic"):
     try:
         logger.info("Starting Intraday scan: %s", source)
 
-        # ODR runs independently from the existing signal scanner and risk gates.
+        # ODR runs on its own five-minute scheduler and lock so it cannot
+        # hold up the one-minute BUY entry scanner.
         odr_result = {
-            "success": False, "skipped": True,
-            "reason": "ODR scan has not run", "orders_submitted": 0,
+            "success": True,
+            "skipped": True,
+            "reason": "ODR is scheduled independently every five minutes",
+            "orders_submitted": 0,
+            "execution_mode": "READ_ONLY",
         }
-        try:
-            odr_result = scan_odr_market(DEFAULT_SYMBOLS)
-            odr_result["outcome_monitor"] = monitor_odr_outcomes()
-            for odr_alert in odr_result.get("alerts", []):
-                sent = _send_intraday_report_text(format_odr_alert(odr_alert))
-                logger.info(
-                    "ODR state alert delivery: %s",
-                    {"symbol": odr_alert.get("symbol"), "sent": sent},
-                )
-        except Exception as odr_exc:
-            logger.exception("Independent ODR scan failed; standard Intraday scan continues.")
-            odr_result = {
-                "success": False, "reason": str(odr_exc)[:500],
-                "orders_submitted": 0, "execution_mode": "READ_ONLY",
-            }
+        if source != "automatic":
+            odr_result = run_odr_scan(source=source)
 
         result = scan_watchlist()
-        recommendation_storage = (
-            persist_intraday_recommendations(result)
-        )
+        recommendation_storage = {
+            "success": True,
+            "inserted": 0,
+            "duplicates": 0,
+            "rejected": 0,
+            "reason": "No new Telegram alert has been delivered yet",
+        }
 
         try:
             monitor_result = monitor_intraday_recommendation_outcomes()
@@ -1636,20 +1753,74 @@ def run_intraday_scan(source="automatic"):
             logger.exception("Durable alert filtering/preferences unavailable; suppressing BUY alerts (fail closed).")
             alert_items = []
             message = ""
+        telegram_delivery = {
+            "sent": False,
+            "message_ids": [],
+            "chunks_total": 0,
+            "chunks_sent": 0,
+            "error": None,
+        }
         if message:
-            telegram_sent = _send_intraday_report_text(message)
-            if telegram_sent:
-                try:
-                    record_alerts_sent(TELEGRAM_CHAT_ID, alert_items)
-                except Exception:
-                    logger.exception("Unable to persist sent Intraday alert state.")
-            logger.info("Intraday BUY alert delivery: %s", {"sent": telegram_sent, "qualified_alerts": len(alert_items)})
+            delivery_started = time.monotonic()
+            telegram_delivery = _send_intraday_alert_text(message)
+            telegram_sent = bool(telegram_delivery.get("sent"))
+            delivery_duration = round(time.monotonic() - delivery_started, 3)
+
+            # Persist only if Telegram confirmed at least one message. Every
+            # stored recommendation gets the exact Telegram message IDs.
+            if telegram_delivery.get("message_ids"):
+                recommendation_storage = persist_intraday_recommendations({
+                    **result,
+                    "results": alert_items,
+                })
+                if recommendation_storage.get("success"):
+                    try:
+                        save_intraday_recommendation_deliveries(
+                            recommendation_storage.get("recommendation_ids", []),
+                            TELEGRAM_CHAT_ID,
+                            telegram_delivery.get("message_ids", []),
+                            delivery_status=(
+                                "SENT" if telegram_sent else "PARTIAL"
+                            ),
+                            sent_at=datetime.now(NEW_YORK),
+                            error=telegram_delivery.get("error"),
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Unable to persist Telegram delivery linkage."
+                        )
+
+                    # Do not re-arm the same signal unless all chunks arrived.
+                    if telegram_sent:
+                        try:
+                            record_alerts_sent(TELEGRAM_CHAT_ID, alert_items)
+                        except Exception:
+                            logger.exception(
+                                "Unable to persist sent Intraday alert state."
+                            )
+                else:
+                    logger.error(
+                        "Telegram alert sent but recommendation persistence failed: %s",
+                        recommendation_storage,
+                    )
+
+            logger.info(
+                "Intraday BUY alert delivery: %s",
+                {
+                    **telegram_delivery,
+                    "qualified_alerts": len(alert_items),
+                    "delivery_seconds": delivery_duration,
+                    "scan_seconds": result.get("scan_duration_seconds"),
+                    "scan_timestamp": result.get("timestamp"),
+                },
+            )
         else:
             logger.info("No new execution-ready BUY alert; duplicates/ineligible signals suppressed.")
 
         return {
             "success": True,
             "telegram_sent": telegram_sent,
+            "telegram_delivery": telegram_delivery,
             "recommendation_storage": recommendation_storage,
             "odr": odr_result,
             "result": result,
@@ -3018,6 +3189,46 @@ def health():
 # SCHEDULER
 # ==========================================================
 
+def complete_startup_rollout():
+    """
+    Wait for Render's previous instance to drain, then finalize the
+    backward-incompatible recommendation index migration and resume jobs.
+    """
+    global EVENT_MIGRATION_READY
+
+    try:
+        migration = finalize_intraday_recommendation_event_migration()
+        if not isinstance(migration, dict) or not migration.get("success"):
+            raise RuntimeError("Recommendation event migration did not complete")
+
+        EVENT_MIGRATION_READY = True
+
+        if scheduler is not None and scheduler.running:
+            scheduler.resume()
+
+        logger.info(
+            "Intraday rollout warm-up completed; scheduler resumed. %s",
+            migration,
+        )
+    except Exception:
+        logger.exception(
+            "Intraday rollout warm-up failed; scheduled scans remain paused."
+        )
+
+
+def schedule_startup_rollout():
+    timer = threading.Timer(
+        ROLLOUT_WARMUP_SECONDS,
+        complete_startup_rollout,
+    )
+    timer.daemon = True
+    timer.start()
+    logger.info(
+        "Intraday scheduler rollout warm-up scheduled for %s seconds.",
+        ROLLOUT_WARMUP_SECONDS,
+    )
+
+
 def start_scheduler():
 
     global scheduler
@@ -3064,7 +3275,7 @@ def start_scheduler():
             CronTrigger(
                 day_of_week="mon-fri",
                 hour=9,
-                minute="30-55/5",
+                minute="30-59",
                 timezone=NEW_YORK,
             ),
             kwargs={"source": "automatic"},
@@ -3082,11 +3293,61 @@ def start_scheduler():
             CronTrigger(
                 day_of_week="mon-fri",
                 hour="10-15",
-                minute="*/5",
+                minute="*/1",
                 timezone=NEW_YORK,
             ),
             kwargs={"source": "automatic"},
             id="intraday_regular_scan",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
+                # ODR remains on its original five-minute cadence, independently
+        # from the higher-frequency BUY entry scan.
+        new_scheduler.add_job(
+            run_odr_scan,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour=9,
+                minute="30-55/5",
+                timezone=NEW_YORK,
+            ),
+            kwargs={"source": "scheduled"},
+            id="intraday_odr_opening_scan",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
+        new_scheduler.add_job(
+            run_odr_scan,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour="10-15",
+                minute="*/5",
+                timezone=NEW_YORK,
+            ),
+            kwargs={"source": "scheduled"},
+            id="intraday_odr_regular_scan",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
+        new_scheduler.add_job(
+            run_odr_scan,
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour=16,
+                minute=0,
+                timezone=NEW_YORK,
+            ),
+            kwargs={"source": "scheduled"},
+            id="intraday_odr_final_scan",
             replace_existing=True,
             max_instances=1,
             coalesce=True,
@@ -3139,14 +3400,16 @@ def start_scheduler():
         )
 
         try:
-            new_scheduler.start()
+            new_scheduler.start(paused=True)
             scheduler = new_scheduler
 
             logger.info(
-                "Intraday scheduler started: "
-                "weekdays, every 5 minutes, 09:30-16:00 New York time."
+                "Intraday scheduler prepared in paused mode: "
+                "BUY scans every minute, ODR every five minutes, "
+                "weekdays 09:30-16:00 New York time."
             )
             log_scheduler_jobs(scheduler, logger)
+            schedule_startup_rollout()
 
         except Exception:
             logger.exception("Failed to start Intraday scheduler.")
@@ -3247,6 +3510,8 @@ if (
 
 if ENABLE_SCHEDULER:
     start_scheduler()
+else:
+    schedule_startup_rollout()
 
 
 if __name__ == "__main__":

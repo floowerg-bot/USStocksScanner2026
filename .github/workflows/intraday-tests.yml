@@ -24,6 +24,7 @@ on:
       - "intraday_odr.py"
       - "intraday_tasks.py"
       - "test_intraday.py"
+      - "test_intraday_entry_timing.py"
       - "test_intraday_state.py"
       - "test_intraday_runner.py"
       - "test_intraday_recommendations.py"
@@ -83,6 +84,7 @@ jobs:
             test_intraday_reports.py \
             test_intraday_report_archive.py \
             test_intraday.py \
+            test_intraday_entry_timing.py \
             test_intraday_state.py \
             test_intraday_runner.py \
             test_intraday_recommendations.py \
