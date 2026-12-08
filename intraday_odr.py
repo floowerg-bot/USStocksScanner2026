@@ -390,7 +390,16 @@ def monitor_odr_outcomes(now=None):
             cur.execute("SELECT symbol,entry_price,target_price,stop_loss,COALESCE(signal_at,observed_at),highest_price,lowest_price FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND status='CONFIRMED'",(state._account_scope(),now.date()))
             rows=cur.fetchall()
     resolved=[]
-    for symbol,entry,target,stop,signal_at,high_seen,low_seen in rows:
+    outcome_columns=("symbol","entry_price","target_price","stop_loss","signal_at","highest_price","lowest_price")
+    for raw_row in rows:
+        outcome = _odr_row_to_dict(raw_row, outcome_columns)
+        symbol=outcome["symbol"]
+        entry=outcome["entry_price"]
+        target=outcome["target_price"]
+        stop=outcome["stop_loss"]
+        signal_at=outcome["signal_at"]
+        high_seen=outcome["highest_price"]
+        low_seen=outcome["lowest_price"]
         try:
             start=_odr_signal_start(signal_at)
             frame,_=fetch_alpaca_bars(symbol,start,now,page_limit=1000,max_pages=2)
