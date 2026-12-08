@@ -3064,7 +3064,7 @@ def start_scheduler():
             CronTrigger(
                 day_of_week="mon-fri",
                 hour=9,
-                minute="30-55/5",
+                minute="30-59",
                 timezone=NEW_YORK,
             ),
             kwargs={"source": "automatic"},
@@ -3082,7 +3082,7 @@ def start_scheduler():
             CronTrigger(
                 day_of_week="mon-fri",
                 hour="10-15",
-                minute="*/5",
+                minute="*/1",
                 timezone=NEW_YORK,
             ),
             kwargs={"source": "automatic"},
@@ -3144,7 +3144,7 @@ def start_scheduler():
 
             logger.info(
                 "Intraday scheduler started: "
-                "weekdays, every 5 minutes, 09:30-16:00 New York time."
+                "weekdays, every minute, 09:30-16:00 New York time."
             )
             log_scheduler_jobs(scheduler, logger)
 
