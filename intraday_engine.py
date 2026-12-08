@@ -2354,6 +2354,7 @@ def scan_watchlist(
             "Neon is the only production state source."
         )
 
+    scan_started_monotonic = time.monotonic()
     fixed_time = now is not None
     scan_now = _as_ny(now)
 
@@ -2416,8 +2417,6 @@ def scan_watchlist(
     positions_unrealized_pnl = (
         calculate_positions_unrealized_pnl(positions)
     )
-
-    scan_started_monotonic = time.monotonic()
 
     def analyze_one_symbol(symbol):
         try:
