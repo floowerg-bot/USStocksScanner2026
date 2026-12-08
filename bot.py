@@ -47,6 +47,8 @@ TELEGRAM_WEBHOOK_SECRET = os.getenv(
     "TELEGRAM_WEBHOOK_SECRET", ""
 ).strip()
 TELEGRAM_OWNER_ID = os.getenv("TELEGRAM_OWNER_ID", "").strip()
+TASK_REGISTRY_SHARED_SECRET = os.getenv("TASK_REGISTRY_SHARED_SECRET", "").strip()
+TASK_REGISTRY_URL = os.getenv("TASK_REGISTRY_URL", "https://intraday-engine.onrender.com").rstrip("/")
 
 MIZAN_URL = "https://askmizan.com/api/v1/screen/{}"
 
@@ -3179,6 +3181,38 @@ def send_telegram_photo(photo, caption, chat_id):
 # DAILY PERFORMANCE REPORT
 # ==========================================================
 
+
+def publish_swing_task_reference(task_type, result_summary, report_date):
+    """Publish a completed Swing task to the shared Intraday task registry."""
+    if not TASK_REGISTRY_SHARED_SECRET:
+        logger.warning("Shared task registry is not configured; Swing reference skipped.")
+        return None
+    try:
+        response = requests.post(
+            f"{TASK_REGISTRY_URL}/tasks/external",
+            headers={"X-Task-Registry-Secret": TASK_REGISTRY_SHARED_SECRET},
+            json={
+                "project": "Swing",
+                "task_type": task_type,
+                "status": "completed",
+                "symbols": [],
+                "result": {
+                    "report_date": str(report_date),
+                    "report_type": task_type,
+                    "source": "swing-production",
+                    **(result_summary or {}),
+                },
+            },
+            timeout=15,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        reference = payload.get("reference_code") if isinstance(payload, dict) else None
+        return str(reference) if reference else None
+    except Exception:
+        logger.exception("Could not publish Swing task reference.")
+        return None
+
 def send_daily_performance_report():
     records = load_recommendations()
     today = datetime.now(NY).date()
@@ -3355,7 +3389,41 @@ def send_daily_performance_report():
         len(chat_ids),
         len(chunks),
     )
-    return len(sent_for_day) >= len({str(chat_id) for chat_id in chat_ids})
+    complete = len(sent_for_day) >= len({str(chat_id) for chat_id in chat_ids})
+    if complete:
+        reference_state = watch_schedule.setdefault("shared_task_references", {})
+        reference_key = f"SWING_DAILY_REPORT_{today_text}"
+        reference_code = reference_state.get(reference_key)
+        if not reference_code:
+            reference_code = publish_swing_task_reference(
+                "DAILY_PERFORMANCE_REPORT",
+                {
+                    "recommendations_count": len(todays),
+                    "total_recommendations": summary.get("total", 0),
+                    "active": summary.get("active", 0),
+                    "target_hit": summary.get("target_hit", 0),
+                    "stop_hit": summary.get("stop_hit", 0),
+                    "expired": summary.get("expired", 0),
+                    "ambiguous": summary.get("ambiguous", 0),
+                    "success_rate_pct": summary.get("success_rate", 0),
+                },
+                today_text,
+            )
+            if reference_code:
+                reference_state[reference_key] = reference_code
+                if save_json(WATCH_SCHEDULE_FILE, watch_schedule):
+                    for chat_id in list(chat_ids):
+                        send_message(
+                            chat_id,
+                            "✅ اكتمل تقرير Swing اليومي.\n"
+                            f"رمز المهمة: <code>{reference_code}</code>\n"
+                            "انسخ الرمز وأرسله إلى ChatGPT لاسترجاع النتائج.",
+                            parse_mode="HTML",
+                        )
+                else:
+                    reference_state.pop(reference_key, None)
+                    logger.error("Swing task reference could not be persisted.")
+    return complete
 
 
 # ==========================================================
