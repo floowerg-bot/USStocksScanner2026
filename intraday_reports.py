@@ -180,11 +180,11 @@ def _render(title, session_date, report_id, rows, opening_only, qr_url=None):
     out=BytesIO(); image.save(out,format="PNG",optimize=True); out.seek(0)
     return out
 
-def create_opening_report_image(session_date,recommendations):
+def create_opening_report_image(session_date,recommendations,qr_url=None):
     rid=f"IN-{str(session_date).replace('-','')}-OPEN"
     rows=[r for r in (recommendations or []) if _is_opening(r)]
-    return _render("INTRADAY | OPENING REPORT",session_date,rid,rows,True)
+    return _render("INTRADAY | OPENING REPORT",session_date,rid,rows,True,qr_url=qr_url)
 
-def create_closing_report_image(session_date,recommendations):
+def create_closing_report_image(session_date,recommendations,qr_url=None):
     rid=f"IN-{str(session_date).replace('-','')}-CLOSE"
-    return _render("INTRADAY | CLOSING REPORT",session_date,rid,recommendations or [],False)
+    return _render("INTRADAY | CLOSING REPORT",session_date,rid,recommendations or [],False,qr_url=qr_url)
