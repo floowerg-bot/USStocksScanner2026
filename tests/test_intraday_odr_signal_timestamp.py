@@ -48,6 +48,14 @@ class ODRDatabaseRowMappingTests(unittest.TestCase):
     def test_row_to_dict_maps_tuple_positions(self):
         self.assertEqual(_odr_row_to_dict(("AAPL", "WATCH"), ("symbol", "status")), {"symbol": "AAPL", "status": "WATCH"})
 
+    def test_outcome_row_mapping_keeps_timestamp_value(self):
+        signal_at = datetime(2026, 12, 8, 19, 10, tzinfo=timezone.utc)
+        columns = ("symbol", "entry_price", "target_price", "stop_loss", "signal_at", "highest_price", "lowest_price")
+        row = UserDict({"symbol": "AAPL", "entry_price": 100, "target_price": 110, "stop_loss": 95, "signal_at": signal_at, "highest_price": 101, "lowest_price": 99})
+        normalized = _odr_row_to_dict(row, columns)
+        self.assertEqual(normalized["signal_at"], signal_at)
+        self.assertEqual(_odr_signal_start(normalized["signal_at"]), pd.Timestamp("2026-12-08T19:11:00Z"))
+
     def test_backtest_record_reads_mapping_subclass(self):
         row = UserDict({"status": "DONE", "coverage": {"bars": 10}, "result": {"trades": 2}, "updated_at": "now"})
         self.assertEqual(_odr_backtest_record(row), {"status": "DONE", "coverage": {"bars": 10}, "result": {"trades": 2}, "updated_at": "now"})
