@@ -41,6 +41,10 @@ import requests
 from flask import Flask, jsonify, request
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from intraday_scheduler_monitor import (
+    attach_scheduler_observability,
+    log_scheduler_jobs,
+)
 from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
@@ -3033,6 +3037,9 @@ def start_scheduler():
             },
         )
 
+        # Log executed, failed, and missed jobs so report/scheduler gaps are diagnosable.
+        attach_scheduler_observability(new_scheduler, logger)
+
         # SESSION BASELINE: 09:25 NEW YORK TIME
 
         new_scheduler.add_job(
@@ -3139,6 +3146,7 @@ def start_scheduler():
                 "Intraday scheduler started: "
                 "weekdays, every 5 minutes, 09:30-16:00 New York time."
             )
+            log_scheduler_jobs(scheduler, logger)
 
         except Exception:
             logger.exception("Failed to start Intraday scheduler.")
