@@ -37,6 +37,14 @@ def _ny(value=None):
     return value.astimezone(NY)
 
 
+def _odr_signal_start(signal_at):
+    """Normalize DB timestamp values (datetime or ISO string) before adding one minute."""
+    parsed = pd.Timestamp(signal_at)
+    if pd.isna(parsed) or parsed.tzinfo is None:
+        raise ValueError("Timezone-aware ODR signal_at timestamp required")
+    return parsed.tz_convert("UTC") + pd.Timedelta(minutes=1)
+
+
 def _headers():
     key, secret = os.getenv("ALPACA_API_KEY"), os.getenv("ALPACA_SECRET_KEY")
     if not key or not secret:
@@ -374,7 +382,7 @@ def monitor_odr_outcomes(now=None):
     resolved=[]
     for symbol,entry,target,stop,signal_at,high_seen,low_seen in rows:
         try:
-            start=signal_at+timedelta(minutes=1)
+            start=_odr_signal_start(signal_at)
             frame,_=fetch_alpaca_bars(symbol,start,now,page_limit=1000,max_pages=2)
             if len(frame):
                 frame=frame.loc[frame.index+pd.Timedelta(minutes=1)<=pd.Timestamp(now).tz_convert("UTC")]
