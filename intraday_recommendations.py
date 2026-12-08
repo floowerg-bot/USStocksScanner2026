@@ -546,6 +546,8 @@ def save_intraday_recommendations(
                     if existing:
                         recommendation_ids.append(int(existing["id"]))
 
+    recommendation_ids = list(dict.fromkeys(recommendation_ids))
+
     return {
         "success": True,
         "inserted": inserted,
