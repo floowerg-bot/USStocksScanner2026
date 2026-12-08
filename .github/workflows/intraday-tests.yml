@@ -48,6 +48,8 @@ on:
       - "test_intraday_reports.py"
       - "intraday_ticker_input.py"
       - "test_intraday_ticker_input.py"
+      - "intraday_odr.py"
+      - "tests/test_intraday_odr_signal_timestamp.py"
       - "test_intraday_daily_pnl_integration.py"
       - ".github/workflows/intraday-tests.yml"
 
@@ -74,7 +76,7 @@ jobs:
 
       - name: Check Intraday app syntax
         run: |
-          python -m py_compile intraday_app.py intraday_scheduler_monitor.py intraday_alert_controls.py intraday_tasks.py intraday_engine.py intraday_reports.py intraday_report_archive.py
+          python -m py_compile intraday_app.py intraday_scheduler_monitor.py intraday_alert_controls.py intraday_tasks.py intraday_engine.py intraday_reports.py intraday_report_archive.py intraday_odr.py
 
       - name: Run Intraday tests
         run: |
@@ -93,4 +95,5 @@ jobs:
             test_intraday_tasks.py \
             test_intraday_daily_pnl_integration.py \
             test_intraday_ticker_input.py \
+            tests/test_intraday_odr_signal_timestamp.py \
             -v
