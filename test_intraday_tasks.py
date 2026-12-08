@@ -1,4 +1,5 @@
 import unittest
+import re
 from unittest.mock import MagicMock, patch
 import intraday_tasks
 
@@ -18,9 +19,31 @@ class TaskRegistryTests(unittest.TestCase):
             ["aapl", "AAPL", " nvda "], feed="iex",
         )
         self.assertEqual(result["task_id"], "ref-1")
+        self.assertRegex(result["reference_code"], r"^IN-\d{8}-[A-F0-9]{6}$")
         params = self.cursor.execute.call_args.args[1]
-        self.assertEqual(params[3], ["AAPL", "NVDA"])
-        self.assertEqual(params[4], 2)
+        self.assertEqual(params[4], ["AAPL", "NVDA"])
+        self.assertEqual(params[5], 2)
+
+    @patch("intraday_tasks._connect")
+    def test_get_task_reference_returns_short_code(self, connect):
+        connect.return_value = self.conn
+        self.cursor.fetchone.return_value = ("IN-20261208-A1B2C3",)
+        self.assertEqual(
+            intraday_tasks.get_task_reference("task-1"),
+            "IN-20261208-A1B2C3",
+        )
+
+    @patch("intraday_tasks._connect")
+    def test_get_task_by_reference_returns_named_record(self, connect):
+        connect.return_value = self.conn
+        self.cursor.fetchone.return_value = (
+            "SW-20261208-ABC123", "Swing", "DAILY_REPORT", "completed",
+            [], 0, 0, {}, {"report_date": "2026-12-08"}, None,
+            "created", "updated", "completed",
+        )
+        record = intraday_tasks.get_task_by_reference("sw-20261208-abc123")
+        self.assertEqual(record["project"], "Swing")
+        self.assertEqual(record["result_summary"]["report_date"], "2026-12-08")
 
     @patch("intraday_tasks._connect")
     def test_finish_task_stores_only_summary(self, connect):
