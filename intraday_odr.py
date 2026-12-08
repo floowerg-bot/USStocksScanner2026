@@ -301,6 +301,18 @@ def initialize_odr_storage():
     return {"success":True,"table":TABLE}
 
 
+def _previous_odr_status(row):
+    """Read status from psycopg tuple_row or dict_row results."""
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return row.get("status")
+    try:
+        return row[0]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
 def save_odr_observation(symbol, obs, now=None):
     import intraday_state as state
     now=_ny(now); status=obs.get("status")
@@ -309,7 +321,7 @@ def save_odr_observation(symbol, obs, now=None):
     with state._connect() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT status FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND symbol=%s",(state._account_scope(),now.date(),symbol))
-            row=cur.fetchone(); alert=(status=="WATCH" and (not row or row[0]!="WATCH")) or (status=="CONFIRMED" and (not row or row[0]!="CONFIRMED"))
+            row=cur.fetchone(); previous_status=_previous_odr_status(row); alert=(status=="WATCH" and previous_status!="WATCH") or (status=="CONFIRMED" and previous_status!="CONFIRMED")
             cur.execute("""INSERT INTO intraday_odr_observations(account_scope,session_date,symbol,status,observed_at,signal_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,highest_price,lowest_price,metrics)
             VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
             ON CONFLICT(account_scope,session_date,symbol) DO UPDATE SET
@@ -621,6 +633,25 @@ def save_odr_backtest_symbol(job_id, symbol, status, coverage=None, result=None)
     return True
 
 
+def _odr_backtest_record(row):
+    """Normalize psycopg dict_row and tuple_row results."""
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return {
+            "status": row.get("status"),
+            "coverage": row.get("coverage"),
+            "result": row.get("result"),
+            "updated_at": row.get("updated_at"),
+        }
+    return {
+        "status": row[0],
+        "coverage": row[1],
+        "result": row[2],
+        "updated_at": row[3],
+    }
+
+
 def get_odr_backtest_symbol(job_id, symbol):
     import intraday_state as state
     with state._connect() as conn:
@@ -628,7 +659,7 @@ def get_odr_backtest_symbol(job_id, symbol):
             cur.execute("SELECT status,coverage,result,updated_at FROM intraday_odr_backtest_symbols WHERE job_id=%s AND symbol=%s",
                         (str(job_id),str(symbol).upper()))
             row=cur.fetchone()
-    return None if not row else {"status":row[0],"coverage":row[1],"result":row[2],"updated_at":row[3]}
+    return _odr_backtest_record(row)
 
 
 def _merge_odr_exit_variant_summaries(per_symbol_results):
