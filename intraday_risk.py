@@ -27,6 +27,10 @@ MAX_OPEN_POSITIONS = 3
 MAX_DAILY_LOSS = 0.015
 
 MIN_RISK_REWARD = 2.0
+# Allow a tiny tolerance for 4-decimal price-level rounding.
+# This is not a strategy relaxation; it prevents binary-float artifacts
+# from rejecting a trade whose calculated levels were designed at 2:1.
+RR_ROUNDING_TOLERANCE = 0.001
 MAX_RISK_REWARD = 10.0
 
 ATR_STOP_MULTIPLIER = 1.5
@@ -620,7 +624,7 @@ def validate_trade(
         else:
             risk_reward = reward / risk
 
-            if risk_reward < MIN_RISK_REWARD:
+            if risk_reward < (MIN_RISK_REWARD - RR_ROUNDING_TOLERANCE):
                 reasons.append(
                     "Risk/reward below minimum 2:1"
                 )
