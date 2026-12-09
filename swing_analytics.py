@@ -71,7 +71,17 @@ def summarize_bars(
     frame.index = idx
 
     cutoff = parse_created_at(created_at)
-    frame = frame.loc[frame.index >= cutoff]
+    if interval == "1d-fallback":
+        # Yahoo daily bars are timestamped at midnight in the exchange timezone.
+        # Include the signal-day candle for pre-market signals, but exclude it
+        # for signals at/after the open because daily OHLC cannot isolate the
+        # portion of the session after the signal.
+        eligible_date = cutoff.date()
+        if cutoff.time().replace(tzinfo=None) >= dt_time(9, 30):
+            eligible_date += timedelta(days=1)
+        frame = frame.loc[[bar_date >= eligible_date for bar_date in frame.index.date]]
+    else:
+        frame = frame.loc[frame.index >= cutoff]
     frame = frame.dropna(subset=["High", "Low", "Close"])
 
     if frame.empty:
