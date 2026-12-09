@@ -35,7 +35,7 @@ class ODRMarketUniverseTests(unittest.TestCase):
     def test_odr_does_not_truncate_at_30_and_deduplicates(self):
         symbols = [f"S{i}" for i in range(123)] + ["S0", "aapl", "AAPL"]
         normalized = normalize_odr_symbols(symbols)
-        self.assertEqual(len(normalized), 125)
+        self.assertEqual(len(normalized), 124)
         self.assertEqual(len(normalized), len(set(normalized)))
         self.assertIn("S122", normalized)
 
