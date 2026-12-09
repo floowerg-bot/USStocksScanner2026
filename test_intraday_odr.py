@@ -452,4 +452,54 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(result["checked"], 1)
         self.assertEqual(result["resolved"], [])
 
+
+    def test_entry_filter_report_uses_chronological_holdout_and_sample_gate(self):
+        trades = []
+        for i in range(40):
+            date = pd.Timestamp("2026-10-01") + pd.Timedelta(days=i)
+            signal_at = date.tz_localize("America/New_York") + pd.Timedelta(hours=11, minutes=30)
+            trades.append({
+                "session_date": date.date().isoformat(),
+                "signal_at": signal_at.tz_convert("UTC").isoformat(),
+                "status": "TARGET_HIT" if i % 2 == 0 else "STOP_HIT",
+                "return_pct": 0.5 if i % 2 == 0 else -0.4,
+                "mfe_pct": 0.6,
+                "score": 85,
+                "signal_dip_pct": 0.6,
+                "trend_bullish_5m": True,
+                "ifvg_reclaimed": False,
+                "seller_absorption_estimate": True,
+                "entry_gap_pct": -0.01,
+            })
+        report = odr.summarize_odr_entry_filters(trades)
+        self.assertEqual(report["holdout_start"], trades[26]["session_date"])
+        baseline = report["filters"]["baseline_all"]
+        self.assertEqual(baseline["all"]["trades"], 40)
+        self.assertEqual(baseline["train"]["trades"], 26)
+        self.assertEqual(baseline["holdout"]["trades"], 14)
+        self.assertFalse(baseline["sample_sufficient"])
+        self.assertFalse(baseline["promotion_eligible_for_further_review"])
+
+    def test_entry_filter_report_uses_confirmed_features_and_et_time(self):
+        base = {
+            "session_date": "2026-12-01",
+            "signal_at": "2026-12-01T16:30:00+00:00",
+            "status": "TARGET_HIT",
+            "return_pct": 0.4,
+            "mfe_pct": 0.5,
+            "score": 85,
+            "signal_dip_pct": 0.6,
+            "trend_bullish_5m": True,
+            "ifvg_reclaimed": True,
+            "seller_absorption_estimate": True,
+            "entry_gap_pct": -0.02,
+        }
+        report = odr.summarize_odr_entry_filters([base])
+        filters = report["filters"]
+        self.assertEqual(filters["time_1130_1200_et"]["all"]["trades"], 1)
+        self.assertEqual(filters["trend_and_ifvg"]["all"]["trades"], 1)
+        self.assertEqual(filters["trend_and_absorption_proxy"]["all"]["trades"], 1)
+        self.assertEqual(filters["no_positive_entry_gap"]["all"]["trades"], 1)
+        self.assertIn("Exploratory", report["warning"])
+
 if __name__=="__main__": unittest.main()
