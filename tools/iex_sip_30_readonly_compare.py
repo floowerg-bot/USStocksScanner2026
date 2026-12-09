@@ -66,7 +66,7 @@ def fetch(symbol, feed):
         params["page_token"] = token
         time.sleep(0.12)
     if not rows:
-        return pd.DataFrame(columns=["open","high","low","close","volume"])
+        return pd.DataFrame(columns=["open","high","low","close","volume"]), {"pages": pages, "requests": calls, "raw_rows": 0, "rth_rows": 0}
     df = pd.DataFrame(rows).rename(columns={"t":"timestamp","o":"open","h":"high","l":"low","c":"close","v":"volume"})
     df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
     for c in ["open","high","low","close","volume"]:
