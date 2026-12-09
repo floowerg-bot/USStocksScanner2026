@@ -71,6 +71,7 @@ from intraday_odr import (
     scan_odr_market,
     format_odr_alert,
     odr_user_alert_signal,
+    mark_odr_alert_sent,
     monitor_odr_outcomes,
     get_odr_observations,
     run_odr_six_month_backtest,
@@ -1670,9 +1671,21 @@ def run_odr_scan(source="scheduled"):
                 continue
             eligible_alerts += 1
             sent = _send_intraday_report_text(format_odr_alert(alert))
+            if sent:
+                try:
+                    delivery = mark_odr_alert_sent(alert.get("symbol"))
+                except Exception:
+                    delivery = {"marked": False, "error": "delivery ledger update failed"}
+                    logger.exception(
+                        "ODR Telegram send succeeded but delivery ledger update failed: %s",
+                        alert.get("symbol"),
+                    )
+            else:
+                delivery = {"marked": False, "reason": "Telegram send failed"}
             logger.info(
                 "ODR user BUY alert delivery: %s",
-                {"symbol": alert.get("symbol"), "signal": user_signal, "sent": sent},
+                {"symbol": alert.get("symbol"), "signal": user_signal,
+                 "sent": sent, "delivery_ledger": delivery},
             )
         result["user_alerts_eligible"] = eligible_alerts
         result["user_alerts_suppressed"] = suppressed_alerts
