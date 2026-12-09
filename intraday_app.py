@@ -1686,6 +1686,15 @@ def run_odr_scan(source="scheduled"):
         symbols = get_odr_market_symbols()
         result = scan_odr_market(symbols)
         result["outcome_monitor"] = monitor_odr_outcomes()
+        if not result.get("success", False) or result.get("errors"):
+            suppressed = len(result.get("alerts", []))
+            result["alerts_suppressed_due_to_incomplete_scan"] = suppressed
+            result["alerts"] = []
+            logger.error(
+                "ODR Telegram delivery suppressed because the full-universe scan was incomplete: %s",
+                {"requested": result.get("requested_symbols"), "scanned": result.get("scanned"),
+                 "failed": result.get("failed"), "suppressed_alerts": suppressed},
+            )
         for alert in result.get("alerts", []):
             signal = odr_user_alert_signal(alert)
             if signal is None:
