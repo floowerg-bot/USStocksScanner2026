@@ -455,17 +455,21 @@ def scan_odr_market(symbols, now=None):
 
 
 def format_odr_alert(obs):
-    title="🟢 ODR — CONFIRMED REVERSAL" if obs.get("status")=="CONFIRMED" else "🟡 ODR — WATCH"
-    lines=[title,"━━━━━━━━━━━━━━━━━━━━","Symbol: "+str(obs.get("symbol","N/A")),
-      "Opening: "+str(obs.get("opening_price")),"Opening low: "+str(obs.get("opening_low")),
-      "Last: "+str(obs.get("last_price")),"Drop from open: "+str(obs.get("dip_pct"))+"%",
-      "VWAP: "+str(obs.get("vwap")),"Score: "+str(obs.get("score"))+"/100"]
-    if obs.get("status")=="CONFIRMED":
-        lines += ["Entry (analytical): "+str(obs.get("entry_price")),"Target (analytical): "+str(obs.get("target_price")),
-                  "Stop (analytical): "+str(obs.get("stop_loss")),"Risk/Reward: "+str(obs.get("risk_reward"))+":1"]
-    else: lines.append("Waiting for higher-low + VWAP reclaim + swing-high break.")
-    lines += ["ODR is separate | Long-only | READ_ONLY","No orders submitted; hidden/institutional liquidity is not directly observed."]
-    return "\n".join(lines)
+    """Compact Arabic Telegram alert; technical diagnostics remain internal."""
+    def price(value):
+        if value is None:
+            return "غير متاح"
+        try:
+            return f"{float(value):.4f}".rstrip("0").rstrip(".")
+        except (TypeError, ValueError, OverflowError):
+            return "غير متاح"
+
+    return "\n".join([
+        "السهم: " + str(obs.get("symbol", "غير معروف")),
+        "الدخول: " + price(obs.get("entry_price")),
+        "الهدف: " + price(obs.get("target_price")),
+        "وقف الخسارة: " + price(obs.get("stop_loss")),
+    ])
 
 
 def _simulate_odr_exit(day, entry_i, entry_fill, stop, target, cost_rate, max_bars=None):
