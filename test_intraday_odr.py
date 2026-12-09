@@ -274,4 +274,30 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(result["checked"], 1)
         self.assertEqual(result["resolved"], [])
 
+class ODRArabicAlertFormatTests(unittest.TestCase):
+    def test_alert_is_short_arabic_and_hides_technical_diagnostics(self):
+        message = odr.format_odr_alert({
+            "symbol": "AAPL",
+            "entry_price": 250.1234,
+            "target_price": 258.5,
+            "stop_loss": 247.75,
+            "opening_price": 252.0,
+            "vwap": 250.5,
+            "score": 95,
+            "dip_pct": 0.7,
+            "risk_reward": 2.0,
+        })
+        self.assertIn("السهم: AAPL", message)
+        self.assertIn("الدخول: 250.1234", message)
+        self.assertIn("الهدف: 258.5", message)
+        self.assertIn("وقف الخسارة: 247.75", message)
+        for hidden in ("VWAP", "Score", "Opening", "Drop from open", "Risk/Reward"):
+            self.assertNotIn(hidden, message)
+
+    def test_missing_prices_are_not_rendered_as_none(self):
+        message = odr.format_odr_alert({"symbol": "MSFT"})
+        self.assertNotIn("None", message)
+        self.assertEqual(message.count("غير متاح"), 3)
+
+
 if __name__=="__main__": unittest.main()
