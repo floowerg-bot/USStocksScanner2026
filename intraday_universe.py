@@ -19,6 +19,12 @@ _cache_lock = threading.Lock()
 _cached_symbols = None
 _cached_at = 0.0
 
+_DOW_FALLBACK = [
+    "AAPL", "AMGN", "AMZN", "AXP", "BA", "CAT", "CRM", "CSCO", "CVX", "DIS",
+    "GS", "HD", "HON", "IBM", "JNJ", "JPM", "KO", "MCD", "MMM", "MRK",
+    "MSFT", "NKE", "NVDA", "PG", "SHW", "TRV", "UNH", "V", "VZ", "WMT",
+]
+
 _HEADERS = {
     "User-Agent": "Mozilla/5.0",
     "Accept": "application/json, text/plain, */*",
@@ -53,19 +59,23 @@ def _fetch_nasdaq100():
 
 
 def _fetch_dow30():
-    tables = pd.read_html(_DOW_URL, storage_options={"User-Agent": "Mozilla/5.0"})
-    for table in tables:
-        column = next(
-            (col for col in table.columns
-             if str(col).strip().lower() in ("symbol", "ticker")),
-            None,
-        )
-        if column is None:
-            continue
-        symbols = _normalize(table[column].dropna().tolist())
-        if 25 <= len(symbols) <= 35:
-            return symbols
-    raise RuntimeError("Dow Jones constituent table was not found or was incomplete")
+    try:
+        tables = pd.read_html(_DOW_URL, storage_options={"User-Agent": "Mozilla/5.0"})
+        for table in tables:
+            column = next(
+                (col for col in table.columns
+                 if str(col).strip().lower() in ("symbol", "ticker")),
+                None,
+            )
+            if column is None:
+                continue
+            symbols = _normalize(table[column].dropna().tolist())
+            if 25 <= len(symbols) <= 35:
+                return symbols
+        log.warning("Dow Jones constituent table changed; using validated 30-symbol fallback")
+    except Exception:
+        log.exception("Dow Jones constituent fetch failed; using validated 30-symbol fallback")
+    return list(_DOW_FALLBACK)
 
 
 def get_odr_market_symbols(force_refresh=False):
