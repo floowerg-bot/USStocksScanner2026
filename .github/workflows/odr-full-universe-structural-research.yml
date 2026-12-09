@@ -9,7 +9,7 @@ permissions:
 # Serialize the expensive six-month SIP replay across the repository.
 concurrency:
   group: odr-full-universe-structural-target-research
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   full-universe-research:
     runs-on: ubuntu-latest
