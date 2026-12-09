@@ -232,4 +232,46 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(result["feed"], "sip")
         self.assertEqual(result["symbols_backtested"], 1)
 
+    def test_outcome_monitor_aliases_coalesced_signal_timestamp(self):
+        from types import SimpleNamespace
+        from datetime import datetime
+        import sys
+
+        captured = {"sql": None}
+        row = {
+            "symbol": "TEST", "entry_price": 100.0, "target_price": 105.0,
+            "stop_loss": 95.0,
+            "signal_at": datetime(2026, 12, 8, 15, 0, tzinfo=NY),
+            "highest_price": 101.0, "lowest_price": 99.0,
+        }
+
+        class Cursor:
+            rowcount = 0
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None):
+                if "COALESCE(signal_at,observed_at)" in sql:
+                    captured["sql"] = sql
+            def fetchall(self): return [row]
+
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor()
+
+        fake_state = SimpleNamespace(
+            _connect=lambda: Connection(), _account_scope=lambda: "test"
+        )
+        empty = pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"],
+                             index=pd.DatetimeIndex([], tz="UTC"))
+        with patch.dict(sys.modules, {"intraday_state": fake_state}):
+            with patch.object(odr, "fetch_alpaca_bars", return_value=(empty, {})):
+                result = odr.monitor_odr_outcomes(
+                    now=datetime(2026, 12, 8, 15, 30, tzinfo=NY)
+                )
+
+        self.assertIn("AS signal_at", captured["sql"])
+        self.assertEqual(result["checked"], 1)
+        self.assertEqual(result["resolved"], [])
+
 if __name__=="__main__": unittest.main()
