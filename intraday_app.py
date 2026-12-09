@@ -1665,7 +1665,7 @@ def run_odr_scan(source="scheduled"):
                 )
                 continue
             label = "شراء قوي" if signal == "STRONG BUY" else "شراء"
-            message = "🟢 توصية ODR: " + label + "\\n" + format_odr_alert(alert)
+            message = "🟢 توصية ODR: " + label + "\n" + format_odr_alert(alert)
             sent = _send_intraday_report_text(message)
             logger.info(
                 "ODR confirmed alert delivery: %s",
