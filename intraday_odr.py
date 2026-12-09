@@ -743,6 +743,17 @@ def backtest_odr_symbol(symbol, frame, progress_callback=None):
             "time_to_target_minutes":(exit_i-entry_i+1) if status=="TARGET_HIT" else None,
             "score":signal.get("score"),
             "confidence_bucket":("70-79" if signal.get("score",0)<80 else "80-89" if signal.get("score",0)<90 else "90-100"),
+            "signal_dip_pct":float(signal.get("dip_pct") or 0),
+            "higher_low":bool(signal.get("higher_low")),
+            "vwap_reclaimed":bool(signal.get("vwap_reclaimed")),
+            "breakout":bool(signal.get("breakout")),
+            "momentum_up":bool(signal.get("momentum_up")),
+            "trend_bullish_5m":bool(signal.get("trend_bullish_5m")),
+            "ifvg_reclaimed":bool(signal.get("ifvg_reclaimed")),
+            "seller_absorption_estimate":bool(signal.get("seller_absorption_estimate")),
+            "risk_reward":float(signal.get("risk_reward") or 0),
+            "entry_gap_pct":round(((entry_raw / float(signal.get("last_price"))) - 1) * 100, 5)
+                if float(signal.get("last_price") or 0) > 0 else None,
         })
         risk = entry_fill - stop
         variant_specs = {
@@ -798,6 +809,94 @@ def get_odr_backtest_symbol(job_id, symbol):
                         (str(job_id),str(symbol).upper()))
             row=cur.fetchone()
     return _odr_backtest_record(row)
+
+
+def _odr_entry_filter_metrics(rows):
+    resolved = [x for x in rows if x.get("status") in ("TARGET_HIT", "STOP_HIT")]
+    targets = [x for x in resolved if x.get("status") == "TARGET_HIT"]
+    stops = [x for x in resolved if x.get("status") == "STOP_HIT"]
+    returns = [float(x.get("return_pct", 0)) for x in rows if x.get("return_pct") is not None]
+    resolved_returns = [float(x.get("return_pct", 0)) for x in resolved if x.get("return_pct") is not None]
+    return {
+        "trades": len(rows),
+        "resolved": len(resolved),
+        "targets": len(targets),
+        "stops": len(stops),
+        "expired": sum(x.get("status") == "EXPIRED" for x in rows),
+        "win_rate_pct": round(len(targets) / len(resolved) * 100, 3) if resolved else None,
+        "expectancy_resolved_pct": round(sum(resolved_returns) / len(resolved_returns), 5) if resolved_returns else None,
+        "average_return_all_pct": round(sum(returns) / len(returns), 5) if returns else None,
+        "average_mfe_pct": round(sum(float(x.get("mfe_pct", 0)) for x in rows) / len(rows), 5) if rows else None,
+    }
+
+
+def summarize_odr_entry_filters(trades):
+    """Exploratory post-signal filters with a chronological holdout; never changes live alerts."""
+    trades = list(trades or [])
+    if not trades:
+        return {"holdout_start": None, "filters": {}}
+    dates = sorted({str(x.get("session_date")) for x in trades if x.get("session_date")})
+    if len(dates) >= 2:
+        split_index = max(1, min(len(dates) - 1, int(len(dates) * 0.65)))
+        holdout_start = dates[split_index]
+    else:
+        holdout_start = dates[0]
+    def in_window(row, start, end):
+        try:
+            stamp = pd.Timestamp(row["signal_at"])
+            if stamp.tzinfo is None:
+                return False
+            local = stamp.tz_convert(NY)
+            minute = local.hour * 60 + local.minute
+            return start <= minute < end
+        except (KeyError, TypeError, ValueError):
+            return False
+    filters = {
+        "baseline_all": lambda x: True,
+        "trend_bullish_5m": lambda x: x.get("trend_bullish_5m") is True,
+        "ifvg_reclaimed": lambda x: x.get("ifvg_reclaimed") is True,
+        "seller_absorption_proxy": lambda x: x.get("seller_absorption_estimate") is True,
+        "trend_and_absorption_proxy": lambda x: x.get("trend_bullish_5m") is True and x.get("seller_absorption_estimate") is True,
+        "trend_and_ifvg": lambda x: x.get("trend_bullish_5m") is True and x.get("ifvg_reclaimed") is True,
+        "dip_at_least_0_50pct": lambda x: float(x.get("signal_dip_pct") or 0) >= 0.50,
+        "score_80_89": lambda x: 80 <= float(x.get("score") or 0) < 90,
+        "score_below_90": lambda x: float(x.get("score") or 0) < 90,
+        "no_positive_entry_gap": lambda x: x.get("entry_gap_pct") is not None and float(x["entry_gap_pct"]) <= 0,
+        "time_1130_1200_et": lambda x: in_window(x, 690, 720),
+        "trend_absorption_score_80_89": lambda x: (
+            x.get("trend_bullish_5m") is True
+            and x.get("seller_absorption_estimate") is True
+            and 80 <= float(x.get("score") or 0) < 90
+        ),
+    }
+    output = {}
+    for name, predicate in filters.items():
+        selected = [x for x in trades if predicate(x)]
+        train = [x for x in selected if str(x.get("session_date") or "") < holdout_start]
+        holdout = [x for x in selected if str(x.get("session_date") or "") >= holdout_start]
+        train_stats = _odr_entry_filter_metrics(train)
+        holdout_stats = _odr_entry_filter_metrics(holdout)
+        sufficient = len(selected) >= 30 and holdout_stats["resolved"] >= 20
+        positive_both = (
+            train_stats["expectancy_resolved_pct"] is not None
+            and holdout_stats["expectancy_resolved_pct"] is not None
+            and train_stats["expectancy_resolved_pct"] > 0
+            and holdout_stats["expectancy_resolved_pct"] > 0
+        )
+        output[name] = {
+            "all": _odr_entry_filter_metrics(selected),
+            "train": train_stats,
+            "holdout": holdout_stats,
+            "sample_sufficient": sufficient,
+            "positive_expectancy_in_train_and_holdout": positive_both,
+            "promotion_eligible_for_further_review": bool(sufficient and positive_both),
+        }
+    return {
+        "holdout_start": holdout_start,
+        "split": "Chronological; first 65% of unique signal dates for research, remaining dates held out",
+        "filters": output,
+        "warning": "Exploratory post-signal selection only. Multiple filters are compared; no filter is approved for production without independent validation.",
+    }
 
 
 def _merge_odr_exit_variant_summaries(per_symbol_results):
@@ -946,6 +1045,7 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None, feed=N
         "average_time_to_target_minutes":round(sum(target_times)/len(target_times),2) if target_times else None,
         "confidence_breakdown":confidence,
         "exit_variant_analysis":_merge_odr_exit_variant_summaries(per),
+        "entry_filter_analysis":summarize_odr_entry_filters(trades),
         "slippage_bps_per_side":SLIPPAGE_BPS,
         "fee_bps_per_side":FEE_BPS,
         "trades":trades,"per_symbol":per,
