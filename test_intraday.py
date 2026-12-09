@@ -689,6 +689,133 @@ class TestTradeLevels(unittest.TestCase):
         self.assertGreater(result["stop_loss"], 100)
 
 
+class TestDynamicTargetEngineIntegration(unittest.TestCase):
+
+    def test_scan_path_uses_dynamic_target_before_final_risk_gate(self):
+        ny = ZoneInfo("America/New_York")
+        now = datetime(2026, 12, 9, 10, 0, tzinfo=ny)
+
+        index_1m = pd.date_range(
+            "2026-12-09T14:00:00Z", periods=40, freq="1min"
+        )
+        index_5m = pd.date_range(
+            "2026-12-09T13:00:00Z", periods=40, freq="5min"
+        )
+        index_15m = pd.date_range(
+            "2026-12-08T14:00:00Z", periods=40, freq="15min"
+        )
+
+        def bars(index, highs=None):
+            count = len(index)
+            values = highs or [102.0] * count
+            return pd.DataFrame(
+                {
+                    "Open": [100.0] * count,
+                    "High": values,
+                    "Low": [98.0] * count,
+                    "Close": [100.0] * count,
+                    "Volume": [10000.0] * count,
+                },
+                index=index,
+            )
+
+        frame_15m = bars(
+            index_15m,
+            [102, 103, 108, 104, 103, 112, 105, 104, 103]
+            + [104] * 31,
+        )
+        frames = {
+            "1Min": bars(index_1m),
+            "5Min": bars(index_5m),
+            "15Min": frame_15m,
+        }
+        signal = {
+            "signal": "STRONG BUY",
+            "direction": "BUY",
+            "score": 90,
+            "entry_ready": True,
+            "entry_price": 100.0,
+            "price": 100.0,
+            "atr": 2.0,
+            "support": 95.0,
+            "resistance": 99.0,
+            "vwap": 99.0,
+            "rsi": 62.0,
+            "volume_ratio": 1.5,
+            "trend_aligned": True,
+            "trend_15m": "BULLISH",
+            "breakout": True,
+        }
+
+        with (
+            patch.object(intraday_engine, "is_regular_session", return_value=True),
+            patch.object(intraday_engine, "is_closing_window", return_value=False),
+            patch.object(
+                intraday_engine,
+                "get_historical_bars",
+                side_effect=lambda symbol, timeframe, now: frames[timeframe],
+            ),
+            patch.object(
+                intraday_engine,
+                "get_session_bars",
+                return_value=bars(index_5m),
+            ),
+            patch.object(
+                intraday_engine,
+                "validate_candle_freshness",
+                return_value=(True, "Fresh data"),
+            ),
+            patch.object(
+                intraday_engine,
+                "validate_timeframe_synchronization",
+                return_value=(True, "Synchronized"),
+            ),
+            patch.object(
+                intraday_engine,
+                "analyze_intraday_signal",
+                return_value=signal,
+            ),
+            patch.object(
+                intraday_engine,
+                "get_asset_details",
+                return_value={"tradable": True},
+            ),
+            patch.object(
+                intraday_engine,
+                "validate_asset_for_direction",
+                return_value=(True, "Asset eligible"),
+            ),
+        ):
+            result = intraday_engine.analyze_stock(
+                "AAPL",
+                session_start_equity=100000,
+                daily_pnl=0,
+                now=now,
+                account={
+                    "equity": 100000,
+                    "buying_power": 100000,
+                    "trading_blocked": False,
+                },
+                positions=[],
+                market_clock={},
+                daily_pnl_verified=True,
+                risk_usable=True,
+            )
+
+        self.assertTrue(result["trade_levels"]["valid"], result)
+        self.assertEqual(
+            result["trade_levels"]["target_method"],
+            "NEAREST_15M_SWING_RESISTANCE",
+        )
+        self.assertEqual(result["trade_levels"]["target_resistance"], 108.0)
+        self.assertLess(result["trade_levels"]["target"], 108.0)
+        self.assertGreaterEqual(result["trade_levels"]["risk_reward"], 2.0)
+        self.assertTrue(result["risk_check"]["approved"], result)
+        self.assertTrue(result["execution_candidate"])
+        self.assertFalse(result["order_submitted"])
+        self.assertEqual(result["execution_mode"], "READ_ONLY")
+
+
 # ==========================================================
 # DAILY LOSS GUARD
 # ==========================================================
