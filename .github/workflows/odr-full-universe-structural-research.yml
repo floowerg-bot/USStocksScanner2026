@@ -38,7 +38,7 @@ jobs:
           restore-keys: |
             odr-full-universe-checkpoints-
       - name: Run structural target unit tests
-        run: python -m unittest -v test_odr_structural_targets.py test_odr_market_universe.py
+        run: python -m unittest -v test_odr_structural_targets.py test_odr_market_universe.py test_odr_full_universe_research.py
       - name: Fetch six-month SIP history and replay full Nasdaq-100 + Dow Jones
         run: python -u tools/odr_full_universe_structural_research.py
       - uses: actions/upload-artifact@v4
