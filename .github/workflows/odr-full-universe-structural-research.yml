@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install research dependencies
-        run: python -m pip install --upgrade pip pandas requests
+        run: python -m pip install --upgrade pip pandas requests lxml
       - name: Compile research modules
         run: python -m py_compile intraday_odr.py intraday_universe.py odr_structural_targets.py tools/odr_full_universe_structural_research.py
       - name: Run structural target unit tests
