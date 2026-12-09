@@ -1,0 +1,29 @@
+name: Intraday Risk Rounding Regression
+
+on:
+  pull_request:
+    branches: [intraday-production]
+    paths:
+      - "intraday_risk.py"
+      - "test_intraday_risk_rounding.py"
+      - ".github/workflows/intraday-risk-rounding.yml"
+  push:
+    branches: [fix/strong-buy-risk-rounding-v1]
+    paths:
+      - "intraday_risk.py"
+      - "test_intraday_risk_rounding.py"
+      - ".github/workflows/intraday-risk-rounding.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  risk-rounding-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run risk rounding regression tests
+        run: python -m unittest -v test_intraday_risk_rounding.py
