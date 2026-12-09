@@ -324,13 +324,6 @@ def calculate_trade_levels(
                 "reason": "Invalid BUY stop level",
             }
 
-        risk_per_share = entry - stop
-
-        target = (
-            entry
-            + risk_per_share * rr
-        )
-
     else:
         stop = entry + atr_distance
 
@@ -355,12 +348,41 @@ def calculate_trade_levels(
                 "reason": "Invalid SELL stop level",
             }
 
-        risk_per_share = stop - entry
+    # Validate the levels that will actually be published. Rounding
+    # stop/target independently to nearest can turn a mathematically
+    # exact 2:1 setup into 1.9999:1 and incorrectly reject it.
+    rounded_entry = _round_price(entry)
+    rounded_stop = _round_price(stop)
 
-        target = (
-            entry
-            - risk_per_share * rr
-        )
+    if direction == "BUY" and (
+        rounded_stop <= 0 or rounded_stop >= rounded_entry
+    ):
+        return {
+            "valid": False,
+            "reason": "Rounded BUY stop level is invalid",
+        }
+
+    if direction == "SELL" and rounded_stop <= rounded_entry:
+        return {
+            "valid": False,
+            "reason": "Rounded SELL stop level is invalid",
+        }
+
+    risk_per_share = abs(rounded_entry - rounded_stop)
+    raw_target = (
+        rounded_entry + risk_per_share * rr
+        if direction == "BUY"
+        else rounded_entry - risk_per_share * rr
+    )
+
+    # Four-decimal price precision is retained. Round the target away
+    # from entry so the published levels never fall below the minimum
+    # reward/risk because of truncation/nearest rounding.
+    price_scale = 10000
+    if direction == "BUY":
+        target = math.ceil(raw_target * price_scale - 1e-9) / price_scale
+    else:
+        target = math.floor(raw_target * price_scale + 1e-9) / price_scale
 
     if target <= 0:
         return {
@@ -368,18 +390,35 @@ def calculate_trade_levels(
             "reason": "Calculated target is invalid",
         }
 
-    reward_per_share = abs(
-        target - entry
-    )
+    reward_per_share = abs(target - rounded_entry)
+    calculated_rr = reward_per_share / risk_per_share
 
-    calculated_rr = (
-        reward_per_share / risk_per_share
-    )
+    # If outward rounding crosses the configured maximum, move one
+    # tick toward entry; still enforce the minimum below.
+    if calculated_rr > MAX_RISK_REWARD + EPSILON:
+        if direction == "BUY":
+            target = math.floor(raw_target * price_scale + 1e-9) / price_scale
+        else:
+            target = math.ceil(raw_target * price_scale - 1e-9) / price_scale
+        reward_per_share = abs(target - rounded_entry)
+        calculated_rr = reward_per_share / risk_per_share
 
-    if calculated_rr < MIN_RISK_REWARD:
+    if (
+        reward_per_share + EPSILON
+        < risk_per_share * MIN_RISK_REWARD
+    ):
         return {
             "valid": False,
             "reason": "Calculated reward/risk is insufficient",
+        }
+
+    if (
+        reward_per_share - EPSILON
+        > risk_per_share * MAX_RISK_REWARD
+    ):
+        return {
+            "valid": False,
+            "reason": "Calculated reward/risk exceeds maximum",
         }
 
     return {
@@ -387,9 +426,9 @@ def calculate_trade_levels(
 
         "direction": direction,
 
-        "entry": _round_price(entry),
+        "entry": rounded_entry,
 
-        "stop_loss": _round_price(stop),
+        "stop_loss": rounded_stop,
 
         "target": _round_price(target),
 
