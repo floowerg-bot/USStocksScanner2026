@@ -54,6 +54,38 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(summary["resolved_win_rate_pct"], 50.0)
         self.assertAlmostEqual(summary["average_net_return_pct"], 0.23333, places=5)
 
+    def test_watch_observation_is_saved_without_alert_required(self):
+        from types import SimpleNamespace
+        from datetime import datetime
+        import sys
+
+        class Cursor:
+            def __init__(self, previous): self.previous = previous
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None): pass
+            def fetchone(self): return {"status": None}
+
+        class Connection:
+            def __init__(self, previous): self.previous = previous
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor(self.previous)
+
+        fake_state = SimpleNamespace(
+            _connect=lambda: Connection(None),
+            _account_scope=lambda: "test",
+        )
+        watch = {"status": "WATCH", "opening_price": 100, "opening_low": 98,
+                 "last_price": 99, "dip_pct": 2, "entry_price": None,
+                 "target_price": None, "stop_loss": None}
+        with patch.dict(sys.modules, {"intraday_state": fake_state}):
+            result = odr.save_odr_observation(
+                "TEST", watch, now=datetime(2026, 12, 8, 10, 0, tzinfo=NY)
+            )
+        self.assertTrue(result["saved"])
+        self.assertFalse(result["alert_required"])
+
     def test_watch_is_never_a_user_alert_even_with_max_score(self):
         watch = {
             "status": "WATCH", "score": 100, "symbol": "TSLA",
