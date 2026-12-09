@@ -54,6 +54,51 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(summary["resolved_win_rate_pct"], 50.0)
         self.assertAlmostEqual(summary["average_net_return_pct"], 0.23333, places=5)
 
+    def test_watch_is_never_a_user_alert_even_with_max_score(self):
+        watch = {
+            "status": "WATCH", "score": 100, "symbol": "TSLA",
+            "higher_low": True, "vwap_reclaimed": True, "breakout": True,
+            "momentum_up": True, "entry_price": 100, "target_price": 105,
+            "stop_loss": 98, "risk_reward": 2,
+        }
+        self.assertIsNone(odr.odr_user_alert_signal(watch))
+        self.assertEqual(odr.format_odr_alert(watch), "")
+
+    def test_confirmed_setup_is_delivered_as_buy(self):
+        confirmed = {
+            "status": "CONFIRMED", "score": 80, "symbol": "INTC",
+            "higher_low": True, "vwap_reclaimed": True, "breakout": True,
+            "momentum_up": True, "trend_bullish_5m": False,
+            "ifvg_reclaimed": False, "entry_price": 55.0,
+            "target_price": 57.0, "stop_loss": 54.0, "risk_reward": 2.0,
+        }
+        self.assertEqual(odr.odr_user_alert_signal(confirmed), "BUY")
+        message = odr.format_odr_alert(confirmed)
+        self.assertIn("شراء (BUY)", message)
+        self.assertIn("الرمز: INTC", message)
+        self.assertNotIn("WATCH", message)
+
+    def test_high_quality_confirmed_setup_is_strong_buy(self):
+        confirmed = {
+            "status": "CONFIRMED", "score": 95, "symbol": "TSLA",
+            "higher_low": True, "vwap_reclaimed": True, "breakout": True,
+            "momentum_up": True, "trend_bullish_5m": True,
+            "ifvg_reclaimed": True, "entry_price": 100.0,
+            "target_price": 106.0, "stop_loss": 98.0, "risk_reward": 3.0,
+        }
+        self.assertEqual(odr.odr_user_alert_signal(confirmed), "STRONG BUY")
+        self.assertIn("شراء قوي (STRONG BUY)", odr.format_odr_alert(confirmed))
+
+    def test_confirmed_setup_with_invalid_risk_is_suppressed(self):
+        confirmed = {
+            "status": "CONFIRMED", "score": 100, "symbol": "MU",
+            "higher_low": True, "vwap_reclaimed": True, "breakout": True,
+            "momentum_up": True, "trend_bullish_5m": True,
+            "ifvg_reclaimed": True, "entry_price": 100.0,
+            "target_price": 101.0, "stop_loss": 99.0, "risk_reward": 1.0,
+        }
+        self.assertIsNone(odr.odr_user_alert_signal(confirmed))
+
     def test_no_setup_without_opening_dip(self):
         r=odr.analyze_odr(make_bars([100+i*.01 for i in range(30)]))
         self.assertEqual(r["status"],"NO_SETUP")
