@@ -431,13 +431,19 @@ def calculate_trade_levels(
                 return {
                     "valid": False,
                     "reason": (
-                        "Nearest overhead resistance is inside the minimum "
+                        "Nearest structural target level is inside the minimum "
                         "2:1 reward/risk distance"
                     ),
-                    "target_method": "NEAREST_15M_SWING_RESISTANCE",
+                    "target_method": (
+                        "NEAREST_15M_SWING_RESISTANCE"
+                        if direction == "BUY"
+                        else "NEAREST_15M_SWING_SUPPORT"
+                    ),
                     "nearest_resistance": _round_price(nearest_resistance),
                     "minimum_target": _round_price(
                         rounded_entry + minimum_reward
+                        if direction == "BUY"
+                        else rounded_entry - minimum_reward
                     ),
                 }
 
