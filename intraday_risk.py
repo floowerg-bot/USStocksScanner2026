@@ -779,12 +779,15 @@ def validate_trade(
         else:
             risk_reward = reward / risk
 
-            if risk_reward < MIN_RISK_REWARD:
+            # Tolerate only floating-point representation noise. This
+            # is many orders smaller than one published price tick and
+            # does not relax the actual 2:1 threshold.
+            if risk_reward + EPSILON < MIN_RISK_REWARD:
                 reasons.append(
                     "Risk/reward below minimum 2:1"
                 )
 
-            if risk_reward > MAX_RISK_REWARD:
+            if risk_reward - EPSILON > MAX_RISK_REWARD:
                 reasons.append(
                     "Risk/reward exceeds maximum allowed"
                 )
@@ -844,7 +847,7 @@ def validate_trade(
         "reasons": reasons,
 
         "risk_reward": (
-            round(risk_reward, 2)
+            round(risk_reward, 4)
             if risk_reward is not None
             else None
         ),
