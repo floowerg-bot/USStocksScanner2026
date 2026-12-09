@@ -1,6 +1,8 @@
 name: ODR structural target research
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [intraday-production]
   push:
     branches: [experiment/odr-structural-targets-v1]
     paths:
