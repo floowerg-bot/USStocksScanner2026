@@ -371,6 +371,33 @@ class TestPositionSizing(unittest.TestCase):
 
 class TestTradeLevels(unittest.TestCase):
 
+    def test_confirmed_15m_swing_highs_are_extracted_nearest_first(self):
+        highs = [100, 101, 105, 102, 101, 107, 103, 102, 101]
+        bars = pd.DataFrame({"High": highs})
+
+        candidates = intraday_engine._target_resistance_candidates(
+            bars,
+            entry_price=104,
+        )
+
+        self.assertEqual(candidates, [105.0, 107.0])
+
+    def test_pivot_extraction_rejects_invalid_inputs(self):
+        self.assertEqual(
+            intraday_engine._target_resistance_candidates(
+                pd.DataFrame({"Close": [100, 101, 102, 103, 104]}),
+                entry_price=100,
+            ),
+            [],
+        )
+        self.assertEqual(
+            intraday_engine._target_resistance_candidates(
+                pd.DataFrame({"High": [100, 101, 102]}),
+                entry_price=100,
+            ),
+            [],
+        )
+
     def test_valid_buy_levels(self):
         result = risk.calculate_trade_levels(
             direction="BUY",
@@ -442,6 +469,140 @@ class TestTradeLevels(unittest.TestCase):
             result["risk_reward"],
             2.0,
         )
+
+    def test_dynamic_target_uses_nearest_overhead_resistance(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            100,
+            2,
+            target_candidates=[112, 118],
+            dynamic_target=True,
+            trend_aligned=True,
+            volume_ratio=1.5,
+            breakout=True,
+            rsi=62,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(
+            result["target_method"],
+            "NEAREST_15M_SWING_RESISTANCE",
+        )
+        self.assertAlmostEqual(result["target_resistance"], 112.0)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+        self.assertLess(result["target"], result["target_resistance"])
+
+    def test_dynamic_sell_target_uses_nearest_underlying_support(self):
+        result = risk.calculate_trade_levels(
+            "SELL",
+            100,
+            2,
+            target_candidates=[88, 90],
+            dynamic_target=True,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(
+            result["target_method"],
+            "NEAREST_15M_SWING_SUPPORT",
+        )
+        self.assertLess(result["target"], 95)
+        self.assertLess(result["target"], result["entry"])
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+
+    def test_dynamic_target_blocks_resistance_inside_two_r(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            100,
+            2,
+            target_candidates=[105, 112],
+            dynamic_target=True,
+        )
+
+        self.assertFalse(result["valid"])
+        self.assertIn("inside the minimum 2:1", result["reason"])
+
+    def test_dynamic_target_uses_momentum_projection_without_resistance(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            100,
+            2,
+            target_candidates=[],
+            dynamic_target=True,
+            trend_aligned=True,
+            volume_ratio=1.5,
+            breakout=True,
+            rsi=62,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(
+            result["target_method"],
+            "ATR_MOMENTUM_PROJECTION",
+        )
+        self.assertGreaterEqual(result["risk_reward"], 3.7)
+
+    def test_dynamic_target_varies_with_momentum_strength(self):
+        weak = risk.calculate_trade_levels(
+            "BUY", 100, 2,
+            dynamic_target=True,
+            trend_aligned=True,
+            volume_ratio=0.9,
+            breakout=False,
+            rsi=50,
+        )
+        strong = risk.calculate_trade_levels(
+            "BUY", 100, 2,
+            dynamic_target=True,
+            trend_aligned=True,
+            volume_ratio=1.8,
+            breakout=True,
+            rsi=62,
+        )
+
+        self.assertTrue(weak["valid"], weak)
+        self.assertTrue(strong["valid"], strong)
+        self.assertGreater(strong["risk_reward"], weak["risk_reward"])
+
+    def test_real_csco_rounding_regression(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            119.57,
+            0.4872,
+            risk_reward=2.0,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(result["entry"], 119.57)
+        self.assertEqual(result["stop_loss"], 118.8392)
+        self.assertEqual(result["target"], 121.0316)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+
+    def test_real_msft_rounding_regression(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            474.02,
+            1.8359,
+            risk_reward=2.0,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(result["stop_loss"], 471.2661)
+        self.assertEqual(result["target"], 479.5278)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+
+    def test_real_isrg_rounding_regression(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            423.56,
+            0.9064,
+            risk_reward=2.0,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(result["stop_loss"], 422.2004)
+        self.assertEqual(result["target"], 426.2792)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
 
     def test_reject_reward_risk_below_minimum(self):
         result = risk.calculate_trade_levels(
@@ -526,6 +687,149 @@ class TestTradeLevels(unittest.TestCase):
 
         self.assertTrue(result["valid"])
         self.assertGreater(result["stop_loss"], 100)
+
+
+class TestDynamicTargetEngineIntegration(unittest.TestCase):
+
+    def test_scan_path_uses_dynamic_target_before_final_risk_gate(self):
+        ny = ZoneInfo("America/New_York")
+        now = datetime(2026, 12, 9, 10, 0, tzinfo=ny)
+
+        index_1m = pd.date_range(
+            "2026-12-09T14:00:00Z", periods=40, freq="1min"
+        )
+        index_5m = pd.date_range(
+            "2026-12-09T13:00:00Z", periods=40, freq="5min"
+        )
+        index_15m = pd.date_range(
+            "2026-12-08T14:00:00Z", periods=40, freq="15min"
+        )
+
+        def bars(index, highs=None):
+            count = len(index)
+            values = highs or [102.0] * count
+            return pd.DataFrame(
+                {
+                    "Open": [100.0] * count,
+                    "High": values,
+                    "Low": [98.0] * count,
+                    "Close": [100.0] * count,
+                    "Volume": [10000.0] * count,
+                },
+                index=index,
+            )
+
+        frame_15m = bars(
+            index_15m,
+            [102, 103, 108, 104, 103, 112, 105, 104, 103]
+            + [104] * 31,
+        )
+        frames = {
+            "1Min": bars(index_1m),
+            "5Min": bars(index_5m),
+            "15Min": frame_15m,
+        }
+        signal = {
+            "signal": "STRONG BUY",
+            "direction": "BUY",
+            "score": 90,
+            "entry_ready": True,
+            "entry_price": 100.0,
+            "price": 100.0,
+            "atr": 2.0,
+            "support": 95.0,
+            "resistance": 99.0,
+            "vwap": 99.0,
+            "rsi": 62.0,
+            "volume_ratio": 1.5,
+            "trend_aligned": True,
+            "trend_15m": "BULLISH",
+            "breakout": True,
+        }
+
+        with (
+            patch.object(intraday_engine, "is_regular_session", return_value=True),
+            patch.object(intraday_engine, "is_closing_window", return_value=False),
+            patch.object(
+                intraday_engine,
+                "get_historical_bars",
+                side_effect=lambda symbol, timeframe, now: frames[timeframe],
+            ),
+            patch.object(
+                intraday_engine,
+                "get_session_bars",
+                return_value=bars(index_5m),
+            ),
+            patch.object(
+                intraday_engine,
+                "remove_unclosed_candle",
+                side_effect=lambda frame, *args, **kwargs: frame,
+            ),
+            patch.object(
+                intraday_engine,
+                "get_market_close_time",
+                return_value=datetime(2026, 12, 9, 16, 0, tzinfo=ny),
+            ),
+            patch.object(
+                intraday_engine,
+                "filter_current_session_bars",
+                return_value=bars(index_5m),
+            ),
+            patch.object(
+                intraday_engine,
+                "validate_candle_freshness",
+                return_value=(True, "Fresh data"),
+            ),
+            patch.object(
+                intraday_engine,
+                "validate_timeframe_synchronization",
+                return_value=(True, "Synchronized"),
+            ),
+            patch.object(
+                intraday_engine,
+                "analyze_intraday_signal",
+                return_value=signal,
+            ),
+            patch.object(
+                intraday_engine,
+                "get_asset_details",
+                return_value={"tradable": True},
+            ),
+            patch.object(
+                intraday_engine,
+                "validate_asset_for_direction",
+                return_value=(True, "Asset eligible"),
+            ),
+        ):
+            result = intraday_engine.analyze_stock(
+                "AAPL",
+                session_start_equity=100000,
+                daily_pnl=0,
+                now=now,
+                account={
+                    "equity": 100000,
+                    "buying_power": 100000,
+                    "trading_blocked": False,
+                },
+                positions=[],
+                market_clock={},
+                daily_pnl_verified=True,
+                risk_usable=True,
+            )
+
+        self.assertIn("trade_levels", result, f"Unexpected early block: {result}")
+        self.assertTrue(result["trade_levels"]["valid"], result)
+        self.assertEqual(
+            result["trade_levels"]["target_method"],
+            "NEAREST_15M_SWING_RESISTANCE",
+        )
+        self.assertEqual(result["trade_levels"]["target_resistance"], 108.0)
+        self.assertLess(result["trade_levels"]["target"], 108.0)
+        self.assertGreaterEqual(result["trade_levels"]["risk_reward"], 2.0)
+        self.assertTrue(result["risk_check"]["approved"], result)
+        self.assertTrue(result["execution_candidate"])
+        self.assertFalse(result["order_submitted"])
+        self.assertEqual(result["execution_mode"], "READ_ONLY")
 
 
 # ==========================================================
@@ -749,6 +1053,42 @@ class TestTradeValidation(unittest.TestCase):
         )
 
         self.assertFalse(result["approved"])
+
+    def test_real_csco_published_levels_pass_final_validation(self):
+        result = self.valid_buy(
+            account_equity=100000,
+            session_start_equity=100000,
+            entry_price=119.57,
+            stop_price=118.8392,
+            target_price=121.0316,
+        )
+        self.assertTrue(result["approved"], result)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+
+    def test_real_isrg_levels_with_float_noise_pass_final_validation(self):
+        result = self.valid_buy(
+            account_equity=100000,
+            session_start_equity=100000,
+            entry_price=420.72,
+            stop_price=419.4831,
+            target_price=423.1938,
+        )
+        self.assertTrue(result["approved"], result)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+
+    def test_csco_target_one_tick_inside_two_r_is_rejected(self):
+        result = self.valid_buy(
+            account_equity=100000,
+            session_start_equity=100000,
+            entry_price=119.57,
+            stop_price=118.8392,
+            target_price=121.0315,
+        )
+        self.assertFalse(result["approved"])
+        self.assertIn(
+            "Risk/reward below minimum 2:1",
+            result["reasons"],
+        )
 
     def test_reward_risk_below_minimum_blocks(self):
         result = self.valid_buy(

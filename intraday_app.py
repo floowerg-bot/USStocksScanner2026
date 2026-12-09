@@ -913,12 +913,12 @@ def display_ratio(value):
 
 def signal_label(signal):
     labels = {
-        "STRONG BUY": "🟢 STRONG BUY",
-        "STRONG_BUY": "🟢 STRONG BUY",
-        "BUY": "🟢 BUY",
-        "WAIT": "🟡 WAIT",
-        "AVOID": "🔴 AVOID",
-        "SELL": "🔴 SELL",
+        "STRONG BUY": "🟢 شراء قوي",
+        "STRONG_BUY": "🟢 شراء قوي",
+        "BUY": "🟢 شراء",
+        "WAIT": "🟡 انتظار",
+        "AVOID": "🔴 تجنب",
+        "SELL": "🔴 بيع",
     }
 
     normalized = str(signal or "UNKNOWN").upper()
@@ -980,24 +980,51 @@ def format_stock_card(item, show_indicators=True):
     if stop is None:
         stop = levels.get("stop_loss")
 
+    target_method_labels = {
+        "NEAREST_15M_SWING_RESISTANCE": "أقرب قمة مقاومة مؤكدة على إطار 15 دقيقة",
+        "ATR_MOMENTUM_PROJECTION": "إسقاط ATR وفق الزخم والحجم والاتجاه",
+        "NEAREST_15M_SWING_SUPPORT": "أقرب قاع دعم مؤكد على إطار 15 دقيقة",
+    }
+    target_method = target_method_labels.get(
+        levels.get("target_method"),
+        "مستويات فنية ديناميكية",
+    )
+    direction_label = {
+        "BUY": "شراء",
+        "SELL": "بيع",
+    }.get(str(item.get("direction") or "").upper(), "غير محدد")
+    trend_label = {
+        "BULLISH": "صاعد",
+        "BEARISH": "هابط",
+        "SIDEWAYS": "عرضي",
+        "MIXED": "مختلط",
+    }.get(str(item.get("trend_15m") or "").upper(), "غير متاح")
+    trend_alignment_label = (
+        "متوافق" if item.get("trend_aligned") is True
+        else "غير متوافق" if item.get("trend_aligned") is False
+        else "غير متاح"
+    )
+
     lines = [
         "━━━━━━━━━━━━━━━━",
         f"📌 {symbol}",
-        f"Signal: {signal_label(signal)}",
-        f"Direction: {display_value(item.get('direction'))}",
-        f"Score: {display_value(item.get('score'))}/100",
+        f"الإشارة: {signal_label(signal)}",
+        f"الاتجاه: {direction_label}",
+        f"التقييم: {display_value(item.get('score'))}/100",
         "",
-        f"💵 Current Price: {display_price(item.get('price'))}",
-        f"🎯 Entry: {display_price(entry)}",
-        f"🏁 Target: {display_price(target)}",
-        f"🛑 Stop Loss: {display_price(stop)}",
+        f"💵 السعر الحالي: {display_price(item.get('price'))}",
+        f"🎯 الدخول: {display_price(entry)}",
+        f"🏁 الهدف: {display_price(target)}",
+        f"🧭 منهج الهدف: {target_method}" if levels.get("target_method") else None,
+        f"🛑 وقف الخسارة: {display_price(stop)}",
+        f"العائد إلى المخاطرة: {display_value(levels.get('risk_reward'))}R" if levels.get("risk_reward") is not None else None,
         "",
-        "",
-        f"Risk Gate: {'🟢 PASS' if isinstance(item.get('risk_check'), dict) and item.get('risk_check', {}).get('approved') is True else '⏸ NOT READY'}",
-        f"Entry Ready: {'YES' if item.get('entry_ready') is True else 'NO'}",
-        f"Data Quality: {'FRESH' if isinstance(item.get('data_quality'), dict) and item.get('data_quality') and all(isinstance(v, dict) and v.get('valid') is True for v in item.get('data_quality', {}).values()) else 'CHECK'}",
-        f"Status: {display_value(item.get('status'))}",
+        f"بوابة المخاطر: {'🟢 مجازة' if isinstance(item.get('risk_check'), dict) and item.get('risk_check', {}).get('approved') is True else '⏸ غير جاهزة'}",
+        f"جاهزية الدخول: {'نعم' if item.get('entry_ready') is True else 'لا'}",
+        f"جودة البيانات: {'محدثة' if isinstance(item.get('data_quality'), dict) and item.get('data_quality') and all(isinstance(v, dict) and v.get('valid') is True for v in item.get('data_quality', {}).values()) else 'تحتاج تحقق'}",
+        f"الحالة: {display_value(item.get('status'))}",
     ]
+    lines = [line for line in lines if line is not None]
 
     if show_indicators:
         lines.extend([
@@ -1005,13 +1032,13 @@ def format_stock_card(item, show_indicators=True):
             f"📊 VWAP: {display_price(item.get('vwap'))}",
             f"RSI: {display_value(item.get('rsi'))}",
             f"ATR: {display_value(item.get('atr'))}",
-            f"Volume: {display_ratio(item.get('volume_ratio'))}",
-            f"15m Trend: {display_value(item.get('trend_15m'))}",
-            f"Trend Aligned: {display_value(item.get('trend_aligned'))}",
+            f"الحجم النسبي: {display_ratio(item.get('volume_ratio'))}",
+            f"اتجاه 15 دقيقة: {trend_label}",
+            f"توافق الاتجاه: {trend_alignment_label}",
         ])
     reason = item.get("reason")
     if reason and show_indicators:
-        lines.append(f"Reason: {reason}")
+        lines.append(f"السبب: {reason}")
     return "\n".join(lines)
 
 

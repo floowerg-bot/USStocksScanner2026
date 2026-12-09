@@ -250,6 +250,12 @@ def calculate_trade_levels(
     support=None,
     resistance=None,
     risk_reward=MIN_RISK_REWARD,
+    target_candidates=None,
+    dynamic_target=False,
+    volume_ratio=None,
+    trend_aligned=False,
+    breakout=False,
+    rsi=None,
 ):
     """
     Calculate ATR stop and reward target.
@@ -257,7 +263,13 @@ def calculate_trade_levels(
     Structural levels may tighten the ATR stop.
     They must never reverse the stop direction.
 
-    Target must satisfy minimum 2:1 RR.
+    Fixed mode preserves the legacy risk_reward argument.
+
+    Dynamic mode selects the nearest confirmed overhead resistance
+    that leaves at least 2R after a front-run buffer. If no usable
+    resistance exists, it projects a variable ATR/R target from
+    trend, relative volume, breakout and RSI context.
+    Published prices are validated after four-decimal rounding.
     """
 
     if not _valid_direction(direction):
@@ -324,13 +336,6 @@ def calculate_trade_levels(
                 "reason": "Invalid BUY stop level",
             }
 
-        risk_per_share = entry - stop
-
-        target = (
-            entry
-            + risk_per_share * rr
-        )
-
     else:
         stop = entry + atr_distance
 
@@ -355,12 +360,148 @@ def calculate_trade_levels(
                 "reason": "Invalid SELL stop level",
             }
 
-        risk_per_share = stop - entry
+    # Validate the levels that will actually be published. Rounding
+    # stop/target independently to nearest can turn an exact 2R setup
+    # into less than 2R. All checks below use the published prices.
+    rounded_entry = _round_price(entry)
+    rounded_stop = _round_price(stop)
 
-        target = (
-            entry
-            - risk_per_share * rr
+    if direction == "BUY" and (
+        rounded_stop <= 0 or rounded_stop >= rounded_entry
+    ):
+        return {
+            "valid": False,
+            "reason": "Rounded BUY stop level is invalid",
+        }
+
+    if direction == "SELL" and rounded_stop <= rounded_entry:
+        return {
+            "valid": False,
+            "reason": "Rounded SELL stop level is invalid",
+        }
+
+    risk_per_share = abs(rounded_entry - rounded_stop)
+    if risk_per_share <= EPSILON:
+        return {
+            "valid": False,
+            "reason": "Rounded risk per share is zero",
+        }
+
+    target_method = "FIXED_RISK_REWARD"
+    target_resistance = None
+    effective_rr = rr
+
+    if dynamic_target:
+        candidates = []
+        if isinstance(target_candidates, (list, tuple, set)):
+            for candidate in target_candidates:
+                candidate_value = _positive(candidate)
+                if candidate_value is None:
+                    continue
+                if direction == "BUY" and candidate_value > rounded_entry + EPSILON:
+                    candidates.append(candidate_value)
+                elif direction == "SELL" and candidate_value < rounded_entry - EPSILON:
+                    candidates.append(candidate_value)
+
+        candidates = sorted(set(candidates), reverse=(direction == "SELL"))
+        nearest_resistance = candidates[0] if candidates else None
+
+        minimum_reward = risk_per_share * MIN_RISK_REWARD
+        maximum_reward = risk_per_share * MAX_RISK_REWARD
+
+        if nearest_resistance is not None:
+            # Front-run the resistance instead of placing the target
+            # exactly on a level where supply may appear.
+            resistance_buffer = max(
+                atr_value * 0.05,
+                rounded_entry * 0.0005,
+            )
+            structural_target = (
+                nearest_resistance - resistance_buffer
+                if direction == "BUY"
+                else nearest_resistance + resistance_buffer
+            )
+            structural_reward = (
+                structural_target - rounded_entry
+                if direction == "BUY"
+                else rounded_entry - structural_target
+            )
+
+            if structural_reward + EPSILON < minimum_reward:
+                return {
+                    "valid": False,
+                    "reason": (
+                        "Nearest structural target level is inside the minimum "
+                        "2:1 reward/risk distance"
+                    ),
+                    "target_method": (
+                        "NEAREST_15M_SWING_RESISTANCE"
+                        if direction == "BUY"
+                        else "NEAREST_15M_SWING_SUPPORT"
+                    ),
+                    "nearest_resistance": _round_price(nearest_resistance),
+                    "minimum_target": _round_price(
+                        rounded_entry + minimum_reward
+                        if direction == "BUY"
+                        else rounded_entry - minimum_reward
+                    ),
+                }
+
+            if structural_reward <= maximum_reward + EPSILON:
+                raw_target = structural_target
+                effective_rr = structural_reward / risk_per_share
+                target_method = (
+                    "NEAREST_15M_SWING_RESISTANCE"
+                    if direction == "BUY"
+                    else "NEAREST_15M_SWING_SUPPORT"
+                )
+                target_resistance = nearest_resistance
+            else:
+                nearest_resistance = None
+
+        if target_method == "FIXED_RISK_REWARD":
+            # The fallback is intentionally variable, not a fixed
+            # percentage. Stronger confirmation earns a wider projection.
+            momentum_rr = MIN_RISK_REWARD
+
+            if trend_aligned is True:
+                momentum_rr += 0.50
+
+            volume_value = _number(volume_ratio)
+            if volume_value is not None:
+                if volume_value >= 1.50:
+                    momentum_rr += 0.50
+                elif volume_value >= 1.20:
+                    momentum_rr += 0.25
+
+            if breakout is True:
+                momentum_rr += 0.50
+
+            rsi_value = _number(rsi)
+            if rsi_value is not None and 55.0 <= rsi_value <= 68.0:
+                momentum_rr += 0.25
+
+            effective_rr = min(4.0, momentum_rr)
+            raw_target = (
+                rounded_entry + risk_per_share * effective_rr
+                if direction == "BUY"
+                else rounded_entry - risk_per_share * effective_rr
+            )
+            target_method = "ATR_MOMENTUM_PROJECTION"
+    else:
+        raw_target = (
+            rounded_entry + risk_per_share * rr
+            if direction == "BUY"
+            else rounded_entry - risk_per_share * rr
         )
+
+    # Four-decimal precision: round away from entry so the published
+    # target cannot fall below the calculated reward/risk requirement.
+    price_scale = 10000
+    if direction == "BUY":
+        target = math.ceil(raw_target * price_scale - 1e-9) / price_scale
+    else:
+        target = math.floor(raw_target * price_scale + 1e-9) / price_scale
 
     if target <= 0:
         return {
@@ -368,18 +509,35 @@ def calculate_trade_levels(
             "reason": "Calculated target is invalid",
         }
 
-    reward_per_share = abs(
-        target - entry
-    )
+    reward_per_share = abs(target - rounded_entry)
+    calculated_rr = reward_per_share / risk_per_share
 
-    calculated_rr = (
-        reward_per_share / risk_per_share
-    )
+    # If outward rounding crosses the configured maximum, move one
+    # tick toward entry; still enforce the minimum below.
+    if calculated_rr > MAX_RISK_REWARD + EPSILON:
+        if direction == "BUY":
+            target = math.floor(raw_target * price_scale + 1e-9) / price_scale
+        else:
+            target = math.ceil(raw_target * price_scale - 1e-9) / price_scale
+        reward_per_share = abs(target - rounded_entry)
+        calculated_rr = reward_per_share / risk_per_share
 
-    if calculated_rr < MIN_RISK_REWARD:
+    if (
+        reward_per_share + EPSILON
+        < risk_per_share * MIN_RISK_REWARD
+    ):
         return {
             "valid": False,
             "reason": "Calculated reward/risk is insufficient",
+        }
+
+    if (
+        reward_per_share - EPSILON
+        > risk_per_share * MAX_RISK_REWARD
+    ):
+        return {
+            "valid": False,
+            "reason": "Calculated reward/risk exceeds maximum",
         }
 
     return {
@@ -387,9 +545,9 @@ def calculate_trade_levels(
 
         "direction": direction,
 
-        "entry": _round_price(entry),
+        "entry": rounded_entry,
 
-        "stop_loss": _round_price(stop),
+        "stop_loss": rounded_stop,
 
         "target": _round_price(target),
 
@@ -405,7 +563,14 @@ def calculate_trade_levels(
 
         "risk_reward": round(
             calculated_rr,
-            2,
+            4,
+        ),
+
+        "target_method": target_method,
+        "target_resistance": (
+            _round_price(target_resistance)
+            if target_resistance is not None
+            else None
         ),
 
         "atr": round(
@@ -620,12 +785,15 @@ def validate_trade(
         else:
             risk_reward = reward / risk
 
-            if risk_reward < MIN_RISK_REWARD:
+            # Tolerate only floating-point representation noise. This
+            # is many orders smaller than one published price tick and
+            # does not relax the actual 2:1 threshold.
+            if risk_reward + EPSILON < MIN_RISK_REWARD:
                 reasons.append(
                     "Risk/reward below minimum 2:1"
                 )
 
-            if risk_reward > MAX_RISK_REWARD:
+            if risk_reward - EPSILON > MAX_RISK_REWARD:
                 reasons.append(
                     "Risk/reward exceeds maximum allowed"
                 )
@@ -685,7 +853,7 @@ def validate_trade(
         "reasons": reasons,
 
         "risk_reward": (
-            round(risk_reward, 2)
+            round(risk_reward, 4)
             if risk_reward is not None
             else None
         ),

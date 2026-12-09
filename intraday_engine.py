@@ -1692,6 +1692,47 @@ def _risk_unavailable_reasons(
     return reasons
 
 
+def _target_resistance_candidates(bars_15m, entry_price, lookback=160):
+    """
+    Return confirmed overhead 15-minute swing highs from closed candles.
+    A pivot needs two candles on each side, preventing use of an
+    unconfirmed latest high. Values are sorted nearest-first.
+    """
+    if (
+        not isinstance(bars_15m, pd.DataFrame)
+        or bars_15m.empty
+        or "High" not in bars_15m.columns
+    ):
+        return []
+
+    entry = _positive(entry_price)
+    if entry is None:
+        return []
+
+    highs = (
+        pd.to_numeric(bars_15m["High"], errors="coerce")
+        .dropna()
+        .tail(max(5, int(lookback)))
+        .tolist()
+    )
+    if len(highs) < 5:
+        return []
+
+    candidates = []
+    for index in range(2, len(highs) - 2):
+        high = float(highs[index])
+        left = highs[index - 2:index]
+        right = highs[index + 1:index + 3]
+        if (
+            high > entry
+            and high >= max(left)
+            and high > max(right)
+        ):
+            candidates.append(round(high, 4))
+
+    return sorted(set(candidates))
+
+
 # ==========================================================
 # ANALYZE ONE STOCK
 # ==========================================================
@@ -2118,6 +2159,15 @@ def analyze_stock(
         support=result.get("support"),
         resistance=result.get("resistance"),
         risk_reward=2.0,
+        target_candidates=_target_resistance_candidates(
+            bars_15m,
+            entry,
+        ),
+        dynamic_target=True,
+        volume_ratio=result.get("volume_ratio"),
+        trend_aligned=result.get("trend_aligned", False),
+        breakout=result.get("breakout", False),
+        rsi=result.get("rsi"),
     )
 
     result["trade_levels"] = levels
