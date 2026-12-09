@@ -81,6 +81,36 @@ def _summarize_trades(trades):
     }
 
 
+def _summarize_structural_trades(trades):
+    accepted = [t for t in trades if t.get('accepted')]
+    resolved = [t for t in accepted if t.get('status') in ('TARGET_HIT', 'STOP_HIT')]
+    targets = sum(t.get('status') == 'TARGET_HIT' for t in accepted)
+    returns = [float(t.get('return_pct', 0.0)) for t in accepted]
+    all_returns = [float(t.get('return_pct', 0.0)) for t in trades]
+    return {
+        'signals': len(trades), 'accepted': len(accepted), 'rejected': len(trades) - len(accepted),
+        'targets': targets, 'stops': sum(t.get('status') == 'STOP_HIT' for t in accepted),
+        'expired': sum(t.get('status') == 'EXPIRED' for t in accepted), 'resolved': len(resolved),
+        'resolved_win_rate_pct': round(targets / len(resolved) * 100, 3) if resolved else None,
+        'average_net_return_accepted_pct': round(sum(returns) / len(returns), 5) if returns else None,
+        'average_net_return_per_signal_pct': round(sum(all_returns) / len(all_returns), 5) if all_returns else None,
+        'expectancy_resolved_pct': round(sum(float(t.get('return_pct', 0.0)) for t in resolved) / len(resolved), 5) if resolved else None,
+        'average_reward_risk': round(sum(float(t.get('risk_reward', 0.0)) for t in accepted) / len(accepted), 3) if accepted else None,
+    }
+
+def _summarize_baseline_trades(trades):
+    resolved = [t for t in trades if t.get('status') in ('TARGET_HIT', 'STOP_HIT')]
+    targets = sum(t.get('status') == 'TARGET_HIT' for t in trades)
+    returns = [float(t.get('return_pct', 0.0)) for t in trades]
+    return {
+        'trades': len(trades), 'resolved': len(resolved), 'targets': targets,
+        'stops': sum(t.get('status') == 'STOP_HIT' for t in trades),
+        'expired': sum(t.get('status') == 'EXPIRED' for t in trades),
+        'resolved_win_rate_pct': round(targets / len(resolved) * 100, 3) if resolved else None,
+        'average_net_return_pct': round(sum(returns) / len(returns), 5) if returns else None,
+        'expectancy_resolved_pct': round(sum(float(t.get('return_pct', 0.0)) for t in resolved) / len(resolved), 5) if resolved else None,
+    }
+
 def _one_symbol(symbol, start, end):
     frame, fetch_diag = _fetch_history(symbol, start, end)
     clean = _clean(frame, history=True)
@@ -201,30 +231,24 @@ def run(output_dir="comparison-output"):
 
     baseline_all = [t for r in results for t in r["baseline_trades"]]
     structural_all = [t for r in results for t in r["structural_trades"]]
-    accepted = [t for t in structural_all if t.get("accepted")]
-    resolved = [t for t in accepted if t.get("status") in ("TARGET_HIT", "STOP_HIT")]
-    structural_summary = {
-        "signals": len(structural_all),
-        "accepted": len(accepted),
-        "rejected": sum(not t.get("accepted") for t in structural_all),
-        "targets": sum(t.get("status") == "TARGET_HIT" for t in accepted),
-        "stops": sum(t.get("status") == "STOP_HIT" for t in accepted),
-        "expired": sum(t.get("status") == "EXPIRED" for t in accepted),
-        "resolved_win_rate_pct": round(
-            sum(t.get("status") == "TARGET_HIT" for t in accepted) / len(resolved) * 100, 3
-        ) if resolved else None,
-        "average_net_return_accepted_pct": round(
-            sum(float(t.get("return_pct", 0)) for t in accepted) / len(accepted), 5
-        ) if accepted else None,
-        "average_net_return_per_signal_pct": round(
-            sum(float(t.get("return_pct", 0)) for t in structural_all) / len(structural_all), 5
-        ) if structural_all else None,
-        "expectancy_resolved_pct": round(
-            sum(float(t.get("return_pct", 0)) for t in resolved) / len(resolved), 5
-        ) if resolved else None,
-        "average_reward_risk": round(
-            sum(float(t.get("risk_reward", 0)) for t in accepted) / len(accepted), 3
-        ) if accepted else None,
+    split_cutoff = (end - pd.Timedelta(days=60)).date()
+    def _trade_date(trade):
+        return pd.Timestamp(trade.get("session_date")).date()
+    baseline_in = [t for t in baseline_all if _trade_date(t) < split_cutoff]
+    baseline_oos = [t for t in baseline_all if _trade_date(t) >= split_cutoff]
+    structural_in = [t for t in structural_all if _trade_date(t) < split_cutoff]
+    structural_oos = [t for t in structural_all if _trade_date(t) >= split_cutoff]
+    baseline_summary = _summarize_baseline_trades(baseline_all)
+    structural_summary = _summarize_structural_trades(structural_all)
+    period_summaries = {
+        "in_sample_before_last_60_calendar_days": {
+            "baseline": _summarize_baseline_trades(baseline_in),
+            "structural_target": _summarize_structural_trades(structural_in),
+        },
+        "out_of_sample_last_60_calendar_days": {
+            "baseline": _summarize_baseline_trades(baseline_oos),
+            "structural_target": _summarize_structural_trades(structural_oos),
+        },
     }
     summary = {
         "status": "complete" if not errors and len(results) == len(symbols) else "incomplete",
@@ -242,8 +266,13 @@ def run(output_dir="comparison-output"):
         "target_min_reward_risk": 1.5,
         "lookback_sessions": 20,
         "same_bar_rule": "STOP_HIT takes precedence",
-        "baseline": _summarize_trades(baseline_all),
+        "baseline": baseline_summary,
         "structural_target": structural_summary,
+        "chronological_validation": {
+            "split_cutoff_session_date": str(split_cutoff),
+            "method": "last 60 calendar days are out-of-sample; earlier observations are in-sample",
+            "periods": period_summaries,
+        },
         "coverage": [r["coverage"] for r in results],
         "errors": errors,
     }
