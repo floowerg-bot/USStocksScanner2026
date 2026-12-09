@@ -25,7 +25,17 @@ PAGE_LIMIT = 10000
 MAX_PAGES = 20
 HISTORY_DAYS = 183
 MAX_ODR_SYMBOLS = 150
-ODR_SCAN_WORKERS = max(1, min(12, int(os.getenv("ODR_SCAN_WORKERS", "6"))))
+def _configured_worker_count(value=None):
+    raw = os.getenv("ODR_SCAN_WORKERS", "6") if value is None else value
+    try:
+        parsed = int(raw)
+    except (TypeError, ValueError):
+        log.warning("Invalid ODR_SCAN_WORKERS=%r; using safe default of 6", raw)
+        parsed = 6
+    return max(1, min(12, parsed))
+
+
+ODR_SCAN_WORKERS = _configured_worker_count()
 MIN_HISTORY_SESSIONS = 100
 MIN_HISTORY_BARS = 30000
 MIN_HISTORY_SPAN_DAYS = 150
