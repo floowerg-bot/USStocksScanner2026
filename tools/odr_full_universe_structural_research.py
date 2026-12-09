@@ -6,6 +6,7 @@ No database, Telegram, order, or Render calls are made.
 """
 import concurrent.futures
 import json
+import logging
 import os
 import sys
 import threading
@@ -13,12 +14,15 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
+import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import intraday_odr as odr
 from intraday_odr import fetch_alpaca_bars, backtest_odr_symbol, _clean
 from intraday_universe import get_odr_market_symbols
 from odr_structural_targets import select_structural_target
+
+log = logging.getLogger(__name__)
 
 NY = "America/New_York"
 FEED = "sip"
