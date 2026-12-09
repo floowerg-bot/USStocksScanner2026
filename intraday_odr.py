@@ -443,6 +443,7 @@ def scan_odr_market(symbols, now=None):
         return {"success":True,"skipped":True,"reason":"Outside ODR window","scanned":0,"watch":0,"confirmed":0,"alerts":[]}
     symbols=list(dict.fromkeys(str(s).strip().upper() for s in symbols if s))[:30]
     start=datetime.combine(now.date(),dt_time(9,30),tzinfo=NY)
+    # Keep loop initialization and iteration on separate lines.
     results,alerts,errors=[],[],[]
     for symbol in symbols:
         try:
