@@ -60,7 +60,9 @@ def select_structural_target(
         if not math.isfinite(float(level)):
             continue
         if level >= max(left) and level > max(right) and level > entry:
-            candidates.append((float(level), "confirmed_15m_pivot"))
+            zone_top = max(float(completed["open"].iloc[i]), float(completed["close"].iloc[i]))
+            if zone_top > entry:
+                candidates.append((zone_top, "confirmed_15m_resistance_zone"))
 
     signal_date = signal.tz_convert("America/New_York").date()
     prior_mask = [d < signal_date for d in ny_dates]
@@ -69,9 +71,10 @@ def select_structural_target(
         prior_dates = prior.index.tz_convert("America/New_York").date
         previous_date = prior_dates[-1]
         previous = prior.loc[[d == previous_date for d in prior_dates]]
-        previous_high = float(pd.to_numeric(previous["high"], errors="coerce").max())
-        if math.isfinite(previous_high) and previous_high > entry:
-            candidates.append((previous_high, "previous_session_high"))
+        peak_index = pd.to_numeric(previous["high"], errors="coerce").idxmax()
+        previous_zone_top = max(float(previous.loc[peak_index, "open"]), float(previous.loc[peak_index, "close"]))
+        if math.isfinite(previous_zone_top) and previous_zone_top > entry:
+            candidates.append((previous_zone_top, "previous_session_resistance_zone"))
 
     if not candidates:
         return {"accepted": False, "target": None, "risk_reward": None, "reason": "No overhead structural resistance"}
