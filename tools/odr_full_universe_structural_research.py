@@ -75,16 +75,55 @@ odr.requests.get = _rate_limited_get
 
 def _fetch_history(symbol, start, end):
     last_error = None
+
+    def report(event):
+        kind = event.get("event")
+        if kind == "page_started":
+            print(
+                f"[FETCH] {symbol} page={event.get('page')} starting "
+                f"received_pages={event.get('pages_received')} "
+                f"bars={event.get('bars_received')}",
+                flush=True,
+            )
+        elif kind == "page_received":
+            print(
+                f"[FETCH] {symbol} page={event.get('page')} received "
+                f"page_bars={event.get('page_bars')} "
+                f"total_bars={event.get('bars_received')} "
+                f"elapsed={event.get('elapsed_seconds')}s",
+                flush=True,
+            )
+
     for attempt in range(3):
         try:
-            return fetch_alpaca_bars(
-                symbol, start, end, page_limit=10000, max_pages=20, feed=FEED
+            print(
+                f"[FETCH] {symbol} attempt={attempt + 1}/3 "
+                f"window={start.isoformat()}..{end.isoformat()} feed={FEED}",
+                flush=True,
             )
+            frame, diag = fetch_alpaca_bars(
+                symbol, start, end, page_limit=10000, max_pages=20,
+                progress_callback=report, feed=FEED
+            )
+            print(
+                f"[FETCH] {symbol} complete pages={diag.get('pages')} "
+                f"bars={diag.get('bars')} first={diag.get('first_bar')} "
+                f"last={diag.get('last_bar')}",
+                flush=True,
+            )
+            return frame, diag
         except Exception as exc:
             last_error = exc
+            print(
+                f"[FETCH] {symbol} attempt={attempt + 1}/3 "
+                f"failed: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
             if attempt < 2:
-                time.sleep(2 ** (attempt + 1))
-    raise RuntimeError(f"Historical fetch failed after retries: {last_error}")
+                delay = 2 ** (attempt + 1)
+                print(f"[FETCH] {symbol} retrying after {delay}s", flush=True)
+                time.sleep(delay)
+    raise RuntimeError(f"Historical fetch failed after retries: {type(last_error).__name__}: {last_error}")
 
 
 def _summarize_trades(trades):
