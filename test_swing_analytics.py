@@ -56,6 +56,47 @@ class SwingAnalyticsTests(unittest.TestCase):
         self.assertFalse(result["target_touched_by_high"])
         self.assertFalse(result["stop_touched_by_low"])
 
+    def test_daily_fallback_includes_signal_day_for_premarket_signal(self):
+        index = pd.DatetimeIndex([
+            "2026-12-03 00:00:00-05:00",
+            "2026-12-04 00:00:00-05:00",
+        ])
+        bars = pd.DataFrame({
+            "High": [105.0, 108.0],
+            "Low": [99.0, 101.0],
+            "Close": [104.0, 107.0],
+        }, index=index)
+
+        result = summarize_bars(
+            "CRWD", self.created, 100.0, 110.0, "ACTIVE",
+            bars, "1d-fallback", stop_price=95.0,
+        )
+
+        self.assertEqual(result["data_status"], "OK")
+        self.assertEqual(result["highest_price"], 108.0)
+        self.assertEqual(result["lowest_price"], 99.0)
+
+    def test_daily_fallback_excludes_signal_day_for_intraday_signal(self):
+        created = "2026-12-03T15:00:00Z"  # 10:00 AM New York
+        index = pd.DatetimeIndex([
+            "2026-12-03 00:00:00-05:00",
+            "2026-12-04 00:00:00-05:00",
+        ])
+        bars = pd.DataFrame({
+            "High": [120.0, 108.0],
+            "Low": [90.0, 101.0],
+            "Close": [110.0, 107.0],
+        }, index=index)
+
+        result = summarize_bars(
+            "CRWD", created, 100.0, 110.0, "ACTIVE",
+            bars, "1d-fallback", stop_price=95.0,
+        )
+
+        self.assertEqual(result["data_status"], "OK")
+        self.assertEqual(result["highest_price"], 108.0)
+        self.assertEqual(result["lowest_price"], 101.0)
+
     def test_validity_counts_exchange_sessions_not_calendar_days(self):
         result = calculate_validity("2026-12-01T10:11:08Z", as_of="2026-12-04")
         self.assertEqual(result["trading_sessions_elapsed"], 4)
