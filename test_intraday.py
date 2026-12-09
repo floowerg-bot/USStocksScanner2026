@@ -465,6 +465,24 @@ class TestTradeLevels(unittest.TestCase):
         self.assertGreaterEqual(result["risk_reward"], 2.0)
         self.assertLess(result["target"], result["target_resistance"])
 
+    def test_dynamic_sell_target_uses_nearest_underlying_support(self):
+        result = risk.calculate_trade_levels(
+            "SELL",
+            100,
+            2,
+            target_candidates=[88, 95],
+            dynamic_target=True,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(
+            result["target_method"],
+            "NEAREST_15M_SWING_SUPPORT",
+        )
+        self.assertLess(result["target"], 95)
+        self.assertLess(result["target"], result["entry"])
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+
     def test_dynamic_target_blocks_resistance_inside_two_r(self):
         result = risk.calculate_trade_levels(
             "BUY",
@@ -518,6 +536,33 @@ class TestTradeLevels(unittest.TestCase):
         self.assertTrue(weak["valid"], weak)
         self.assertTrue(strong["valid"], strong)
         self.assertGreater(strong["risk_reward"], weak["risk_reward"])
+
+    def test_real_csco_rounding_regression(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            119.57,
+            0.4872,
+            risk_reward=2.0,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(result["entry"], 119.57)
+        self.assertEqual(result["stop_loss"], 118.8392)
+        self.assertEqual(result["target"], 121.0316)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+
+    def test_real_isrg_rounding_regression(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            423.56,
+            0.9064,
+            risk_reward=2.0,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(result["stop_loss"], 422.2004)
+        self.assertEqual(result["target"], 426.2792)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
 
     def test_reject_reward_risk_below_minimum(self):
         result = risk.calculate_trade_levels(
@@ -825,6 +870,31 @@ class TestTradeValidation(unittest.TestCase):
         )
 
         self.assertFalse(result["approved"])
+
+    def test_real_csco_published_levels_pass_final_validation(self):
+        result = self.valid_buy(
+            account_equity=100000,
+            session_start_equity=100000,
+            entry_price=119.57,
+            stop_price=118.8392,
+            target_price=121.0316,
+        )
+        self.assertTrue(result["approved"], result)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+
+    def test_csco_target_one_tick_inside_two_r_is_rejected(self):
+        result = self.valid_buy(
+            account_equity=100000,
+            session_start_equity=100000,
+            entry_price=119.57,
+            stop_price=118.8392,
+            target_price=121.0315,
+        )
+        self.assertFalse(result["approved"])
+        self.assertIn(
+            "Risk/reward below minimum 2:1",
+            result["reasons"],
+        )
 
     def test_reward_risk_below_minimum_blocks(self):
         result = self.valid_buy(
