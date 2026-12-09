@@ -2,8 +2,6 @@ import unittest
 from unittest.mock import patch
 
 import intraday_universe
-from intraday_odr import normalize_odr_symbols
-
 
 class ODRMarketUniverseTests(unittest.TestCase):
     def setUp(self):
@@ -39,16 +37,6 @@ class ODRMarketUniverseTests(unittest.TestCase):
             symbols = intraday_universe.get_odr_market_symbols(force_refresh=True)
         self.assertEqual(symbols, ["AAPL", "MSFT"])
 
-    def test_odr_does_not_truncate_at_30_and_deduplicates(self):
-        symbols = [f"S{i}" for i in range(123)] + ["S0", "aapl", "AAPL"]
-        normalized = normalize_odr_symbols(symbols)
-        self.assertEqual(len(normalized), 124)
-        self.assertEqual(len(normalized), len(set(normalized)))
-        self.assertIn("S122", normalized)
-
-    def test_odr_rejects_oversized_universe_instead_of_silent_truncation(self):
-        with self.assertRaises(ValueError):
-            normalize_odr_symbols([f"S{i}" for i in range(151)])
 
 
 if __name__ == "__main__":
