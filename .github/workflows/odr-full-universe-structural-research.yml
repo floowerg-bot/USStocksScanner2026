@@ -9,6 +9,7 @@ permissions:
   actions: write
   contents: read
 # Never run two full-universe SIP replays for the same branch at once.
+# The workflow definition is also present on the PR base branch so GitHub can validate this PR.
 concurrency:
   group: odr-full-universe-research-${{ github.ref_name }}
   cancel-in-progress: false
