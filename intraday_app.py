@@ -76,6 +76,7 @@ from intraday_odr import (
     save_odr_backtest_symbol,
 )
 from twelvedata_ibm_test import run_ibm_source_comparison
+from odr_sip_coverage_diagnostic import run_odr_sip_coverage_diagnostic
 from intraday_state import initialize_intraday_state
 from intraday_tasks import (initialize_task_store, create_task, update_task_progress, finish_task, get_task_reference, get_task_by_reference)
 from intraday_recommendations import (
@@ -3539,6 +3540,20 @@ if ENABLE_SCHEDULER:
     start_scheduler()
 else:
     schedule_startup_rollout()
+# TEMPORARY, READ-ONLY SIP coverage diagnostic. Removed immediately after the run.
+def _run_temporary_odr_sip_coverage_diagnostic():
+    try:
+        result = run_odr_sip_coverage_diagnostic()
+        logger.info("TEMP ODR SIP 30-SYMBOL DIAGNOSTIC SUMMARY: %s",
+                    json.dumps(result, sort_keys=True, default=str))
+    except Exception:
+        logger.exception("TEMP ODR SIP 30-SYMBOL DIAGNOSTIC FAILED")
+
+threading.Thread(
+    target=_run_temporary_odr_sip_coverage_diagnostic,
+    name="temporary-odr-sip-coverage",
+    daemon=True,
+).start()
 
 
 if __name__ == "__main__":
