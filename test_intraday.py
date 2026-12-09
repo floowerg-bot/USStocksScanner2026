@@ -443,6 +443,82 @@ class TestTradeLevels(unittest.TestCase):
             2.0,
         )
 
+    def test_dynamic_target_uses_nearest_overhead_resistance(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            100,
+            2,
+            target_candidates=[112, 118],
+            dynamic_target=True,
+            trend_aligned=True,
+            volume_ratio=1.5,
+            breakout=True,
+            rsi=62,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(
+            result["target_method"],
+            "NEAREST_15M_SWING_RESISTANCE",
+        )
+        self.assertAlmostEqual(result["target_resistance"], 112.0)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+        self.assertLess(result["target"], result["target_resistance"])
+
+    def test_dynamic_target_blocks_resistance_inside_two_r(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            100,
+            2,
+            target_candidates=[105, 112],
+            dynamic_target=True,
+        )
+
+        self.assertFalse(result["valid"])
+        self.assertIn("inside the minimum 2:1", result["reason"])
+
+    def test_dynamic_target_uses_momentum_projection_without_resistance(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            100,
+            2,
+            target_candidates=[],
+            dynamic_target=True,
+            trend_aligned=True,
+            volume_ratio=1.5,
+            breakout=True,
+            rsi=62,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(
+            result["target_method"],
+            "ATR_MOMENTUM_PROJECTION",
+        )
+        self.assertGreaterEqual(result["risk_reward"], 3.7)
+
+    def test_dynamic_target_varies_with_momentum_strength(self):
+        weak = risk.calculate_trade_levels(
+            "BUY", 100, 2,
+            dynamic_target=True,
+            trend_aligned=True,
+            volume_ratio=0.9,
+            breakout=False,
+            rsi=50,
+        )
+        strong = risk.calculate_trade_levels(
+            "BUY", 100, 2,
+            dynamic_target=True,
+            trend_aligned=True,
+            volume_ratio=1.8,
+            breakout=True,
+            rsi=62,
+        )
+
+        self.assertTrue(weak["valid"], weak)
+        self.assertTrue(strong["valid"], strong)
+        self.assertGreater(strong["risk_reward"], weak["risk_reward"])
+
     def test_reject_reward_risk_below_minimum(self):
         result = risk.calculate_trade_levels(
             "BUY",
