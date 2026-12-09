@@ -84,7 +84,7 @@ def run(trades_path, market_path, output_dir):
     result = pd.DataFrame(rows)
     os.makedirs(output_dir, exist_ok=True)
     result.to_csv(os.path.join(output_dir, "odr_structural_target_trades.csv"), index=False)
-    summary = {"method": "nearest confirmed 15m pivot high or previous completed session high",
+    summary = {"method": "lower edge of nearest confirmed 15m resistance zone or previous completed session resistance zone",
                "min_reward_risk": 1.5, "lookback_sessions": 20,
                "costs": "5 bps slippage per side; no fees; stop takes precedence on same bar",
                "signals": len(result), "feeds": {}}
