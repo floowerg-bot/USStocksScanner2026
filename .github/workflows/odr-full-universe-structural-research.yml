@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [experiment/odr-structural-targets-v1]
 permissions:
-  actions: read
+  actions: write
   contents: read
 # Never run two full-universe SIP replays for the same branch at once.
 concurrency:
