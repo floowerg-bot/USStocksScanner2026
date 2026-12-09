@@ -232,9 +232,12 @@ def analyze_odr(data, now=None):
     no_new_low=float(df.Low.tail(3).min())>opening_low
     higher, pivot=_higher_low(df,li)
     typical=(df.High+df.Low+df.Close)/3
+    cumulative_volume=df.Volume.cumsum()
+    vwap_series=(typical*df.Volume).cumsum()/cumulative_volume.replace(0,float("nan"))
     vol=float(df.Volume.sum())
-    vwap=float((typical*df.Volume).sum()/vol) if vol>0 else None
-    vwap_reclaim=bool(vwap and close>vwap and float(df.Close.iloc[-2])<=vwap)
+    vwap=float(vwap_series.iloc[-1]) if vol>0 and pd.notna(vwap_series.iloc[-1]) else None
+    previous_vwap=float(vwap_series.iloc[-2]) if len(vwap_series)>1 and pd.notna(vwap_series.iloc[-2]) else None
+    vwap_reclaim=bool(vwap is not None and previous_vwap is not None and close>vwap and float(df.Close.iloc[-2])<=previous_vwap)
     swing=float(df.High.iloc[-6:-1].max())
     breakout=close>swing
     rnow=float(rsis.iloc[-1]) if pd.notna(rsis.iloc[-1]) else None
@@ -250,11 +253,20 @@ def analyze_odr(data, now=None):
     total=float(recent.Volume.sum())
     absorption_proxy=bool(total>0 and down/total>=.55 and no_new_low and recovery)
     watch=bars_after>=3 and recovery and no_new_low
-    score=(15 if dip>=.005 else 10)+(20 if higher else 0)+(20 if vwap and close>vwap else 0)+(20 if breakout else 0)+(10 if momentum else 0)+(10 if trend else 0)+(5 if ifvg else 0)
+    # VWAP reclaim is a crossing event, not merely a last price above VWAP.
+    vwap_reclaim_confirmed=bool(vwap is not None and vwap_reclaim)
+    score=(15 if dip>=.005 else 10)+(20 if higher else 0)+(20 if vwap_reclaim_confirmed else 0)+(20 if breakout else 0)+(10 if momentum else 0)+(10 if trend else 0)+(5 if ifvg else 0)
     status="WATCH" if watch else "NO_SETUP"
     reason="Opening dip stabilised; waiting for confirmed reversal"
     entry=stop=target=rr=None
-    if watch and higher and vwap and close>vwap and breakout and momentum and score>=70:
+    blockers=[]
+    if not watch: blockers.append("OPENING_DIP_NOT_STABILISED")
+    if not higher: blockers.append("HIGHER_LOW_PENDING")
+    if not vwap_reclaim_confirmed: blockers.append("VWAP_RECLAIM_PENDING")
+    if not breakout: blockers.append("SWING_HIGH_BREAK_PENDING")
+    if not momentum: blockers.append("MOMENTUM_NOT_CONFIRMED")
+    if score<70: blockers.append("SCORE_BELOW_70")
+    if watch and higher and vwap_reclaim_confirmed and breakout and momentum and score>=70:
         entry=close
         reversal_low=min(pivot if pivot is not None else opening_low,float(df.Low.tail(3).min()))
         stop=reversal_low-.25*atr
@@ -263,20 +275,34 @@ def analyze_odr(data, now=None):
         if stop>0 and target and entry>stop:
             rr=(target-entry)/(entry-stop)
             if rr>=1.5:
-                status="CONFIRMED"; reason="Higher low + VWAP reclaim + swing breakout + improving momentum"
+                status="CONFIRMED"; reason="Higher low + VWAP reclaim cross + swing breakout + improving momentum"
             else:
                 entry=stop=target=rr=None
                 reason="Structure present but reward/risk below 1.5:1"
+                blockers.append("RISK_REWARD_BELOW_1_5")
+        else:
+            entry=stop=target=rr=None
+            blockers.append("TRADE_LEVELS_INVALID")
+    diagnostics={
+        "higher_low":"PASS" if higher else "WAIT",
+        "vwap_reclaim":"PASS" if vwap_reclaim_confirmed else "WAIT",
+        "swing_high_break":"PASS" if breakout else "WAIT",
+        "entry_gate":"PASS" if status=="CONFIRMED" else "BLOCKED",
+        "blockers":blockers,
+    }
     return {"status":status,"reason":reason,"timestamp":df.index[-1].isoformat(),
         "opening_price":round(op,6),"opening_low":round(opening_low,6),"dip_pct":round(dip*100,4),
         "bars_after_low":bars_after,"higher_low":bool(higher),"latest_pivot_low":pivot,
         "last_price":round(close,6),"vwap":round(vwap,6) if vwap else None,
-        "vwap_reclaimed":bool(vwap and close>vwap),"swing_high":round(swing,6),"breakout":bool(breakout),
+        "vwap_reclaimed":bool(vwap_reclaim_confirmed),"vwap_above":bool(vwap and close>vwap),
+        "previous_vwap":round(previous_vwap,6) if previous_vwap is not None else None,
+        "swing_high":round(swing,6),"breakout":bool(breakout),
         "rsi":round(rnow,3) if rnow is not None else None,"momentum_up":momentum,
         "trend_bullish_5m":trend,"atr":round(atr,6),"ifvg_reclaimed":ifvg,"ifvg_zone":zone,
         "seller_absorption_estimate":absorption_proxy,
         "seller_absorption_note":"Price/volume proxy only; hidden liquidity and order-book absorption are not directly observed",
-        "score":score,"entry_price":round(entry,6) if entry else None,
+        "score":score,"diagnostics":diagnostics,"entry_blockers":blockers,
+        "entry_price":round(entry,6) if entry else None,
         "stop_loss":round(stop,6) if stop else None,"target_price":round(target,6) if target else None,
         "risk_reward":round(rr,3) if rr else None,"direction":"BUY" if status=="CONFIRMED" else "NONE",
         "order_submitted":False,"execution_candidate":False,"execution_mode":"READ_ONLY"}
@@ -331,36 +357,93 @@ def _previous_odr_status(row):
         return None
 
 
+def _previous_odr_alert_sent_at(row):
+    if row is None:
+        return None
+    if isinstance(row, Mapping):
+        return row.get("alert_sent_at")
+    try:
+        return row[1]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
 def save_odr_observation(symbol, obs, now=None):
+    """Persist WATCH/CONFIRMED state; only queue a confirmed alert until delivery succeeds."""
     import intraday_state as state
-    now=_ny(now); status=obs.get("status")
-    if status not in ("WATCH","CONFIRMED"): return {"saved":False,"alert_required":False}
-    symbol=str(symbol).strip().upper()
+    now = _ny(now)
+    status = obs.get("status")
+    if status not in ("WATCH", "CONFIRMED"):
+        return {"saved": False, "alert_required": False}
+    symbol = str(symbol).strip().upper()
+    terminal = ("TARGET_HIT", "STOP_HIT", "EXPIRED")
     with state._connect() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT status FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND symbol=%s",(state._account_scope(),now.date(),symbol))
-            row=cur.fetchone(); previous_status=_previous_odr_status(row); alert=(status=="WATCH" and previous_status!="WATCH") or (status=="CONFIRMED" and previous_status!="CONFIRMED")
-            cur.execute("""INSERT INTO intraday_odr_observations(account_scope,session_date,symbol,status,observed_at,signal_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,highest_price,lowest_price,metrics)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
-            ON CONFLICT(account_scope,session_date,symbol) DO UPDATE SET
-            status=CASE WHEN intraday_odr_observations.status IN('TARGET_HIT','STOP_HIT','EXPIRED') THEN intraday_odr_observations.status WHEN EXCLUDED.status='CONFIRMED' THEN 'CONFIRMED' ELSE intraday_odr_observations.status END,
-            observed_at=EXCLUDED.observed_at,
-            signal_at=CASE WHEN intraday_odr_observations.status='WATCH' AND EXCLUDED.status='CONFIRMED' THEN EXCLUDED.observed_at ELSE COALESCE(intraday_odr_observations.signal_at,EXCLUDED.signal_at) END,
-            opening_price=EXCLUDED.opening_price,
-            opening_low=LEAST(COALESCE(intraday_odr_observations.opening_low,EXCLUDED.opening_low),EXCLUDED.opening_low),
-            last_price=EXCLUDED.last_price,dip_pct=EXCLUDED.dip_pct,
-            entry_price=COALESCE(intraday_odr_observations.entry_price,EXCLUDED.entry_price),
-            target_price=COALESCE(intraday_odr_observations.target_price,EXCLUDED.target_price),
-            stop_loss=COALESCE(intraday_odr_observations.stop_loss,EXCLUDED.stop_loss),
-            highest_price=GREATEST(COALESCE(intraday_odr_observations.highest_price,EXCLUDED.highest_price),EXCLUDED.highest_price),
-            lowest_price=LEAST(COALESCE(intraday_odr_observations.lowest_price,EXCLUDED.lowest_price),EXCLUDED.lowest_price),
-            metrics=EXCLUDED.metrics,updated_at=NOW()""",
-            (state._account_scope(),now.date(),symbol,status,now,now,obs.get("opening_price"),obs.get("opening_low"),obs.get("last_price"),obs.get("dip_pct"),obs.get("entry_price"),obs.get("target_price"),obs.get("stop_loss"),obs.get("last_price"),obs.get("opening_low"),json.dumps(obs,default=str)))
-            if alert:
-                cur.execute("UPDATE intraday_odr_observations SET alert_sent_at=%s WHERE account_scope=%s AND session_date=%s AND symbol=%s",(now,state._account_scope(),now.date(),symbol))
-    return {"saved":True,"alert_required":alert,"status":status}
+            cur.execute(
+                "SELECT status,alert_sent_at FROM intraday_odr_observations "
+                "WHERE account_scope=%s AND session_date=%s AND symbol=%s",
+                (state._account_scope(), now.date(), symbol),
+            )
+            row = cur.fetchone()
+            previous_status = _previous_odr_status(row)
+            previous_alert_sent_at = _previous_odr_alert_sent_at(row)
+            alert = (
+                status == "CONFIRMED"
+                and previous_status not in terminal
+                and previous_alert_sent_at is None
+            )
+            cur.execute(
+                """INSERT INTO intraday_odr_observations(
+                account_scope,session_date,symbol,status,observed_at,signal_at,
+                opening_price,opening_low,last_price,dip_pct,entry_price,target_price,
+                stop_loss,highest_price,lowest_price,metrics)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+                ON CONFLICT(account_scope,session_date,symbol) DO UPDATE SET
+                status=CASE
+                    WHEN intraday_odr_observations.status IN('TARGET_HIT','STOP_HIT','EXPIRED')
+                    THEN intraday_odr_observations.status
+                    WHEN EXCLUDED.status='CONFIRMED' THEN 'CONFIRMED'
+                    ELSE intraday_odr_observations.status END,
+                observed_at=EXCLUDED.observed_at,
+                signal_at=CASE
+                    WHEN intraday_odr_observations.status='WATCH' AND EXCLUDED.status='CONFIRMED'
+                    THEN EXCLUDED.observed_at
+                    ELSE COALESCE(intraday_odr_observations.signal_at,EXCLUDED.signal_at) END,
+                opening_price=EXCLUDED.opening_price,
+                opening_low=LEAST(COALESCE(intraday_odr_observations.opening_low,EXCLUDED.opening_low),EXCLUDED.opening_low),
+                last_price=EXCLUDED.last_price,dip_pct=EXCLUDED.dip_pct,
+                entry_price=COALESCE(intraday_odr_observations.entry_price,EXCLUDED.entry_price),
+                target_price=COALESCE(intraday_odr_observations.target_price,EXCLUDED.target_price),
+                stop_loss=COALESCE(intraday_odr_observations.stop_loss,EXCLUDED.stop_loss),
+                highest_price=GREATEST(COALESCE(intraday_odr_observations.highest_price,EXCLUDED.highest_price),EXCLUDED.highest_price),
+                lowest_price=LEAST(COALESCE(intraday_odr_observations.lowest_price,EXCLUDED.lowest_price),EXCLUDED.lowest_price),
+                metrics=EXCLUDED.metrics,updated_at=NOW()""",
+                (
+                    state._account_scope(), now.date(), symbol, status, now, now,
+                    obs.get("opening_price"), obs.get("opening_low"), obs.get("last_price"),
+                    obs.get("dip_pct"), obs.get("entry_price"), obs.get("target_price"),
+                    obs.get("stop_loss"), obs.get("last_price"), obs.get("opening_low"),
+                    json.dumps(obs, default=str),
+                ),
+            )
+    return {"saved": True, "alert_required": alert, "status": status}
 
 
+def mark_odr_alert_sent(symbol, now=None):
+    """Mark delivery only after Telegram confirms the alert send succeeded."""
+    import intraday_state as state
+    now = _ny(now)
+    symbol = str(symbol).strip().upper()
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """UPDATE intraday_odr_observations
+                SET alert_sent_at=%s,updated_at=NOW()
+                WHERE account_scope=%s AND session_date=%s AND symbol=%s
+                  AND status='CONFIRMED' AND alert_sent_at IS NULL""",
+                (now, state._account_scope(), now.date(), symbol),
+            )
+            return {"marked": cur.rowcount == 1, "rowcount": cur.rowcount}
 
 def get_odr_observations(session_date=None, limit=100):
     import intraday_state as state
@@ -454,20 +537,58 @@ def scan_odr_market(symbols, now=None):
             "alerts":alerts,"results":results,"errors":errors,"feed":FEED,"execution_mode":"READ_ONLY","orders_submitted":0}
 
 
+def odr_user_alert_signal(obs):
+    """Return BUY/STRONG BUY only for a fully confirmed ODR setup; WATCH stays internal."""
+    if not isinstance(obs, dict) or str(obs.get("status") or "").upper() != "CONFIRMED":
+        return None
+    required = ("higher_low", "vwap_reclaimed", "breakout", "momentum_up")
+    if any(obs.get(key) is not True for key in required):
+        return None
+    try:
+        entry = float(obs.get("entry_price"))
+        target = float(obs.get("target_price"))
+        stop = float(obs.get("stop_loss"))
+        rr = float(obs.get("risk_reward"))
+        score = float(obs.get("score"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not all(math.isfinite(x) for x in (entry, target, stop, rr, score)):
+        return None
+    if not (0 < stop < entry < target) or rr < 1.5:
+        return None
+    if (
+        score >= 90
+        and obs.get("trend_bullish_5m") is True
+        and obs.get("ifvg_reclaimed") is True
+    ):
+        return "STRONG BUY"
+    return "BUY"
+
+
 def format_odr_alert(obs):
-    title="🟢 ODR — CONFIRMED REVERSAL" if obs.get("status")=="CONFIRMED" else "🟡 ODR — WATCH"
-    lines=[title,"━━━━━━━━━━━━━━━━━━━━","Symbol: "+str(obs.get("symbol","N/A")),
-      "Opening: "+str(obs.get("opening_price")),"Opening low: "+str(obs.get("opening_low")),
-      "Last: "+str(obs.get("last_price")),"Drop from open: "+str(obs.get("dip_pct"))+"%",
-      "VWAP: "+str(obs.get("vwap")),"Score: "+str(obs.get("score"))+"/100"]
-    if obs.get("status")=="CONFIRMED":
-        lines += ["Entry (analytical): "+str(obs.get("entry_price")),"Target (analytical): "+str(obs.get("target_price")),
-                  "Stop (analytical): "+str(obs.get("stop_loss")),"Risk/Reward: "+str(obs.get("risk_reward"))+":1"]
-    else: lines.append("Waiting for higher-low + VWAP reclaim + swing-high break.")
-    lines += ["ODR is separate | Long-only | READ_ONLY","No orders submitted; hidden/institutional liquidity is not directly observed."]
+    signal = odr_user_alert_signal(obs)
+    if signal is None:
+        return ""
+    title = "🚀 ODR — شراء قوي (STRONG BUY)" if signal == "STRONG BUY" else "🟢 ODR — شراء (BUY)"
+    lines = [
+        title,
+        "━━━━━━━━━━━━━━━━━━━━",
+        "الرمز: " + str(obs.get("symbol", "N/A")),
+        "سعر الافتتاح: " + str(obs.get("opening_price")),
+        "قاع الافتتاح: " + str(obs.get("opening_low")),
+        "آخر سعر: " + str(obs.get("last_price")),
+        "التراجع من الافتتاح: " + str(obs.get("dip_pct")) + "%",
+        "VWAP: " + str(obs.get("vwap")),
+        "التقييم: " + str(obs.get("score")) + "/100",
+        "الدخول (تحليلي): " + str(obs.get("entry_price")),
+        "الهدف (تحليلي): " + str(obs.get("target_price")),
+        "وقف الخسارة: " + str(obs.get("stop_loss")),
+        "العائد إلى المخاطرة: " + str(obs.get("risk_reward")) + ":1",
+        "━━━━━━━━━━━━━━━━━━━━",
+        "نظام ODR مستقل | شراء فقط | READ_ONLY",
+        "لم تُرسل أوامر تداول؛ السيولة المخفية/المؤسسية لا يمكن رصدها مباشرة.",
+    ]
     return "\n".join(lines)
-
-
 def _simulate_odr_exit(day, entry_i, entry_fill, stop, target, cost_rate, max_bars=None):
     """Replay one exit policy on the same entry; stop wins when stop and target touch together."""
     status = "EXPIRED"
@@ -622,6 +743,17 @@ def backtest_odr_symbol(symbol, frame, progress_callback=None):
             "time_to_target_minutes":(exit_i-entry_i+1) if status=="TARGET_HIT" else None,
             "score":signal.get("score"),
             "confidence_bucket":("70-79" if signal.get("score",0)<80 else "80-89" if signal.get("score",0)<90 else "90-100"),
+            "signal_dip_pct":float(signal.get("dip_pct") or 0),
+            "higher_low":bool(signal.get("higher_low")),
+            "vwap_reclaimed":bool(signal.get("vwap_reclaimed")),
+            "breakout":bool(signal.get("breakout")),
+            "momentum_up":bool(signal.get("momentum_up")),
+            "trend_bullish_5m":bool(signal.get("trend_bullish_5m")),
+            "ifvg_reclaimed":bool(signal.get("ifvg_reclaimed")),
+            "seller_absorption_estimate":bool(signal.get("seller_absorption_estimate")),
+            "risk_reward":float(signal.get("risk_reward") or 0),
+            "entry_gap_pct":round(((entry_raw / float(signal.get("last_price"))) - 1) * 100, 5)
+                if float(signal.get("last_price") or 0) > 0 else None,
         })
         risk = entry_fill - stop
         variant_specs = {
@@ -677,6 +809,94 @@ def get_odr_backtest_symbol(job_id, symbol):
                         (str(job_id),str(symbol).upper()))
             row=cur.fetchone()
     return _odr_backtest_record(row)
+
+
+def _odr_entry_filter_metrics(rows):
+    resolved = [x for x in rows if x.get("status") in ("TARGET_HIT", "STOP_HIT")]
+    targets = [x for x in resolved if x.get("status") == "TARGET_HIT"]
+    stops = [x for x in resolved if x.get("status") == "STOP_HIT"]
+    returns = [float(x.get("return_pct", 0)) for x in rows if x.get("return_pct") is not None]
+    resolved_returns = [float(x.get("return_pct", 0)) for x in resolved if x.get("return_pct") is not None]
+    return {
+        "trades": len(rows),
+        "resolved": len(resolved),
+        "targets": len(targets),
+        "stops": len(stops),
+        "expired": sum(x.get("status") == "EXPIRED" for x in rows),
+        "win_rate_pct": round(len(targets) / len(resolved) * 100, 3) if resolved else None,
+        "expectancy_resolved_pct": round(sum(resolved_returns) / len(resolved_returns), 5) if resolved_returns else None,
+        "average_return_all_pct": round(sum(returns) / len(returns), 5) if returns else None,
+        "average_mfe_pct": round(sum(float(x.get("mfe_pct", 0)) for x in rows) / len(rows), 5) if rows else None,
+    }
+
+
+def summarize_odr_entry_filters(trades):
+    """Exploratory post-signal filters with a chronological holdout; never changes live alerts."""
+    trades = list(trades or [])
+    if not trades:
+        return {"holdout_start": None, "filters": {}}
+    dates = sorted({str(x.get("session_date")) for x in trades if x.get("session_date")})
+    if len(dates) >= 2:
+        split_index = max(1, min(len(dates) - 1, int(len(dates) * 0.65)))
+        holdout_start = dates[split_index]
+    else:
+        holdout_start = dates[0]
+    def in_window(row, start, end):
+        try:
+            stamp = pd.Timestamp(row["signal_at"])
+            if stamp.tzinfo is None:
+                return False
+            local = stamp.tz_convert(NY)
+            minute = local.hour * 60 + local.minute
+            return start <= minute < end
+        except (KeyError, TypeError, ValueError):
+            return False
+    filters = {
+        "baseline_all": lambda x: True,
+        "trend_bullish_5m": lambda x: x.get("trend_bullish_5m") is True,
+        "ifvg_reclaimed": lambda x: x.get("ifvg_reclaimed") is True,
+        "seller_absorption_proxy": lambda x: x.get("seller_absorption_estimate") is True,
+        "trend_and_absorption_proxy": lambda x: x.get("trend_bullish_5m") is True and x.get("seller_absorption_estimate") is True,
+        "trend_and_ifvg": lambda x: x.get("trend_bullish_5m") is True and x.get("ifvg_reclaimed") is True,
+        "dip_at_least_0_50pct": lambda x: float(x.get("signal_dip_pct") or 0) >= 0.50,
+        "score_80_89": lambda x: 80 <= float(x.get("score") or 0) < 90,
+        "score_below_90": lambda x: float(x.get("score") or 0) < 90,
+        "no_positive_entry_gap": lambda x: x.get("entry_gap_pct") is not None and float(x["entry_gap_pct"]) <= 0,
+        "time_1130_1200_et": lambda x: in_window(x, 690, 720),
+        "trend_absorption_score_80_89": lambda x: (
+            x.get("trend_bullish_5m") is True
+            and x.get("seller_absorption_estimate") is True
+            and 80 <= float(x.get("score") or 0) < 90
+        ),
+    }
+    output = {}
+    for name, predicate in filters.items():
+        selected = [x for x in trades if predicate(x)]
+        train = [x for x in selected if str(x.get("session_date") or "") < holdout_start]
+        holdout = [x for x in selected if str(x.get("session_date") or "") >= holdout_start]
+        train_stats = _odr_entry_filter_metrics(train)
+        holdout_stats = _odr_entry_filter_metrics(holdout)
+        sufficient = len(selected) >= 30 and holdout_stats["resolved"] >= 20
+        positive_both = (
+            train_stats["expectancy_resolved_pct"] is not None
+            and holdout_stats["expectancy_resolved_pct"] is not None
+            and train_stats["expectancy_resolved_pct"] > 0
+            and holdout_stats["expectancy_resolved_pct"] > 0
+        )
+        output[name] = {
+            "all": _odr_entry_filter_metrics(selected),
+            "train": train_stats,
+            "holdout": holdout_stats,
+            "sample_sufficient": sufficient,
+            "positive_expectancy_in_train_and_holdout": positive_both,
+            "promotion_eligible_for_further_review": bool(sufficient and positive_both),
+        }
+    return {
+        "holdout_start": holdout_start,
+        "split": "Chronological; first 65% of unique signal dates for research, remaining dates held out",
+        "filters": output,
+        "warning": "Exploratory post-signal selection only. Multiple filters are compared; no filter is approved for production without independent validation.",
+    }
 
 
 def _merge_odr_exit_variant_summaries(per_symbol_results):
@@ -825,6 +1045,7 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None, feed=N
         "average_time_to_target_minutes":round(sum(target_times)/len(target_times),2) if target_times else None,
         "confidence_breakdown":confidence,
         "exit_variant_analysis":_merge_odr_exit_variant_summaries(per),
+        "entry_filter_analysis":summarize_odr_entry_filters(trades),
         "slippage_bps_per_side":SLIPPAGE_BPS,
         "fee_bps_per_side":FEE_BPS,
         "trades":trades,"per_symbol":per,

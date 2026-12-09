@@ -70,6 +70,8 @@ from intraday_odr import (
     initialize_odr_storage,
     scan_odr_market,
     format_odr_alert,
+    odr_user_alert_signal,
+    mark_odr_alert_sent,
     monitor_odr_outcomes,
     get_odr_observations,
     run_odr_six_month_backtest,
@@ -1655,12 +1657,38 @@ def run_odr_scan(source="scheduled"):
         logger.info("Starting independent ODR scan: %s", source)
         result = scan_odr_market(DEFAULT_SYMBOLS)
         result["outcome_monitor"] = monitor_odr_outcomes()
+        eligible_alerts = 0
+        suppressed_alerts = 0
         for alert in result.get("alerts", []):
+            user_signal = odr_user_alert_signal(alert)
+            if user_signal not in ("BUY", "STRONG BUY"):
+                suppressed_alerts += 1
+                logger.info(
+                    "ODR WATCH/internal state suppressed from Telegram: %s",
+                    {"symbol": alert.get("symbol"), "status": alert.get("status"),
+                     "score": alert.get("score")},
+                )
+                continue
+            eligible_alerts += 1
             sent = _send_intraday_report_text(format_odr_alert(alert))
+            if sent:
+                try:
+                    delivery = mark_odr_alert_sent(alert.get("symbol"))
+                except Exception:
+                    delivery = {"marked": False, "error": "delivery ledger update failed"}
+                    logger.exception(
+                        "ODR Telegram send succeeded but delivery ledger update failed: %s",
+                        alert.get("symbol"),
+                    )
+            else:
+                delivery = {"marked": False, "reason": "Telegram send failed"}
             logger.info(
-                "ODR state alert delivery: %s",
-                {"symbol": alert.get("symbol"), "sent": sent},
+                "ODR user BUY alert delivery: %s",
+                {"symbol": alert.get("symbol"), "signal": user_signal,
+                 "sent": sent, "delivery_ledger": delivery},
             )
+        result["user_alerts_eligible"] = eligible_alerts
+        result["user_alerts_suppressed"] = suppressed_alerts
         return result
     except Exception as exc:
         logger.exception("Independent ODR scan failed.")

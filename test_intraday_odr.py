@@ -54,6 +54,184 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(summary["resolved_win_rate_pct"], 50.0)
         self.assertAlmostEqual(summary["average_net_return_pct"], 0.23333, places=5)
 
+    def test_watch_observation_is_saved_without_alert_required(self):
+        from types import SimpleNamespace
+        from datetime import datetime
+        import sys
+
+        class Cursor:
+            def __init__(self, previous): self.previous = previous
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None): pass
+            def fetchone(self): return {"status": None}
+
+        class Connection:
+            def __init__(self, previous): self.previous = previous
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor(self.previous)
+
+        fake_state = SimpleNamespace(
+            _connect=lambda: Connection(None),
+            _account_scope=lambda: "test",
+        )
+        watch = {"status": "WATCH", "opening_price": 100, "opening_low": 98,
+                 "last_price": 99, "dip_pct": 2, "entry_price": None,
+                 "target_price": None, "stop_loss": None}
+        with patch.dict(sys.modules, {"intraday_state": fake_state}):
+            result = odr.save_odr_observation(
+                "TEST", watch, now=datetime(2026, 12, 8, 10, 0, tzinfo=NY)
+            )
+        self.assertTrue(result["saved"])
+        self.assertFalse(result["alert_required"])
+
+    def test_vwap_reclaim_is_a_cross_not_just_above_vwap(self):
+        def analyze(prices):
+            frame = make_bars(prices)
+            with patch.object(odr, "_atr", return_value=pd.Series([1.0] * len(frame), index=frame.index)), \
+                 patch.object(odr, "_rsi", return_value=pd.Series([55.0] * len(frame), index=frame.index)), \
+                 patch.object(odr, "_higher_low", return_value=(True, 99.0)), \
+                 patch.object(odr, "_ifvg", return_value=(False, None)):
+                return odr.analyze_odr(frame)
+
+        common = [100,99,99.1,99.2,99.3,99.4,99.45,99.5,99.55,99.6,
+                  99.65,99.7,99.75,99.8,99.85,99.9,99.95,100,100.05,100.1]
+        crossed = analyze(common + [100.15,100.2,99.5,100.5])
+        self.assertEqual(crossed["diagnostics"]["vwap_reclaim"], "PASS")
+        self.assertTrue(crossed["vwap_reclaimed"])
+
+        already_above = analyze(common + [100.2,100.3,100.5,100.6])
+        self.assertGreater(already_above["last_price"], already_above["vwap"])
+        self.assertFalse(already_above["vwap_reclaimed"])
+        self.assertEqual(already_above["diagnostics"]["vwap_reclaim"], "WAIT")
+
+    def test_confirmed_status_without_vwap_cross_never_becomes_user_alert(self):
+        confirmed = {
+            "status": "CONFIRMED", "score": 95, "symbol": "TSLA",
+            "higher_low": True, "vwap_reclaimed": False, "breakout": True,
+            "momentum_up": True, "trend_bullish_5m": True,
+            "ifvg_reclaimed": True, "entry_price": 100.0,
+            "target_price": 106.0, "stop_loss": 98.0, "risk_reward": 3.0,
+        }
+        self.assertIsNone(odr.odr_user_alert_signal(confirmed))
+        self.assertEqual(odr.format_odr_alert(confirmed), "")
+
+    def test_confirmed_alert_remains_retryable_until_successful_delivery(self):
+        from types import SimpleNamespace
+        from datetime import datetime
+        import sys
+
+        now = datetime(2026, 12, 9, 10, 0, tzinfo=NY)
+        confirmed = {
+            "status": "CONFIRMED", "opening_price": 100, "opening_low": 98,
+            "last_price": 101, "dip_pct": 2, "entry_price": 101,
+            "target_price": 104, "stop_loss": 99,
+        }
+
+        class Cursor:
+            def __init__(self, row): self.row = row
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None): pass
+            def fetchone(self): return self.row
+
+        class Connection:
+            def __init__(self, row): self.row = row
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor(self.row)
+
+        fake_state = SimpleNamespace(
+            _connect=lambda: Connection({"status": "CONFIRMED", "alert_sent_at": None}),
+            _account_scope=lambda: "test",
+        )
+        with patch.dict(sys.modules, {"intraday_state": fake_state}):
+            retry = odr.save_odr_observation("TEST", confirmed, now=now)
+        self.assertTrue(retry["alert_required"])
+
+        fake_state._connect = lambda: Connection({
+            "status": "CONFIRMED", "alert_sent_at": now
+        })
+        with patch.dict(sys.modules, {"intraday_state": fake_state}):
+            already_sent = odr.save_odr_observation("TEST", confirmed, now=now)
+        self.assertFalse(already_sent["alert_required"])
+
+    def test_mark_odr_alert_sent_only_marks_confirmed_unsent_row(self):
+        from types import SimpleNamespace
+        from datetime import datetime
+        import sys
+
+        captured = {"sql": None, "params": None}
+
+        class Cursor:
+            rowcount = 1
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None):
+                captured["sql"], captured["params"] = sql, params
+
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor()
+
+        fake_state = SimpleNamespace(
+            _connect=lambda: Connection(),
+            _account_scope=lambda: "test",
+        )
+        now = datetime(2026, 12, 9, 10, 0, tzinfo=NY)
+        with patch.dict(sys.modules, {"intraday_state": fake_state}):
+            result = odr.mark_odr_alert_sent("TEST", now=now)
+        self.assertTrue(result["marked"])
+        self.assertIn("status='CONFIRMED'", captured["sql"])
+        self.assertIn("alert_sent_at IS NULL", captured["sql"])
+
+    def test_watch_is_never_a_user_alert_even_with_max_score(self):
+        watch = {
+            "status": "WATCH", "score": 100, "symbol": "TSLA",
+            "higher_low": True, "vwap_reclaimed": True, "breakout": True,
+            "momentum_up": True, "entry_price": 100, "target_price": 105,
+            "stop_loss": 98, "risk_reward": 2,
+        }
+        self.assertIsNone(odr.odr_user_alert_signal(watch))
+        self.assertEqual(odr.format_odr_alert(watch), "")
+
+    def test_confirmed_setup_is_delivered_as_buy(self):
+        confirmed = {
+            "status": "CONFIRMED", "score": 80, "symbol": "INTC",
+            "higher_low": True, "vwap_reclaimed": True, "breakout": True,
+            "momentum_up": True, "trend_bullish_5m": False,
+            "ifvg_reclaimed": False, "entry_price": 55.0,
+            "target_price": 57.0, "stop_loss": 54.0, "risk_reward": 2.0,
+        }
+        self.assertEqual(odr.odr_user_alert_signal(confirmed), "BUY")
+        message = odr.format_odr_alert(confirmed)
+        self.assertIn("شراء (BUY)", message)
+        self.assertIn("الرمز: INTC", message)
+        self.assertNotIn("WATCH", message)
+
+    def test_high_quality_confirmed_setup_is_strong_buy(self):
+        confirmed = {
+            "status": "CONFIRMED", "score": 95, "symbol": "TSLA",
+            "higher_low": True, "vwap_reclaimed": True, "breakout": True,
+            "momentum_up": True, "trend_bullish_5m": True,
+            "ifvg_reclaimed": True, "entry_price": 100.0,
+            "target_price": 106.0, "stop_loss": 98.0, "risk_reward": 3.0,
+        }
+        self.assertEqual(odr.odr_user_alert_signal(confirmed), "STRONG BUY")
+        self.assertIn("شراء قوي (STRONG BUY)", odr.format_odr_alert(confirmed))
+
+    def test_confirmed_setup_with_invalid_risk_is_suppressed(self):
+        confirmed = {
+            "status": "CONFIRMED", "score": 100, "symbol": "MU",
+            "higher_low": True, "vwap_reclaimed": True, "breakout": True,
+            "momentum_up": True, "trend_bullish_5m": True,
+            "ifvg_reclaimed": True, "entry_price": 100.0,
+            "target_price": 101.0, "stop_loss": 99.0, "risk_reward": 1.0,
+        }
+        self.assertIsNone(odr.odr_user_alert_signal(confirmed))
+
     def test_no_setup_without_opening_dip(self):
         r=odr.analyze_odr(make_bars([100+i*.01 for i in range(30)]))
         self.assertEqual(r["status"],"NO_SETUP")
@@ -273,5 +451,55 @@ class ODRTests(unittest.TestCase):
         self.assertIn("AS signal_at", captured["sql"])
         self.assertEqual(result["checked"], 1)
         self.assertEqual(result["resolved"], [])
+
+
+    def test_entry_filter_report_uses_chronological_holdout_and_sample_gate(self):
+        trades = []
+        for i in range(40):
+            date = pd.Timestamp("2026-10-01") + pd.Timedelta(days=i)
+            signal_at = date.tz_localize("America/New_York") + pd.Timedelta(hours=11, minutes=30)
+            trades.append({
+                "session_date": date.date().isoformat(),
+                "signal_at": signal_at.tz_convert("UTC").isoformat(),
+                "status": "TARGET_HIT" if i % 2 == 0 else "STOP_HIT",
+                "return_pct": 0.5 if i % 2 == 0 else -0.4,
+                "mfe_pct": 0.6,
+                "score": 85,
+                "signal_dip_pct": 0.6,
+                "trend_bullish_5m": True,
+                "ifvg_reclaimed": False,
+                "seller_absorption_estimate": True,
+                "entry_gap_pct": -0.01,
+            })
+        report = odr.summarize_odr_entry_filters(trades)
+        self.assertEqual(report["holdout_start"], trades[26]["session_date"])
+        baseline = report["filters"]["baseline_all"]
+        self.assertEqual(baseline["all"]["trades"], 40)
+        self.assertEqual(baseline["train"]["trades"], 26)
+        self.assertEqual(baseline["holdout"]["trades"], 14)
+        self.assertFalse(baseline["sample_sufficient"])
+        self.assertFalse(baseline["promotion_eligible_for_further_review"])
+
+    def test_entry_filter_report_uses_confirmed_features_and_et_time(self):
+        base = {
+            "session_date": "2026-12-01",
+            "signal_at": "2026-12-01T16:30:00+00:00",
+            "status": "TARGET_HIT",
+            "return_pct": 0.4,
+            "mfe_pct": 0.5,
+            "score": 85,
+            "signal_dip_pct": 0.6,
+            "trend_bullish_5m": True,
+            "ifvg_reclaimed": True,
+            "seller_absorption_estimate": True,
+            "entry_gap_pct": -0.02,
+        }
+        report = odr.summarize_odr_entry_filters([base])
+        filters = report["filters"]
+        self.assertEqual(filters["time_1130_1200_et"]["all"]["trades"], 1)
+        self.assertEqual(filters["trend_and_ifvg"]["all"]["trades"], 1)
+        self.assertEqual(filters["trend_and_absorption_proxy"]["all"]["trades"], 1)
+        self.assertEqual(filters["no_positive_entry_gap"]["all"]["trades"], 1)
+        self.assertIn("Exploratory", report["warning"])
 
 if __name__=="__main__": unittest.main()

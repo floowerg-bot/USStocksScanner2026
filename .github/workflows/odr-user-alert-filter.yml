@@ -1,0 +1,31 @@
+name: ODR User Alert Filter Tests
+
+on:
+  push:
+    branches:
+      - fix/odr-user-alert-filter-v1
+  pull_request:
+    branches:
+      - intraday-production
+    paths:
+      - "intraday_app.py"
+      - "intraday_odr.py"
+      - "test_intraday_odr.py"
+      - ".github/workflows/odr-user-alert-filter.yml"
+
+jobs:
+  odr-user-alert-filter:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install focused test dependencies
+        run: python -m pip install --upgrade pip pandas requests
+      - name: Compile changed runtime modules
+        run: python -m py_compile intraday_app.py intraday_odr.py
+      - name: Run ODR regression tests
+        run: python -m unittest -v test_intraday_odr
