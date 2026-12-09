@@ -250,6 +250,12 @@ def calculate_trade_levels(
     support=None,
     resistance=None,
     risk_reward=MIN_RISK_REWARD,
+    target_candidates=None,
+    dynamic_target=False,
+    volume_ratio=None,
+    trend_aligned=False,
+    breakout=False,
+    rsi=None,
 ):
     """
     Calculate ATR stop and reward target.
@@ -257,7 +263,13 @@ def calculate_trade_levels(
     Structural levels may tighten the ATR stop.
     They must never reverse the stop direction.
 
-    Target must satisfy minimum 2:1 RR.
+    Fixed mode preserves the legacy risk_reward argument.
+
+    Dynamic mode selects the nearest confirmed overhead resistance
+    that leaves at least 2R after a front-run buffer. If no usable
+    resistance exists, it projects a variable ATR/R target from
+    trend, relative volume, breakout and RSI context.
+    Published prices are validated after four-decimal rounding.
     """
 
     if not _valid_direction(direction):
@@ -349,8 +361,8 @@ def calculate_trade_levels(
             }
 
     # Validate the levels that will actually be published. Rounding
-    # stop/target independently to nearest can turn a mathematically
-    # exact 2:1 setup into 1.9999:1 and incorrectly reject it.
+    # stop/target independently to nearest can turn an exact 2R setup
+    # into less than 2R. All checks below use the published prices.
     rounded_entry = _round_price(entry)
     rounded_stop = _round_price(stop)
 
@@ -369,15 +381,103 @@ def calculate_trade_levels(
         }
 
     risk_per_share = abs(rounded_entry - rounded_stop)
-    raw_target = (
-        rounded_entry + risk_per_share * rr
-        if direction == "BUY"
-        else rounded_entry - risk_per_share * rr
-    )
+    if risk_per_share <= EPSILON:
+        return {
+            "valid": False,
+            "reason": "Rounded risk per share is zero",
+        }
 
-    # Four-decimal price precision is retained. Round the target away
-    # from entry so the published levels never fall below the minimum
-    # reward/risk because of truncation/nearest rounding.
+    target_method = "FIXED_RISK_REWARD"
+    target_resistance = None
+    effective_rr = rr
+
+    if dynamic_target:
+        candidates = []
+        if isinstance(target_candidates, (list, tuple, set)):
+            for candidate in target_candidates:
+                candidate_value = _positive(candidate)
+                if (
+                    candidate_value is not None
+                    and candidate_value > rounded_entry + EPSILON
+                ):
+                    candidates.append(candidate_value)
+
+        candidates = sorted(set(candidates))
+        nearest_resistance = candidates[0] if candidates else None
+
+        minimum_reward = risk_per_share * MIN_RISK_REWARD
+        maximum_reward = risk_per_share * MAX_RISK_REWARD
+
+        if nearest_resistance is not None:
+            # Front-run the resistance instead of placing the target
+            # exactly on a level where supply may appear.
+            resistance_buffer = max(
+                atr_value * 0.05,
+                rounded_entry * 0.0005,
+            )
+            structural_target = nearest_resistance - resistance_buffer
+            structural_reward = structural_target - rounded_entry
+
+            if structural_reward + EPSILON < minimum_reward:
+                return {
+                    "valid": False,
+                    "reason": (
+                        "Nearest overhead resistance is inside the minimum "
+                        "2:1 reward/risk distance"
+                    ),
+                    "target_method": "NEAREST_15M_SWING_RESISTANCE",
+                    "nearest_resistance": _round_price(nearest_resistance),
+                    "minimum_target": _round_price(
+                        rounded_entry + minimum_reward
+                    ),
+                }
+
+            if structural_reward <= maximum_reward + EPSILON:
+                raw_target = structural_target
+                effective_rr = structural_reward / risk_per_share
+                target_method = "NEAREST_15M_SWING_RESISTANCE"
+                target_resistance = nearest_resistance
+            else:
+                nearest_resistance = None
+
+        if target_method == "FIXED_RISK_REWARD":
+            # The fallback is intentionally variable, not a fixed
+            # percentage. Stronger confirmation earns a wider projection.
+            momentum_rr = MIN_RISK_REWARD
+
+            if trend_aligned is True:
+                momentum_rr += 0.50
+
+            volume_value = _number(volume_ratio)
+            if volume_value is not None:
+                if volume_value >= 1.50:
+                    momentum_rr += 0.50
+                elif volume_value >= 1.20:
+                    momentum_rr += 0.25
+
+            if breakout is True:
+                momentum_rr += 0.50
+
+            rsi_value = _number(rsi)
+            if rsi_value is not None and 55.0 <= rsi_value <= 68.0:
+                momentum_rr += 0.25
+
+            effective_rr = min(4.0, momentum_rr)
+            raw_target = (
+                rounded_entry + risk_per_share * effective_rr
+                if direction == "BUY"
+                else rounded_entry - risk_per_share * effective_rr
+            )
+            target_method = "ATR_MOMENTUM_PROJECTION"
+    else:
+        raw_target = (
+            rounded_entry + risk_per_share * rr
+            if direction == "BUY"
+            else rounded_entry - risk_per_share * rr
+        )
+
+    # Four-decimal precision: round away from entry so the published
+    # target cannot fall below the calculated reward/risk requirement.
     price_scale = 10000
     if direction == "BUY":
         target = math.ceil(raw_target * price_scale - 1e-9) / price_scale
@@ -444,7 +544,14 @@ def calculate_trade_levels(
 
         "risk_reward": round(
             calculated_rr,
-            2,
+            4,
+        ),
+
+        "target_method": target_method,
+        "target_resistance": (
+            _round_price(target_resistance)
+            if target_resistance is not None
+            else None
         ),
 
         "atr": round(
