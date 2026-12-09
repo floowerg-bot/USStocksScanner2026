@@ -24,6 +24,8 @@ def _resolve_feed(feed=None):
 PAGE_LIMIT = 10000
 MAX_PAGES = 20
 HISTORY_DAYS = 183
+MAX_ODR_SYMBOLS = 150
+ODR_SCAN_WORKERS = max(1, min(12, int(os.getenv("ODR_SCAN_WORKERS", "6"))))
 MIN_HISTORY_SESSIONS = 100
 MIN_HISTORY_BARS = 30000
 MIN_HISTORY_SPAN_DAYS = 150
@@ -431,27 +433,78 @@ def monitor_odr_outcomes(now=None):
             log.exception("ODR outcome monitor failed for %s",symbol)
     return {"success":True,"checked":len(rows),"resolved":resolved,"expired_watch":expired_watch}
 
+def normalize_odr_symbols(symbols):
+    """Deduplicate and validate the complete ODR universe without silent truncation."""
+    normalized = []
+    seen = set()
+    for raw in symbols or []:
+        symbol = str(raw or "").strip().upper().replace(".", "-")
+        if not symbol or symbol in seen:
+            continue
+        if len(symbol) > 10 or not symbol.replace("-", "").isalnum():
+            log.warning("Skipping invalid ODR symbol: %r", raw)
+            continue
+        seen.add(symbol)
+        normalized.append(symbol)
+    if len(normalized) > MAX_ODR_SYMBOLS:
+        raise ValueError(
+            f"ODR universe contains {len(normalized)} symbols; safety limit is {MAX_ODR_SYMBOLS}"
+        )
+    if not normalized:
+        raise ValueError("ODR universe is empty; refusing to run a partial scan")
+    return normalized
+
+
+def _scan_odr_symbol(symbol, start, now):
+    """Fetch, analyze, and persist one symbol; safe for bounded worker execution."""
+    frame, _ = fetch_alpaca_bars(symbol, start, now, page_limit=1000, max_pages=2)
+    if len(frame):
+        frame = frame.loc[
+            frame.index + pd.Timedelta(minutes=1) <= pd.Timestamp(now).tz_convert("UTC")
+        ]
+    obs = analyze_odr(frame, now=now)
+    obs["symbol"] = symbol
+    obs["data_bars"] = len(frame)
+    if obs["status"] in ("WATCH", "CONFIRMED"):
+        saved = save_odr_observation(symbol, obs, now)
+        obs["observation_saved"] = bool(saved.get("saved"))
+        obs["alert_required"] = bool(saved.get("alert_required"))
+    else:
+        obs["observation_saved"] = False
+        obs["alert_required"] = False
+    return obs
+
+
 def scan_odr_market(symbols, now=None):
-    now=_ny(now)
-    if now.weekday()>=5 or not (dt_time(9,40)<=now.time()<dt_time(16,0)):
+    now = _ny(now)
+    if now.weekday() >= 5 or not (dt_time(9,40) <= now.time() < dt_time(16,0)):
         return {"success":True,"skipped":True,"reason":"Outside ODR window","scanned":0,"watch":0,"confirmed":0,"alerts":[]}
-    symbols=list(dict.fromkeys(str(s).strip().upper() for s in symbols if s))[:30]
-    start=datetime.combine(now.date(),dt_time(9,30),tzinfo=NY)
-    results,alerts,errors=[],[],[]
-    for symbol in symbols:
-        try:
-            frame,_=fetch_alpaca_bars(symbol,start,now,page_limit=1000,max_pages=2)
-            if len(frame): frame=frame.loc[frame.index+pd.Timedelta(minutes=1)<=pd.Timestamp(now).tz_convert("UTC")]
-            obs=analyze_odr(frame,now=now); obs["symbol"]=symbol; obs["data_bars"]=len(frame)
-            if obs["status"] in ("WATCH","CONFIRMED"):
-                saved=save_odr_observation(symbol,obs,now)
-                if saved.get("alert_required"): alerts.append(obs)
-            results.append(obs)
-        except Exception as exc:
-            log.exception("ODR scan failed for %s",symbol); errors.append({"symbol":symbol,"error":str(exc)[:300]})
-    return {"success":not errors or bool(results),"skipped":False,"scanned":len(results)+len(errors),
-            "watch":sum(x["status"]=="WATCH" for x in results),"confirmed":sum(x["status"]=="CONFIRMED" for x in results),
-            "alerts":alerts,"results":results,"errors":errors,"feed":FEED,"execution_mode":"READ_ONLY","orders_submitted":0}
+    symbols = normalize_odr_symbols(symbols)
+    start = datetime.combine(now.date(), dt_time(9,30), tzinfo=NY)
+    results_by_symbol = {}
+    errors = []
+
+    # Bounded parallel fetch prevents a 120+ symbol scan from serially overrunning
+    # the five-minute scheduler interval. map() preserves input order.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(ODR_SCAN_WORKERS, len(symbols))) as pool:
+        futures = {symbol: pool.submit(_scan_odr_symbol, symbol, start, now) for symbol in symbols}
+        for symbol in symbols:
+            try:
+                results_by_symbol[symbol] = futures[symbol].result()
+            except Exception as exc:
+                log.exception("ODR scan failed for %s", symbol)
+                errors.append({"symbol":symbol,"error":str(exc)[:300]})
+
+    results = [results_by_symbol[s] for s in symbols if s in results_by_symbol]
+    alerts = [item for item in results if item.get("alert_required")]
+    return {"success":not errors,"skipped":False,"requested_symbols":len(symbols),
+            "scanned":len(results),"failed":len(errors),
+            "watch":sum(x["status"]=="WATCH" for x in results),
+            "confirmed":sum(x["status"]=="CONFIRMED" for x in results),
+            "alerts":alerts,"results":results,"errors":errors,"feed":FEED,
+            "scan_workers":min(ODR_SCAN_WORKERS, len(symbols)),
+            "execution_mode":"READ_ONLY","orders_submitted":0}
 
 
 def format_odr_alert(obs):
