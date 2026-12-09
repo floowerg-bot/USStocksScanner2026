@@ -387,7 +387,7 @@ def monitor_odr_outcomes(now=None):
                 expired_watch=cur.rowcount
     with state._connect() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT symbol,entry_price,target_price,stop_loss,COALESCE(signal_at,observed_at),highest_price,lowest_price FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND status='CONFIRMED'",(state._account_scope(),now.date()))
+            cur.execute("SELECT symbol,entry_price,target_price,stop_loss,COALESCE(signal_at,observed_at) AS signal_at,highest_price,lowest_price FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND status='CONFIRMED'",(state._account_scope(),now.date()))
             rows=cur.fetchall()
     resolved=[]
     outcome_columns=("symbol","entry_price","target_price","stop_loss","signal_at","highest_price","lowest_price")
