@@ -8,12 +8,14 @@ import concurrent.futures
 import json
 import os
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import intraday_odr as odr
 from intraday_odr import fetch_alpaca_bars, backtest_odr_symbol, _clean
 from intraday_universe import get_odr_market_symbols
 from odr_structural_targets import select_structural_target
@@ -25,6 +27,25 @@ SLIPPAGE_BPS = float(os.getenv("ODR_BACKTEST_SLIPPAGE_BPS", "5"))
 FEE_BPS = float(os.getenv("ODR_BACKTEST_FEE_BPS", "0"))
 COST_RATE = (SLIPPAGE_BPS + FEE_BPS) / 10000.0
 MAX_WORKERS = max(1, min(4, int(os.getenv("ODR_RESEARCH_WORKERS", "3"))))
+
+# Alpaca Basic request budget: serialize calls with a small global spacing.
+_request_lock = threading.Lock()
+_last_request_at = 0.0
+_original_requests_get = odr.requests.get
+
+
+def _rate_limited_get(*args, **kwargs):
+    global _last_request_at
+    with _request_lock:
+        now = time.monotonic()
+        wait = 0.35 - (now - _last_request_at)
+        if wait > 0:
+            time.sleep(wait)
+        _last_request_at = time.monotonic()
+    return _original_requests_get(*args, **kwargs)
+
+
+odr.requests.get = _rate_limited_get
 
 
 def _fetch_history(symbol, start, end):
