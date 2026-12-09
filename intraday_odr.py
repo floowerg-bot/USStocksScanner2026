@@ -108,8 +108,7 @@ def fetch_alpaca_bars(symbol, start, end, page_limit=PAGE_LIMIT, max_pages=MAX_P
         if progress_callback:
             progress_callback({"event":"page_received","symbol":symbol,"page":pages,
                                "pages_received":pages,"page_bars":len(page_bars),
-                               "bars_received":len(bars),"elapsed_seconds":elapsed,
-                               "http_status":response.status_code})
+                               "bars_received":len(bars),"elapsed_seconds":elapsed})
         token = payload.get("next_page_token")
         if not token:
             break
