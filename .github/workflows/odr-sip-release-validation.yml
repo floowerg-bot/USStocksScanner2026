@@ -8,6 +8,13 @@ on:
       - "intraday_odr.py"
       - "scripts/run_odr_sip_release_validation.py"
       - ".github/workflows/odr-sip-release-validation.yml"
+  pull_request:
+    branches:
+      - intraday-production
+    paths:
+      - "intraday_odr.py"
+      - "scripts/run_odr_sip_release_validation.py"
+      - ".github/workflows/odr-sip-release-validation.yml"
 
 permissions:
   contents: read
