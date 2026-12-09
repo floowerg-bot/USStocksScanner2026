@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import intraday_universe
-from intraday_odr import normalize_odr_symbols
+from intraday_odr import normalize_odr_symbols, _configured_worker_count
 
 
 class ODRMarketUniverseTests(unittest.TestCase):
@@ -49,6 +49,13 @@ class ODRMarketUniverseTests(unittest.TestCase):
     def test_odr_rejects_oversized_universe_instead_of_silent_truncation(self):
         with self.assertRaises(ValueError):
             normalize_odr_symbols([f"S{i}" for i in range(151)])
+
+    def test_worker_count_uses_safe_default_for_invalid_value(self):
+        self.assertEqual(_configured_worker_count("invalid"), 6)
+
+    def test_worker_count_is_bounded(self):
+        self.assertEqual(_configured_worker_count("0"), 1)
+        self.assertEqual(_configured_worker_count("99"), 12)
 
 
 if __name__ == "__main__":
