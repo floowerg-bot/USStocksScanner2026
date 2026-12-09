@@ -1,6 +1,8 @@
 name: ODR full-universe structural target research
 on:
   workflow_dispatch:
+  push:
+    branches: [fix/odr-research-resilience-v1]
   pull_request:
     branches: [experiment/odr-structural-targets-v1]
 permissions:
@@ -8,7 +10,7 @@ permissions:
   contents: read
 # Never run two full-universe SIP replays for the same branch at once.
 concurrency:
-  group: odr-full-universe-research-${{ github.event.pull_request.number || github.ref_name }}
+  group: odr-full-universe-research-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
   full-universe-research:
