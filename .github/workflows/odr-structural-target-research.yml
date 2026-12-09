@@ -1,0 +1,54 @@
+name: ODR structural target research
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/odr-structural-targets-v1]
+    paths:
+      - "odr_structural_targets.py"
+      - "test_odr_structural_targets.py"
+      - "tools/odr_structural_target_research.py"
+      - ".github/workflows/odr-structural-target-research.yml"
+permissions:
+  actions: read
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install research dependencies
+        run: python -m pip install --upgrade pip pandas
+      - name: Run structural target unit tests
+        run: python -m unittest -v test_odr_structural_targets.py
+      - name: Download original paired IEX SIP market data
+        uses: actions/download-artifact@v4
+        with:
+          repository: floowerg-bot/USStocksScanner2026
+          run-id: 48378838968
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: iex-sip-30-readonly-comparison
+          path: source-market
+      - name: Download exact production ODR replay baseline
+        uses: actions/download-artifact@v4
+        with:
+          repository: floowerg-bot/USStocksScanner2026
+          run-id: 48388492884
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: odr-iex-sip-exact-backtest
+          path: source-baseline
+      - name: Run structural target replay
+        run: |
+          python -u tools/odr_structural_target_research.py \
+            --trades source-baseline/odr_iex_sip_backtest_trades.csv \
+            --market source-market/minute_ohlcv_iex_sip_outer.csv.gz \
+            --output comparison-output
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: odr-structural-target-research
+          path: comparison-output/
+          retention-days: 14
