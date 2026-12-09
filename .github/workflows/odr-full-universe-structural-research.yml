@@ -1,17 +1,14 @@
 name: ODR full-universe structural target research
 on:
+  # Full-universe SIP replay is intentionally manual: push + pull_request
+  # previously created duplicate, expensive six-month runs for the same commit.
   workflow_dispatch:
-  push:
-    branches: [fix/odr-research-resilience-v1]
-  pull_request:
-    branches: [experiment/odr-structural-targets-v1]
 permissions:
   actions: write
   contents: read
-# Never run two full-universe SIP replays for the same branch at once.
-# The workflow definition is also present on the PR base branch so GitHub can validate this PR.
+# One full-universe replay at a time across the entire repository.
 concurrency:
-  group: odr-full-universe-research-${{ github.ref_name }}
+  group: odr-full-universe-structural-target-research
   cancel-in-progress: false
 jobs:
   full-universe-research:
