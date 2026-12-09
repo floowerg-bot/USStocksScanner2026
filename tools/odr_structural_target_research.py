@@ -2,8 +2,10 @@
 import argparse
 import json
 import os
+import sys
 import pandas as pd
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from odr_structural_targets import select_structural_target
 
 COST_RATE = 0.001  # 5 bps entry + 5 bps exit, matching the source replay.
