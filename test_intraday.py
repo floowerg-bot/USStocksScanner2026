@@ -470,7 +470,7 @@ class TestTradeLevels(unittest.TestCase):
             "SELL",
             100,
             2,
-            target_candidates=[88, 95],
+            target_candidates=[88, 90],
             dynamic_target=True,
         )
 
