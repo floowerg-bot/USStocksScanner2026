@@ -1,0 +1,41 @@
+name: Read-only IEX vs SIP 30-symbol comparison
+
+on:
+  push:
+    branches:
+      - experiment/iex-sip-30-parallel-readonly
+    paths:
+      - tools/iex_sip_30_readonly_compare.py
+      - .github/workflows/iex-sip-30-readonly-compare.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout isolated experiment branch
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install data dependencies
+        run: python -m pip install --disable-pip-version-check pandas requests
+      - name: Fetch same-window IEX and SIP data (read-only)
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_DATA_URL: https://data.alpaca.markets
+        run: python tools/iex_sip_30_readonly_compare.py
+      - name: Upload comparison reports and paired minute OHLCV
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iex-sip-30-readonly-comparison
+          path: comparison-output/
+          if-no-files-found: warn
+          retention-days: 14
