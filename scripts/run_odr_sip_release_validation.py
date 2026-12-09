@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from intraday_odr import run_odr_six_month_backtest
 
 SYMBOLS = [
@@ -15,7 +16,6 @@ SYMBOLS = [
     "PEP", "QCOM", "SBUX", "TSLA", "TXN", "VRTX",
 ]
 OUTPUT = Path("odr_sip_release_validation.json")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def progress(event):
