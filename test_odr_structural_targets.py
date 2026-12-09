@@ -15,8 +15,8 @@ class StructuralTargetTests(unittest.TestCase):
         # Signal after all bars complete; nearest confirmed pivot above 100 is 104.
         result = select_structural_target(bars, "2026-06-01T16:45:00Z", 100, 97, min_rr=1.0)
         self.assertTrue(result["accepted"])
-        self.assertEqual(result["target"], 104.0)
-        self.assertEqual(result["source"], "confirmed_15m_pivot")
+        self.assertEqual(result["target"], 103.8)
+        self.assertEqual(result["source"], "confirmed_15m_resistance_zone")
 
     def test_does_not_use_incomplete_future_bar(self):
         bars = self._bars([101, 104, 102, 103, 101, 120, 119, 118])
