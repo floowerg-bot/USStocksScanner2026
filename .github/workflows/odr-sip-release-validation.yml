@@ -1,0 +1,43 @@
+name: ODR Six-Month SIP Release Validation
+
+on:
+  push:
+    branches:
+      - fix/odr-user-alert-filter-v1
+    paths:
+      - "intraday_odr.py"
+      - "scripts/run_odr_sip_release_validation.py"
+      - ".github/workflows/odr-sip-release-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  full-universe-sip-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ALPACA_DATA_FEED: sip
+    steps:
+      - name: Checkout isolated ODR branch
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install validation dependencies
+        run: python -m pip install --upgrade pip pandas requests
+      - name: Compile ODR module and validation runner
+        run: python -m py_compile intraday_odr.py scripts/run_odr_sip_release_validation.py
+      - name: Run six-month SIP validation for the full 30-symbol universe
+        run: python scripts/run_odr_sip_release_validation.py
+      - name: Upload full validation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: odr-six-month-sip-release-validation
+          path: odr_sip_release_validation.json
+          if-no-files-found: warn
+          retention-days: 30
