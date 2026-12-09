@@ -66,6 +66,7 @@ from intraday_engine import (
     remove_unclosed_candle,
     DEFAULT_SYMBOLS,
 )
+from odr_alert_delivery import odr_user_alert_signal
 from intraday_odr import (
     initialize_odr_storage,
     scan_odr_market,
@@ -1683,10 +1684,19 @@ def run_odr_scan(source="scheduled"):
         result = scan_odr_market(DEFAULT_SYMBOLS)
         result["outcome_monitor"] = monitor_odr_outcomes()
         for alert in result.get("alerts", []):
-            sent = _send_intraday_report_text(format_odr_alert(alert))
+            signal = odr_user_alert_signal(alert)
+            if signal is None:
+                logger.info(
+                    "ODR internal state suppressed from Telegram: %s",
+                    {"symbol": alert.get("symbol"), "status": alert.get("status")},
+                )
+                continue
+            label = "شراء قوي" if signal == "STRONG BUY" else "شراء"
+            message = "🟢 توصية ODR: " + label + "\n" + format_odr_alert(alert)
+            sent = _send_intraday_report_text(message)
             logger.info(
-                "ODR state alert delivery: %s",
-                {"symbol": alert.get("symbol"), "sent": sent},
+                "ODR confirmed alert delivery: %s",
+                {"symbol": alert.get("symbol"), "signal": signal, "sent": sent},
             )
         return result
     except Exception as exc:
