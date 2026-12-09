@@ -664,7 +664,8 @@ def save_odr_backtest_symbol(job_id, symbol, status, coverage=None, result=None)
                 coverage=EXCLUDED.coverage,result=EXCLUDED.result,updated_at=NOW()""",
                 (str(job_id),str(symbol).upper(),str(status),
                  json.dumps(coverage or {},default=str),json.dumps(result or {},default=str))
-            )    return True
+            )
+    return True
 
 
 def _odr_backtest_record(row):
