@@ -267,7 +267,10 @@ def run(output_dir="comparison-output"):
     checkpoint_dir = os.path.join(output_dir, "checkpoints")
     os.makedirs(checkpoint_dir, exist_ok=True)
     symbols = get_odr_market_symbols(force_refresh=True)
-    end = pd.Timestamp(datetime.now(timezone.utc)) - pd.Timedelta(minutes=16)
+    # Pin the replay cutoff to UTC midnight for the current date. This keeps
+    # the six-month window stable for the whole UTC day, so a rerun can reuse
+    # completed per-symbol checkpoints instead of invalidating them every minute.
+    end = pd.Timestamp(datetime.now(timezone.utc).date(), tz="UTC")
     start = end - pd.Timedelta(days=HISTORY_DAYS)
     results, errors = [], []
     resumed = 0
