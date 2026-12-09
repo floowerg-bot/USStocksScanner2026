@@ -1,16 +1,14 @@
 name: ODR full-universe structural target research
 on:
-  workflow_dispatch:
-  push:
-    branches: [fix/odr-research-resilience-v1]
+  # Run once per PR update; never launch a duplicate replay on branch pushes.
   pull_request:
     branches: [experiment/odr-structural-targets-v1]
 permissions:
   actions: write
   contents: read
-# Never run two full-universe SIP replays for the same branch at once.
+# Serialize the expensive six-month SIP replay across the repository.
 concurrency:
-  group: odr-full-universe-research-${{ github.ref_name }}
+  group: odr-full-universe-structural-target-research
   cancel-in-progress: false
 jobs:
   full-universe-research:
@@ -42,6 +40,7 @@ jobs:
       - name: Run structural target unit tests
         run: python -m unittest -v test_odr_structural_targets.py test_odr_market_universe.py test_odr_full_universe_research.py
       - name: Fetch six-month SIP history and replay full Nasdaq-100 + Dow Jones
+        timeout-minutes: 60
         run: python -u tools/odr_full_universe_structural_research.py
       - uses: actions/upload-artifact@v4
         if: always()
