@@ -1,0 +1,25 @@
+name: ODR coverage diagnostics regression
+on:
+  push:
+    branches:
+      - fix/odr-rth-coverage-diagnostics-v1
+  pull_request:
+    branches:
+      - intraday-production
+    paths:
+      - "intraday_odr.py"
+      - "tests/test_odr_rth_coverage_diagnostics.py"
+      - ".github/workflows/odr-coverage-test.yml"
+
+jobs:
+  test-rth-coverage-diagnostics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pandas requests
+      - name: Run RTH coverage diagnostics regression test
+        run: python -m unittest tests.test_odr_rth_coverage_diagnostics -v

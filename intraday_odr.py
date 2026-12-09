@@ -141,6 +141,13 @@ def fetch_alpaca_1m_history(symbol, now=None, days=HISTORY_DAYS, progress_callba
         ny = df.index.tz_convert(NY)
         mins = ny.hour * 60 + ny.minute
         df = df.loc[(mins >= 570) & (mins < 960)]
+    # Coverage diagnostics must describe the exact RTH-filtered frame used by
+    # the backtest, not the raw Alpaca response (which may include extended hours).
+    diag.update({
+        "bars": int(len(df)),
+        "first_bar": df.index[0].isoformat() if len(df) else None,
+        "last_bar": df.index[-1].isoformat() if len(df) else None,
+    })
     sessions = int(pd.Index(df.index.tz_convert(NY).date).nunique()) if len(df) else 0
     span_days = int((df.index[-1] - df.index[0]).total_seconds() // 86400) if len(df) > 1 else 0
     diag.update({"calendar_days_requested":int(days),"sessions_found":sessions,"span_days":span_days,
@@ -217,8 +224,7 @@ def analyze_odr(data, now=None):
     if df is None or len(df)<15:
         return {"status":"NO_SETUP","reason":"Insufficient closed 1m candles","order_submitted":False,"execution_mode":"READ_ONLY"}
     ny=df.index.tz_convert(NY)
-    if (ny[-1]-ny[0]).total_seconds()<600:
-        return {"status":"NO_SETUP","reason":"First ten minutes are observation only","order_submitted":False,"execution_mode":"READ_ONLY"}
+    if (ny[-1]-ny[0]).total_seconds()<600:        return {"status":"NO_SETUP","reason":"First ten minutes are observation only","order_submitted":False,"execution_mode":"READ_ONLY"}
     op=float(df.Open.iloc[0]); li=int(df.Low.values.argmin()); opening_low=float(df.Low.iloc[li])
     dip=(op-opening_low)/op
     if dip<0.0035:
@@ -437,6 +443,7 @@ def scan_odr_market(symbols, now=None):
         return {"success":True,"skipped":True,"reason":"Outside ODR window","scanned":0,"watch":0,"confirmed":0,"alerts":[]}
     symbols=list(dict.fromkeys(str(s).strip().upper() for s in symbols if s))[:30]
     start=datetime.combine(now.date(),dt_time(9,30),tzinfo=NY)
+    # Keep loop initialization and iteration on separate lines.
     results,alerts,errors=[],[],[]
     for symbol in symbols:
         try:
@@ -840,4 +847,3 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None, feed=N
         },
         "execution_mode":"READ_ONLY","orders_submitted":0,
     }
-
