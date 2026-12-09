@@ -357,36 +357,93 @@ def _previous_odr_status(row):
         return None
 
 
+def _previous_odr_alert_sent_at(row):
+    if row is None:
+        return None
+    if isinstance(row, Mapping):
+        return row.get("alert_sent_at")
+    try:
+        return row[1]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
 def save_odr_observation(symbol, obs, now=None):
+    """Persist WATCH/CONFIRMED state; only queue a confirmed alert until delivery succeeds."""
     import intraday_state as state
-    now=_ny(now); status=obs.get("status")
-    if status not in ("WATCH","CONFIRMED"): return {"saved":False,"alert_required":False}
-    symbol=str(symbol).strip().upper()
+    now = _ny(now)
+    status = obs.get("status")
+    if status not in ("WATCH", "CONFIRMED"):
+        return {"saved": False, "alert_required": False}
+    symbol = str(symbol).strip().upper()
+    terminal = ("TARGET_HIT", "STOP_HIT", "EXPIRED")
     with state._connect() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT status FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND symbol=%s",(state._account_scope(),now.date(),symbol))
-            row=cur.fetchone(); previous_status=_previous_odr_status(row); alert=(status=="CONFIRMED" and previous_status!="CONFIRMED")
-            cur.execute("""INSERT INTO intraday_odr_observations(account_scope,session_date,symbol,status,observed_at,signal_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,highest_price,lowest_price,metrics)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
-            ON CONFLICT(account_scope,session_date,symbol) DO UPDATE SET
-            status=CASE WHEN intraday_odr_observations.status IN('TARGET_HIT','STOP_HIT','EXPIRED') THEN intraday_odr_observations.status WHEN EXCLUDED.status='CONFIRMED' THEN 'CONFIRMED' ELSE intraday_odr_observations.status END,
-            observed_at=EXCLUDED.observed_at,
-            signal_at=CASE WHEN intraday_odr_observations.status='WATCH' AND EXCLUDED.status='CONFIRMED' THEN EXCLUDED.observed_at ELSE COALESCE(intraday_odr_observations.signal_at,EXCLUDED.signal_at) END,
-            opening_price=EXCLUDED.opening_price,
-            opening_low=LEAST(COALESCE(intraday_odr_observations.opening_low,EXCLUDED.opening_low),EXCLUDED.opening_low),
-            last_price=EXCLUDED.last_price,dip_pct=EXCLUDED.dip_pct,
-            entry_price=COALESCE(intraday_odr_observations.entry_price,EXCLUDED.entry_price),
-            target_price=COALESCE(intraday_odr_observations.target_price,EXCLUDED.target_price),
-            stop_loss=COALESCE(intraday_odr_observations.stop_loss,EXCLUDED.stop_loss),
-            highest_price=GREATEST(COALESCE(intraday_odr_observations.highest_price,EXCLUDED.highest_price),EXCLUDED.highest_price),
-            lowest_price=LEAST(COALESCE(intraday_odr_observations.lowest_price,EXCLUDED.lowest_price),EXCLUDED.lowest_price),
-            metrics=EXCLUDED.metrics,updated_at=NOW()""",
-            (state._account_scope(),now.date(),symbol,status,now,now,obs.get("opening_price"),obs.get("opening_low"),obs.get("last_price"),obs.get("dip_pct"),obs.get("entry_price"),obs.get("target_price"),obs.get("stop_loss"),obs.get("last_price"),obs.get("opening_low"),json.dumps(obs,default=str)))
-            if alert:
-                cur.execute("UPDATE intraday_odr_observations SET alert_sent_at=%s WHERE account_scope=%s AND session_date=%s AND symbol=%s",(now,state._account_scope(),now.date(),symbol))
-    return {"saved":True,"alert_required":alert,"status":status}
+            cur.execute(
+                "SELECT status,alert_sent_at FROM intraday_odr_observations "
+                "WHERE account_scope=%s AND session_date=%s AND symbol=%s",
+                (state._account_scope(), now.date(), symbol),
+            )
+            row = cur.fetchone()
+            previous_status = _previous_odr_status(row)
+            previous_alert_sent_at = _previous_odr_alert_sent_at(row)
+            alert = (
+                status == "CONFIRMED"
+                and previous_status not in terminal
+                and previous_alert_sent_at is None
+            )
+            cur.execute(
+                """INSERT INTO intraday_odr_observations(
+                account_scope,session_date,symbol,status,observed_at,signal_at,
+                opening_price,opening_low,last_price,dip_pct,entry_price,target_price,
+                stop_loss,highest_price,lowest_price,metrics)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+                ON CONFLICT(account_scope,session_date,symbol) DO UPDATE SET
+                status=CASE
+                    WHEN intraday_odr_observations.status IN('TARGET_HIT','STOP_HIT','EXPIRED')
+                    THEN intraday_odr_observations.status
+                    WHEN EXCLUDED.status='CONFIRMED' THEN 'CONFIRMED'
+                    ELSE intraday_odr_observations.status END,
+                observed_at=EXCLUDED.observed_at,
+                signal_at=CASE
+                    WHEN intraday_odr_observations.status='WATCH' AND EXCLUDED.status='CONFIRMED'
+                    THEN EXCLUDED.observed_at
+                    ELSE COALESCE(intraday_odr_observations.signal_at,EXCLUDED.signal_at) END,
+                opening_price=EXCLUDED.opening_price,
+                opening_low=LEAST(COALESCE(intraday_odr_observations.opening_low,EXCLUDED.opening_low),EXCLUDED.opening_low),
+                last_price=EXCLUDED.last_price,dip_pct=EXCLUDED.dip_pct,
+                entry_price=COALESCE(intraday_odr_observations.entry_price,EXCLUDED.entry_price),
+                target_price=COALESCE(intraday_odr_observations.target_price,EXCLUDED.target_price),
+                stop_loss=COALESCE(intraday_odr_observations.stop_loss,EXCLUDED.stop_loss),
+                highest_price=GREATEST(COALESCE(intraday_odr_observations.highest_price,EXCLUDED.highest_price),EXCLUDED.highest_price),
+                lowest_price=LEAST(COALESCE(intraday_odr_observations.lowest_price,EXCLUDED.lowest_price),EXCLUDED.lowest_price),
+                metrics=EXCLUDED.metrics,updated_at=NOW()""",
+                (
+                    state._account_scope(), now.date(), symbol, status, now, now,
+                    obs.get("opening_price"), obs.get("opening_low"), obs.get("last_price"),
+                    obs.get("dip_pct"), obs.get("entry_price"), obs.get("target_price"),
+                    obs.get("stop_loss"), obs.get("last_price"), obs.get("opening_low"),
+                    json.dumps(obs, default=str),
+                ),
+            )
+    return {"saved": True, "alert_required": alert, "status": status}
 
 
+def mark_odr_alert_sent(symbol, now=None):
+    """Mark delivery only after Telegram confirms the alert send succeeded."""
+    import intraday_state as state
+    now = _ny(now)
+    symbol = str(symbol).strip().upper()
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """UPDATE intraday_odr_observations
+                SET alert_sent_at=%s,updated_at=NOW()
+                WHERE account_scope=%s AND session_date=%s AND symbol=%s
+                  AND status='CONFIRMED' AND alert_sent_at IS NULL""",
+                (now, state._account_scope(), now.date(), symbol),
+            )
+            return {"marked": cur.rowcount == 1, "rowcount": cur.rowcount}
 
 def get_odr_observations(session_date=None, limit=100):
     import intraday_state as state
