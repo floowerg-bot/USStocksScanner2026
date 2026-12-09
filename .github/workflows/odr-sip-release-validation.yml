@@ -1,6 +1,7 @@
 name: ODR Six-Month SIP Release Validation
 
 on:
+  workflow_dispatch:
   pull_request:
     branches:
       - intraday-production
@@ -8,6 +9,10 @@ on:
       - "intraday_odr.py"
       - "scripts/run_odr_sip_release_validation.py"
       - ".github/workflows/odr-sip-release-validation.yml"
+
+concurrency:
+  group: odr-sip-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
