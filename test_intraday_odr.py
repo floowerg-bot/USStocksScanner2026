@@ -86,6 +86,37 @@ class ODRTests(unittest.TestCase):
         self.assertTrue(result["saved"])
         self.assertFalse(result["alert_required"])
 
+    def test_vwap_reclaim_is_a_cross_not_just_above_vwap(self):
+        def analyze(prices):
+            frame = make_bars(prices)
+            with patch.object(odr, "_atr", return_value=pd.Series([1.0] * len(frame), index=frame.index)), \
+                 patch.object(odr, "_rsi", return_value=pd.Series([55.0] * len(frame), index=frame.index)), \
+                 patch.object(odr, "_higher_low", return_value=(True, 99.0)), \
+                 patch.object(odr, "_ifvg", return_value=(False, None)):
+                return odr.analyze_odr(frame)
+
+        common = [100,99,99.1,99.2,99.3,99.4,99.45,99.5,99.55,99.6,
+                  99.65,99.7,99.75,99.8,99.85,99.9,99.95,100,100.05,100.1]
+        crossed = analyze(common + [100.15,100.2,99.5,100.5])
+        self.assertEqual(crossed["diagnostics"]["vwap_reclaim"], "PASS")
+        self.assertTrue(crossed["vwap_reclaimed"])
+
+        already_above = analyze(common + [100.2,100.3,100.5,100.6])
+        self.assertGreater(already_above["last_price"], already_above["vwap"])
+        self.assertFalse(already_above["vwap_reclaimed"])
+        self.assertEqual(already_above["diagnostics"]["vwap_reclaim"], "WAIT")
+
+    def test_confirmed_status_without_vwap_cross_never_becomes_user_alert(self):
+        confirmed = {
+            "status": "CONFIRMED", "score": 95, "symbol": "TSLA",
+            "higher_low": True, "vwap_reclaimed": False, "breakout": True,
+            "momentum_up": True, "trend_bullish_5m": True,
+            "ifvg_reclaimed": True, "entry_price": 100.0,
+            "target_price": 106.0, "stop_loss": 98.0, "risk_reward": 3.0,
+        }
+        self.assertIsNone(odr.odr_user_alert_signal(confirmed))
+        self.assertEqual(odr.format_odr_alert(confirmed), "")
+
     def test_watch_is_never_a_user_alert_even_with_max_score(self):
         watch = {
             "status": "WATCH", "score": 100, "symbol": "TSLA",
