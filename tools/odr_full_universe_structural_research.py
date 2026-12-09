@@ -35,14 +35,35 @@ _original_requests_get = odr.requests.get
 
 
 def _rate_limited_get(*args, **kwargs):
+    """Serialize requests and retry transient Alpaca/network throttling safely."""
     global _last_request_at
-    with _request_lock:
-        now = time.monotonic()
-        wait = 0.35 - (now - _last_request_at)
-        if wait > 0:
-            time.sleep(wait)
-        _last_request_at = time.monotonic()
-    return _original_requests_get(*args, **kwargs)
+    retryable = {429, 500, 502, 503, 504}
+    for attempt in range(6):
+        with _request_lock:
+            wait = 0.35 - (time.monotonic() - _last_request_at)
+            if wait > 0:
+                time.sleep(wait)
+            _last_request_at = time.monotonic()
+        try:
+            response = _original_requests_get(*args, **kwargs)
+            if response.status_code not in retryable or attempt == 5:
+                return response
+            retry_after = response.headers.get("Retry-After")
+            try:
+                delay = max(1.0, min(60.0, float(retry_after))) if retry_after else min(30.0, 2 ** attempt)
+            except (TypeError, ValueError):
+                delay = min(30.0, 2 ** attempt)
+            log.warning("Transient HTTP %s; retry %s/5 after %.1fs",
+                        response.status_code, attempt + 1, delay)
+            response.close()
+        except requests.RequestException:
+            if attempt == 5:
+                raise
+            delay = min(30.0, 2 ** attempt)
+            log.warning("Transient request error; retry %s/5 after %.1fs", attempt + 1, delay,
+                        exc_info=True)
+        time.sleep(delay)
+    raise RuntimeError("Unreachable retry state")
 
 
 odr.requests.get = _rate_limited_get
@@ -140,10 +161,12 @@ def _one_symbol(symbol, start, end):
         "Open": "open", "High": "high", "Low": "low", "Close": "close", "Volume": "volume"
     })
 
+    # Group once; repeated full-frame boolean scans per session made this
+    # quadratic in the number of sessions and expensive across the full universe.
     ny_dates = clean.index.tz_convert(NY).date
     day_frames = {
-        d: clean.loc[[x == d for x in ny_dates]]
-        for d in pd.Index(ny_dates).unique()
+        session_date: group
+        for session_date, group in clean.groupby(ny_dates, sort=True)
     }
     structural_trades = []
     for trade in base_trades:
@@ -201,32 +224,86 @@ def _one_symbol(symbol, start, end):
     }
 
 
+def _checkpoint_path(checkpoint_dir, symbol):
+    safe = "".join(ch for ch in symbol if ch.isalnum() or ch in "-_")
+    return os.path.join(checkpoint_dir, safe + ".json")
+
+
+def _write_checkpoint(checkpoint_dir, symbol, item, start, end):
+    path = _checkpoint_path(checkpoint_dir, symbol)
+    tmp = path + ".tmp"
+    payload = {
+        "research_commit": os.getenv("GITHUB_SHA", "local"),
+        "symbol": symbol, "start": start.isoformat(), "end": end.isoformat(),
+        "result": item,
+    }
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, separators=(",", ":"))
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def _load_checkpoint(checkpoint_dir, symbol, start, end):
+    path = _checkpoint_path(checkpoint_dir, symbol)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            saved = json.load(handle)
+        if (saved.get("research_commit") != os.getenv("GITHUB_SHA", "local")
+                or saved.get("symbol") != symbol
+                or saved.get("start") != start.isoformat()
+                or saved.get("end") != end.isoformat()):
+            return None
+        item = saved.get("result")
+        if not isinstance(item, dict) or item.get("coverage", {}).get("coverage_complete") is not True:
+            return None
+        return item
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def run(output_dir="comparison-output"):
     os.makedirs(output_dir, exist_ok=True)
+    checkpoint_dir = os.path.join(output_dir, "checkpoints")
+    os.makedirs(checkpoint_dir, exist_ok=True)
     symbols = get_odr_market_symbols(force_refresh=True)
     end = pd.Timestamp(datetime.now(timezone.utc)) - pd.Timedelta(minutes=16)
     start = end - pd.Timedelta(days=HISTORY_DAYS)
     results, errors = [], []
-    print(f"Universe ready: {len(symbols)} symbols; feed={FEED}; window={start}..{end}", flush=True)
+    resumed = 0
+    for symbol in symbols:
+        cached = _load_checkpoint(checkpoint_dir, symbol, start, end)
+        if cached is not None:
+            results.append(cached)
+            resumed += 1
+    print(
+        f"Universe ready: {len(symbols)} symbols; feed={FEED}; "
+        f"window={start}..{end}; resumed={resumed}; pending={len(symbols)-resumed}",
+        flush=True,
+    )
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(symbols))) as pool:
-        future_map = {pool.submit(_one_symbol, symbol, start, end): symbol for symbol in symbols}
-        completed = 0
+    pending = [symbol for symbol in symbols
+               if _load_checkpoint(checkpoint_dir, symbol, start, end) is None]
+    completed = resumed
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(MAX_WORKERS, max(1, len(pending)))) as pool:
+        future_map = {pool.submit(_one_symbol, symbol, start, end): symbol for symbol in pending}
         for future in concurrent.futures.as_completed(future_map):
             symbol = future_map[future]
-            completed += 1
             try:
                 item = future.result()
+                _write_checkpoint(checkpoint_dir, symbol, item, start, end)
                 results.append(item)
+                completed += 1
                 cov = item["coverage"]
                 print(
-                    f"[{completed}/{len(symbols)}] {symbol} complete "
+                    f"[{completed}/{len(symbols)}] {symbol} checkpointed "
                     f"bars={cov['bars']} sessions={cov['sessions']} "
                     f"baseline_trades={len(item['baseline_trades'])}",
                     flush=True,
                 )
             except Exception as exc:
                 errors.append({"symbol": symbol, "error": str(exc)[:500]})
+                completed += 1
                 print(f"[{completed}/{len(symbols)}] {symbol} FAILED: {exc}", flush=True)
 
     baseline_all = [t for r in results for t in r["baseline_trades"]]
