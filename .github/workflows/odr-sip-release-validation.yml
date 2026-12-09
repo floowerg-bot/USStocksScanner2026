@@ -1,13 +1,6 @@
 name: ODR Six-Month SIP Release Validation
 
 on:
-  push:
-    branches:
-      - fix/odr-user-alert-filter-v1
-    paths:
-      - "intraday_odr.py"
-      - "scripts/run_odr_sip_release_validation.py"
-      - ".github/workflows/odr-sip-release-validation.yml"
   pull_request:
     branches:
       - intraday-production
@@ -29,9 +22,9 @@ jobs:
       ALPACA_DATA_FEED: sip
     steps:
       - name: Checkout isolated ODR branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.11"
       - name: Install validation dependencies
@@ -42,7 +35,7 @@ jobs:
         run: python scripts/run_odr_sip_release_validation.py
       - name: Upload full validation report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: odr-six-month-sip-release-validation
           path: odr_sip_release_validation.json
