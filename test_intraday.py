@@ -762,6 +762,21 @@ class TestDynamicTargetEngineIntegration(unittest.TestCase):
             ),
             patch.object(
                 intraday_engine,
+                "remove_unclosed_candle",
+                side_effect=lambda frame, *args, **kwargs: frame,
+            ),
+            patch.object(
+                intraday_engine,
+                "get_market_close_time",
+                return_value=datetime(2026, 12, 9, 16, 0, tzinfo=ny),
+            ),
+            patch.object(
+                intraday_engine,
+                "filter_current_session_bars",
+                return_value=bars(index_5m),
+            ),
+            patch.object(
+                intraday_engine,
                 "validate_candle_freshness",
                 return_value=(True, "Fresh data"),
             ),
