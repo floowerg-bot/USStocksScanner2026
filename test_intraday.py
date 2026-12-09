@@ -802,6 +802,7 @@ class TestDynamicTargetEngineIntegration(unittest.TestCase):
                 risk_usable=True,
             )
 
+        self.assertIn("trade_levels", result, f"Unexpected early block: {result}")
         self.assertTrue(result["trade_levels"]["valid"], result)
         self.assertEqual(
             result["trade_levels"]["target_method"],
