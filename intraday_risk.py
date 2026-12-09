@@ -396,13 +396,14 @@ def calculate_trade_levels(
         if isinstance(target_candidates, (list, tuple, set)):
             for candidate in target_candidates:
                 candidate_value = _positive(candidate)
-                if (
-                    candidate_value is not None
-                    and candidate_value > rounded_entry + EPSILON
-                ):
+                if candidate_value is None:
+                    continue
+                if direction == "BUY" and candidate_value > rounded_entry + EPSILON:
+                    candidates.append(candidate_value)
+                elif direction == "SELL" and candidate_value < rounded_entry - EPSILON:
                     candidates.append(candidate_value)
 
-        candidates = sorted(set(candidates))
+        candidates = sorted(set(candidates), reverse=(direction == "SELL"))
         nearest_resistance = candidates[0] if candidates else None
 
         minimum_reward = risk_per_share * MIN_RISK_REWARD
@@ -415,8 +416,16 @@ def calculate_trade_levels(
                 atr_value * 0.05,
                 rounded_entry * 0.0005,
             )
-            structural_target = nearest_resistance - resistance_buffer
-            structural_reward = structural_target - rounded_entry
+            structural_target = (
+                nearest_resistance - resistance_buffer
+                if direction == "BUY"
+                else nearest_resistance + resistance_buffer
+            )
+            structural_reward = (
+                structural_target - rounded_entry
+                if direction == "BUY"
+                else rounded_entry - structural_target
+            )
 
             if structural_reward + EPSILON < minimum_reward:
                 return {
@@ -435,7 +444,11 @@ def calculate_trade_levels(
             if structural_reward <= maximum_reward + EPSILON:
                 raw_target = structural_target
                 effective_rr = structural_reward / risk_per_share
-                target_method = "NEAREST_15M_SWING_RESISTANCE"
+                target_method = (
+                    "NEAREST_15M_SWING_RESISTANCE"
+                    if direction == "BUY"
+                    else "NEAREST_15M_SWING_SUPPORT"
+                )
                 target_resistance = nearest_resistance
             else:
                 nearest_resistance = None
