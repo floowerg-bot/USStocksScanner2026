@@ -20,6 +20,13 @@ class ODRMarketUniverseTests(unittest.TestCase):
         self.assertEqual(len(symbols), len(set(symbols)))
         self.assertIn("AAPL", symbols)
 
+    def test_dow_uses_validated_fallback_when_wikipedia_table_changes(self):
+        with patch.object(intraday_universe.pd, "read_html", side_effect=ValueError("table changed")):
+            symbols = intraday_universe._fetch_dow30()
+        self.assertEqual(len(symbols), 30)
+        self.assertIn("AAPL", symbols)
+        self.assertIn("WMT", symbols)
+
     def test_universe_fetch_fails_closed_without_cache(self):
         with patch.object(intraday_universe, "_fetch_nasdaq100", side_effect=RuntimeError("offline")):
             with self.assertRaises(RuntimeError):
