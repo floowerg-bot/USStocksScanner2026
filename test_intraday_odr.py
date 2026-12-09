@@ -117,6 +117,76 @@ class ODRTests(unittest.TestCase):
         self.assertIsNone(odr.odr_user_alert_signal(confirmed))
         self.assertEqual(odr.format_odr_alert(confirmed), "")
 
+    def test_confirmed_alert_remains_retryable_until_successful_delivery(self):
+        from types import SimpleNamespace
+        from datetime import datetime
+        import sys
+
+        now = datetime(2026, 12, 9, 10, 0, tzinfo=NY)
+        confirmed = {
+            "status": "CONFIRMED", "opening_price": 100, "opening_low": 98,
+            "last_price": 101, "dip_pct": 2, "entry_price": 101,
+            "target_price": 104, "stop_loss": 99,
+        }
+
+        class Cursor:
+            def __init__(self, row): self.row = row
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None): pass
+            def fetchone(self): return self.row
+
+        class Connection:
+            def __init__(self, row): self.row = row
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor(self.row)
+
+        fake_state = SimpleNamespace(
+            _connect=lambda: Connection({"status": "CONFIRMED", "alert_sent_at": None}),
+            _account_scope=lambda: "test",
+        )
+        with patch.dict(sys.modules, {"intraday_state": fake_state}):
+            retry = odr.save_odr_observation("TEST", confirmed, now=now)
+        self.assertTrue(retry["alert_required"])
+
+        fake_state._connect = lambda: Connection({
+            "status": "CONFIRMED", "alert_sent_at": now
+        })
+        with patch.dict(sys.modules, {"intraday_state": fake_state}):
+            already_sent = odr.save_odr_observation("TEST", confirmed, now=now)
+        self.assertFalse(already_sent["alert_required"])
+
+    def test_mark_odr_alert_sent_only_marks_confirmed_unsent_row(self):
+        from types import SimpleNamespace
+        from datetime import datetime
+        import sys
+
+        captured = {"sql": None, "params": None}
+
+        class Cursor:
+            rowcount = 1
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None):
+                captured["sql"], captured["params"] = sql, params
+
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor()
+
+        fake_state = SimpleNamespace(
+            _connect=lambda: Connection(),
+            _account_scope=lambda: "test",
+        )
+        now = datetime(2026, 12, 9, 10, 0, tzinfo=NY)
+        with patch.dict(sys.modules, {"intraday_state": fake_state}):
+            result = odr.mark_odr_alert_sent("TEST", now=now)
+        self.assertTrue(result["marked"])
+        self.assertIn("status='CONFIRMED'", captured["sql"])
+        self.assertIn("alert_sent_at IS NULL", captured["sql"])
+
     def test_watch_is_never_a_user_alert_even_with_max_score(self):
         watch = {
             "status": "WATCH", "score": 100, "symbol": "TSLA",
