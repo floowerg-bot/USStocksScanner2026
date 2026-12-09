@@ -371,6 +371,33 @@ class TestPositionSizing(unittest.TestCase):
 
 class TestTradeLevels(unittest.TestCase):
 
+    def test_confirmed_15m_swing_highs_are_extracted_nearest_first(self):
+        highs = [100, 101, 105, 102, 101, 107, 103, 102, 101]
+        bars = pd.DataFrame({"High": highs})
+
+        candidates = intraday_engine._target_resistance_candidates(
+            bars,
+            entry_price=104,
+        )
+
+        self.assertEqual(candidates, [105.0, 107.0])
+
+    def test_pivot_extraction_rejects_invalid_inputs(self):
+        self.assertEqual(
+            intraday_engine._target_resistance_candidates(
+                pd.DataFrame({"Close": [100, 101, 102, 103, 104]}),
+                entry_price=100,
+            ),
+            [],
+        )
+        self.assertEqual(
+            intraday_engine._target_resistance_candidates(
+                pd.DataFrame({"High": [100, 101, 102]}),
+                entry_price=100,
+            ),
+            [],
+        )
+
     def test_valid_buy_levels(self):
         result = risk.calculate_trade_levels(
             direction="BUY",
