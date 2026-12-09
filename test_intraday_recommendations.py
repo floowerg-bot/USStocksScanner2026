@@ -10,7 +10,7 @@ No trading orders are submitted.
 
 import unittest
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import intraday_recommendations as recommendations
@@ -57,13 +57,15 @@ class FakeCursor:
                 session_date,
                 symbol,
                 signal,
-            ) = self.last_params[:4]
+                signal_at,
+            ) = self.last_params[:5]
 
             key = (
                 account_scope,
                 session_date,
                 symbol,
                 signal,
+                signal_at,
             )
 
             if key in self.database.inserted:
@@ -77,6 +79,7 @@ class FakeCursor:
                     "session_date": session_date,
                     "symbol": symbol,
                     "signal": signal,
+                    "signal_at": signal_at,
                     "status": "ACTIVE",
                 }
 
@@ -391,6 +394,22 @@ class TestIntradayRecommendations(unittest.TestCase):
         self.assertEqual(second["inserted"], 0)
         self.assertEqual(second["duplicates"], 1)
         self.assertEqual(len(self.database.rows), 1)
+
+    def test_allows_same_signal_for_distinct_scan_times(self):
+        item = self.valid_recommendation()
+
+        first = recommendations.save_intraday_recommendations(
+            [item],
+            scan_timestamp=self.timestamp,
+        )
+        second = recommendations.save_intraday_recommendations(
+            [item],
+            scan_timestamp=self.timestamp + timedelta(minutes=5),
+        )
+
+        self.assertEqual(first["inserted"], 1)
+        self.assertEqual(second["inserted"], 1)
+        self.assertEqual(len(self.database.rows), 2)
 
     def test_buy_and_strong_buy_are_separate(self):
         buy = self.valid_recommendation(

@@ -160,7 +160,8 @@ def initialize_intraday_recommendations():
                 account_scope,
                 session_date,
                 symbol,
-                signal
+                signal,
+                signal_at
             ),
 
             CHECK (stop_loss < entry_price),
@@ -409,7 +410,8 @@ def save_intraday_recommendations(
             account_scope,
             session_date,
             symbol,
-            signal
+            signal,
+            signal_at
         )
         DO NOTHING
         RETURNING id

@@ -18,10 +18,10 @@ jobs:
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           ref: research/aapl-sip-candle-store
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
       - name: Install research dependencies
@@ -35,7 +35,7 @@ jobs:
       - name: Run read-only AAPL research
         run: python research/aapl_indicator_research_v3.py
       - name: Upload V3 report and metrics
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: aapl-indicator-research-v3
           path: research-output/
