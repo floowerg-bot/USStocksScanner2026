@@ -913,12 +913,12 @@ def display_ratio(value):
 
 def signal_label(signal):
     labels = {
-        "STRONG BUY": "🟢 STRONG BUY",
-        "STRONG_BUY": "🟢 STRONG BUY",
-        "BUY": "🟢 BUY",
-        "WAIT": "🟡 WAIT",
-        "AVOID": "🔴 AVOID",
-        "SELL": "🔴 SELL",
+        "STRONG BUY": "🟢 شراء قوي",
+        "STRONG_BUY": "🟢 شراء قوي",
+        "BUY": "🟢 شراء",
+        "WAIT": "🟡 انتظار",
+        "AVOID": "🔴 تجنب",
+        "SELL": "🔴 بيع",
     }
 
     normalized = str(signal or "UNKNOWN").upper()
@@ -989,12 +989,27 @@ def format_stock_card(item, show_indicators=True):
         levels.get("target_method"),
         "مستويات فنية ديناميكية",
     )
+    direction_label = {
+        "BUY": "شراء",
+        "SELL": "بيع",
+    }.get(str(item.get("direction") or "").upper(), "غير محدد")
+    trend_label = {
+        "BULLISH": "صاعد",
+        "BEARISH": "هابط",
+        "SIDEWAYS": "عرضي",
+        "MIXED": "مختلط",
+    }.get(str(item.get("trend_15m") or "").upper(), "غير متاح")
+    trend_alignment_label = (
+        "متوافق" if item.get("trend_aligned") is True
+        else "غير متوافق" if item.get("trend_aligned") is False
+        else "غير متاح"
+    )
 
     lines = [
         "━━━━━━━━━━━━━━━━",
         f"📌 {symbol}",
         f"الإشارة: {signal_label(signal)}",
-        f"الاتجاه: {display_value(item.get('direction'))}",
+        f"الاتجاه: {direction_label}",
         f"التقييم: {display_value(item.get('score'))}/100",
         "",
         f"💵 السعر الحالي: {display_price(item.get('price'))}",
@@ -1018,8 +1033,8 @@ def format_stock_card(item, show_indicators=True):
             f"RSI: {display_value(item.get('rsi'))}",
             f"ATR: {display_value(item.get('atr'))}",
             f"الحجم النسبي: {display_ratio(item.get('volume_ratio'))}",
-            f"اتجاه 15 دقيقة: {display_value(item.get('trend_15m'))}",
-            f"توافق الاتجاه: {display_value(item.get('trend_aligned'))}",
+            f"اتجاه 15 دقيقة: {trend_label}",
+            f"توافق الاتجاه: {trend_alignment_label}",
         ])
     reason = item.get("reason")
     if reason and show_indicators:
