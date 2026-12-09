@@ -551,6 +551,19 @@ class TestTradeLevels(unittest.TestCase):
         self.assertEqual(result["target"], 121.0316)
         self.assertGreaterEqual(result["risk_reward"], 2.0)
 
+    def test_real_msft_rounding_regression(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            474.02,
+            1.8359,
+            risk_reward=2.0,
+        )
+
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(result["stop_loss"], 471.2661)
+        self.assertEqual(result["target"], 479.5278)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+
     def test_real_isrg_rounding_regression(self):
         result = risk.calculate_trade_levels(
             "BUY",
@@ -878,6 +891,17 @@ class TestTradeValidation(unittest.TestCase):
             entry_price=119.57,
             stop_price=118.8392,
             target_price=121.0316,
+        )
+        self.assertTrue(result["approved"], result)
+        self.assertGreaterEqual(result["risk_reward"], 2.0)
+
+    def test_real_isrg_levels_with_float_noise_pass_final_validation(self):
+        result = self.valid_buy(
+            account_equity=100000,
+            session_start_equity=100000,
+            entry_price=420.72,
+            stop_price=419.4831,
+            target_price=423.1938,
         )
         self.assertTrue(result["approved"], result)
         self.assertGreaterEqual(result["risk_reward"], 2.0)
