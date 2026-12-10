@@ -44,6 +44,11 @@ class ODRUserAlertSignalTests(unittest.TestCase):
         setup["risk_reward"] = 1.99
         self.assertIsNone(odr_user_alert_signal(setup))
 
+    def test_hon_like_1_73_reward_risk_is_suppressed(self):
+        setup = self.valid_setup()
+        setup["risk_reward"] = 1.73
+        self.assertIsNone(odr_user_alert_signal(setup))
+
     def test_compact_buy_message_contains_only_signal_symbol_and_levels(self):
         message = format_odr_alert({
             "symbol": "HON", "entry_price": 231.7,
