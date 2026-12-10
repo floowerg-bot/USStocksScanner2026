@@ -22,6 +22,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 from flask import Flask, request
 from recommendations import filter_recommendation_view
+from swing_strategy import build_trade_plan, validate_trade_plan
 
 
 # ==========================================================
@@ -286,75 +287,57 @@ def save_recommendation(record):
 
 def create_recommendation(data):
     symbol = str(data.get("symbol", "")).upper().strip()
-
     if not symbol:
         return None, "INVALID_SYMBOL"
-
     if str(data.get("signal", "")).upper() != "STRONG BUY":
         return None, "SIGNAL_NOT_ELIGIBLE"
-
     if str(data.get("sharia", "UNKNOWN")).upper() != "HALAL":
         return None, "SHARIA_NOT_ELIGIBLE"
 
     price = float(data.get("price") or 0)
+    target, stop = data.get("target_price"), data.get("stop_price")
+    if price <= 0 or not validate_trade_plan(price, target, stop):
+        return None, "TRADE_PLAN_NOT_APPROVED"
+    if data.get("entry_allowed") is not True:
+        return None, "ENTRY_NOT_CONFIRMED"
 
-    if price <= 0:
-        return None, "INVALID_PRICE"
-
+    target, stop = float(target), float(stop)
     now = datetime.now(timezone.utc).isoformat()
     market_session = datetime.now(NY).date().isoformat()
-
+    target_pct = round((target / price - 1) * 100, 3)
+    stop_pct = round((price - stop) / price * 100, 3)
     r = normalize_record({
-        "id": str(uuid.uuid4()),
-        "symbol": symbol,
-        "signal": "STRONG BUY",
-        "markets": data.get("markets", []),
-        "sharia": "HALAL",
-        "score": data.get("score", 0),
-        "entry_price": price,
-        "target_price": round(price * 1.10, 2),
-        "stop_price": round(price * 0.95, 2),
-        "price": price,
-        "current_price": price,
-        "status": "ACTIVE",
-        "created_at": now,
-        "updated_at": now,
+        "id": str(uuid.uuid4()), "symbol": symbol, "signal": "STRONG BUY",
+        "markets": data.get("markets", []), "sharia": "HALAL",
+        "score": data.get("score", 0), "entry_price": price,
+        "target_price": target, "stop_price": stop,
+        "target_pct": target_pct, "stop_pct": stop_pct,
+        "risk_reward": float(data.get("risk_reward") or 0),
+        "risk_pct": float(data.get("risk_pct") or stop_pct),
+        "setup_type": data.get("setup_type"),
+        "structural_support": data.get("support"),
+        "structural_resistance": data.get("resistance"),
+        "atr": data.get("atr"), "price": price, "current_price": price,
+        "status": "ACTIVE", "created_at": now, "updated_at": now,
         "validity_days": DEFAULT_VALIDITY_DAYS,
         "valid_trading_days": DEFAULT_VALIDITY_DAYS,
         "max_validity_days": MAX_VALIDITY_DAYS,
-        "trading_days_elapsed": 0,
-        "days_remaining": DEFAULT_VALIDITY_DAYS,
-        "entry_session": market_session,
-        "last_checked_session": market_session,
+        "trading_days_elapsed": 0, "days_remaining": DEFAULT_VALIDITY_DAYS,
+        "entry_session": market_session, "last_checked_session": market_session,
         "alert_flags": {}
     })
 
-    # The transaction-scoped advisory lock prevents duplicate ACTIVE
-    # recommendations even when multiple Render worker processes scan
-    # the same symbol concurrently.
     with database_lock, db_connect() as conn, conn.cursor() as cur:
         cur.execute(
-            """
-            SELECT pg_advisory_xact_lock(
-                hashtext('recommendations_active_symbol'),
-                hashtext(%s)
-            )
-            """,
-            (symbol,)
+            """SELECT pg_advisory_xact_lock(
+                hashtext('recommendations_active_symbol'), hashtext(%s)
+            )""", (symbol,)
         )
-
         cur.execute(
-            """
-            SELECT record_data
-            FROM recommendations
-            WHERE symbol = %s
-              AND status = 'ACTIVE'
-            ORDER BY created_at DESC
-            LIMIT 1
-            """,
-            (symbol,)
+            """SELECT record_data FROM recommendations
+               WHERE symbol = %s AND status = 'ACTIVE'
+               ORDER BY created_at DESC LIMIT 1""", (symbol,)
         )
-
         existing = cur.fetchone()
         if existing:
             existing_data = existing[0]
@@ -362,18 +345,17 @@ def create_recommendation(data):
                 existing_data = json.loads(existing_data)
             if isinstance(existing_data, dict):
                 return normalize_record(existing_data), "ALREADY_ACTIVE"
-
         cur.execute(
-            """
-            INSERT INTO recommendations
-                (id, symbol, status, record_data)
-            VALUES (%s, %s, %s, %s)
-            """,
+            """INSERT INTO recommendations (id, symbol, status, record_data)
+               VALUES (%s, %s, %s, %s)""",
             (r["id"], symbol, "ACTIVE", Jsonb(r))
         )
-
-    logger.info("Recommendation created: %s", symbol)
+    logger.info(
+        "Structural recommendation created: %s entry=%.4f target=%.4f stop=%.4f rr=%.2f",
+        symbol, price, target, stop, r["risk_reward"]
+    )
     return r, "CREATED"
+
 
 
 def _observed_date(day):
@@ -1056,174 +1038,66 @@ def classify_rsi(value):
 
 def analyze_stock(symbol):
     try:
-        df = download_history(
-            symbol, period="6mo", interval="1d", auto_adjust=True
-        )
-
+        df = download_history(symbol, period="6mo", interval="1d", auto_adjust=True)
         df = normalize_data(df)
-
-        if df is None or len(df) < 60:
+        if df is None or len(df) < 65:
             return None
-
         df = get_completed_data(df)
-
-        if df is None or len(df) < 60:
+        if df is None or len(df) < 65:
             return None
 
-        close = df["Close"].astype(float)
-        high = df["High"].astype(float)
-        low = df["Low"].astype(float)
-        volume = df["Volume"].astype(float)
-
-        ema20 = close.ewm(span=20, adjust=False).mean()
-        ema50 = close.ewm(span=50, adjust=False).mean()
-
-        rsi = calculate_rsi(close)
-
-        macd = (
-            close.ewm(span=12, adjust=False).mean()
-            - close.ewm(span=26, adjust=False).mean()
-        )
-
-        signal_line = macd.ewm(span=9, adjust=False).mean()
-
+        plan = build_trade_plan(df)
+        close, high, low = df["Close"].astype(float), df["High"].astype(float), df["Low"].astype(float)
         price = float(close.iloc[-1])
-        e20 = float(ema20.iloc[-1])
-        e50 = float(ema50.iloc[-1])
+        e20 = float(plan.get("ema20") or close.ewm(span=20, adjust=False).mean().iloc[-1])
+        e50 = float(plan.get("ema50") or close.ewm(span=50, adjust=False).mean().iloc[-1])
+        rv = float(plan.get("rsi") or calculate_rsi(close).iloc[-1])
+        mv, sv = float(plan.get("macd") or 0.0), float(plan.get("macd_signal") or 0.0)
+        volume_ratio = float(plan.get("volume_ratio") or 0.0)
+        support = plan.get("support")
+        resistance = plan.get("resistance")
+        if support is None:
+            support = float(low.iloc[-21:].min())
+        if resistance is None:
+            resistance = float(high.iloc[-21:-1].max())
 
-        rv = float(rsi.iloc[-1])
-        mv = float(macd.iloc[-1])
-        sv = float(signal_line.iloc[-1])
-
-        avg_volume = float(volume.iloc[-21:-1].mean())
-
-        volume_ratio = (
-            float(volume.iloc[-1]) / avg_volume
-            if avg_volume > 0 else 0
-        )
-
-        resistance = float(high.iloc[-21:-1].max())
-        support = float(low.iloc[-21:-1].min())
-
-        if min(price, resistance, support) <= 0:
-            return None
-
-        trend = price > e20 and e20 > e50
-        mixed = price > e20 and price > e50
-        bullish = mv > sv
-
-        distance_resistance = (resistance - price) / price
-        distance_ema = (price - e20) / e20 if e20 else 0
-
-        details = {
-            "trend": (
-                25 if trend
-                else 15 if mixed
-                else 0
-            ),
-
-            "macd": 20 if bullish else 0,
-
-            "rsi": (
-                15 if 50 <= rv <= 68
-                else 8 if 45 <= rv < 50 or 68 < rv <= 70
-                else 4 if 40 <= rv < 45
-                else 0
-            ),
-
-            "volume": (
-                15 if volume_ratio >= 1.20
-                else 10 if volume_ratio >= 0.80
-                else 5 if volume_ratio >= 0.50
-                else 0
-            ),
-
-            "location": (
-                15 if (
-                    price > resistance
-                    or (distance_resistance >= 0.03 and distance_ema <= 0.08)
-                )
-                else 8 if (
-                    distance_resistance >= 0.015
-                    and distance_ema <= 0.12
-                )
-                else 0
-            ),
-
-            "breakout": (
-                10 if price > resistance and volume_ratio >= 1.20
-                else 5 if price > resistance
-                else 0
-            )
-        }
-
-        score = int(sum(details.values()))
-
+        trend = bool(plan.get("trend_up", price > e20 > e50))
+        bullish = bool(plan.get("macd_bullish", mv > sv))
+        score = int(plan.get("score", 0))
+        allowed = bool(plan.get("entry_allowed", False))
         rsi_info = classify_rsi(rv)
-
-        near_resistance = (
-            price <= resistance
-            and distance_resistance < 0.015
-        )
-
-        extended = distance_ema > 0.12
-
-        allowed = (
-            score >= 75
-            and trend
-            and bullish
-            and 50 <= rv <= 68
-            and volume_ratio >= 0.80
-            and not near_resistance
-            and not extended
-        )
-
-        signal = (
-            "STRONG BUY" if allowed
-            else "MEDIUM"
-            if (trend or mixed or bullish) and score >= 50
-            else "NO SIGNAL"
-        )
-
-        return {
-            "symbol": symbol,
-            "price": price,
-            "score": score,
-            "signal": signal,
-
-            "rsi": rv,
-            "rsi_status": rsi_info["status"],
-            "rsi_label": rsi_info["label"],
-
-            "entry_allowed": allowed,
-
-            "ema20": e20,
-            "ema50": e50,
-
-            "macd": mv,
-            "macd_signal": sv,
-
-            "volume_ratio": volume_ratio,
-
-            "resistance": resistance,
-            "support": support,
-
-            "details": details,
-
-            "distance_to_resistance": distance_resistance,
-            "distance_from_ema20": distance_ema,
-
-            "trend_up": trend,
-            "trend_down": price < e20 and e20 < e50,
-            "macd_bullish": bullish,
-
-            "near_resistance": near_resistance,
-            "extended": extended
+        signal = ("STRONG BUY" if allowed and score >= 75 else
+                  "MEDIUM" if (trend or bullish) and score >= 45 else "NO SIGNAL")
+        details = {
+            "trend": 25 if trend else 0, "macd": 20 if bullish else 0,
+            "rsi": 15 if 50 <= rv <= 68 else 0,
+            "volume": 15 if volume_ratio >= 1.20 else 10 if volume_ratio >= 0.80 else 0,
+            "structure": 15 if allowed else 0,
+            "risk_reward": 10 if float(plan.get("risk_reward") or 0) >= 2.0 else 0,
         }
-
+        return {
+            "symbol": symbol, "price": price, "score": score, "signal": signal,
+            "rsi": rv, "rsi_status": rsi_info["status"], "rsi_label": rsi_info["label"],
+            "entry_allowed": allowed, "ema20": e20, "ema50": e50,
+            "macd": mv, "macd_signal": sv, "volume_ratio": volume_ratio,
+            "resistance": float(resistance), "support": float(support),
+            "target_price": plan.get("target_price"), "stop_price": plan.get("stop_price"),
+            "risk_reward": float(plan.get("risk_reward") or 0),
+            "risk_pct": plan.get("risk_pct"), "target_pct": plan.get("target_pct"),
+            "stop_pct": plan.get("stop_pct"), "atr": plan.get("atr"),
+            "setup_type": plan.get("setup_type"), "plan_reason": plan.get("plan_reason"),
+            "details": details, "distance_to_resistance": plan.get("distance_to_resistance"),
+            "distance_from_ema20": plan.get("distance_from_ema20"),
+            "trend_up": trend, "trend_down": price < e20 and price < e50,
+            "macd_bullish": bullish,
+            "near_resistance": bool(plan.get("near_resistance", False)),
+            "extended": bool(plan.get("extended", False)),
+        }
     except Exception:
         logger.exception("Analysis failed for %s", symbol)
         return None
+
+
 
 
 # ==========================================================
@@ -1919,55 +1793,39 @@ def recommendation_keyboard(symbol):
 
 
 def send_recommendation_card(chat_id, item):
-    symbol = item["symbol"]
-    price = float(item["price"])
-
+    symbol, price = item["symbol"], float(item["price"])
+    target, stop = item.get("target_price"), item.get("stop_price")
+    has_plan = target is not None and stop is not None
     english = language_of(chat_id) == "en"
-
     if english:
-
+        target_line = f"🎯 Structural target: ${float(target):.2f}" if has_plan else "🎯 No validated target — wait"
+        stop_line = f"🛑 Structural stop: ${float(stop):.2f}" if has_plan else "🛑 No validated stop — wait"
         message = (
             f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - WATCH'}</b>\n"
             f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
             "━━━━━━━━━━━━━━\n"
-            f"💵 Price: ${price:.2f}\n"
-            f"🎯 Indicative target: ${price * 1.10:.2f}\n"
-            f"🛑 Indicative stop: ${price * 0.95:.2f}\n"
-            "━━━━━━━━━━━━━━\n"
-            f"📊 Score: {item['score']}/100\n"
-            f"📈 RSI: {item['rsi']:.1f}\n"
-            f"📦 Volume: {item['volume_ratio']:.2f}x\n"
-            f"🕌 AAOIFI: {item.get('sharia', 'UNKNOWN')}\n"
-            f"🔎 {'Entry conditions met' if item['entry_allowed'] else 'Wait - entry conditions incomplete'}\n\n"
-            "<i>Illustrative levels only. No real orders are placed.</i>"
+            f"💵 Price: ${price:.2f}\n{target_line}\n{stop_line}\n"
+            f"📐 Reward/Risk: {float(item.get('risk_reward') or 0):.2f}R\n"
+            f"📊 Score: {item['score']}/100\n🕌 AAOIFI: {item.get('sharia', 'UNKNOWN')}\n"
+            "<i>Analytical levels only. No real orders are placed.</i>"
         )
-
     else:
-
+        target_line = f"🎯 الهدف الفني: ${float(target):.2f}" if has_plan else "🎯 لا يوجد هدف فني معتمد — انتظار"
+        stop_line = f"🛑 وقف الإبطال الفني: ${float(stop):.2f}" if has_plan else "🛑 لا يوجد وقف فني معتمد — انتظار"
         message = (
             f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - للمراقبة'}</b>\n"
             f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
             "━━━━━━━━━━━━━━\n"
-            f"💵 السعر: ${price:.2f}\n"
-            f"🎯 الهدف النظري: ${price * 1.10:.2f}\n"
-            f"🛑 وقف الخسارة النظري: ${price * 0.95:.2f}\n"
-            "━━━━━━━━━━━━━━\n"
-            f"📊 التقييم: {item['score']}/100\n"
-            f"📈 RSI: {item['rsi']:.1f}\n"
-            f"📦 الحجم: {item['volume_ratio']:.2f}x\n"
-            f"🕌 AAOIFI: {sharia_label(item.get('sharia', 'UNKNOWN'))}\n"
-            f"📌 {html.escape(item['rsi_label'])}\n"
-            f"🔎 {'اكتملت جميع شروط الدخول' if item['entry_allowed'] else 'انتظار - شروط الدخول غير مكتملة'}\n\n"
-            "<i>مستويات نظرية وليست ضماناً للنتيجة. لا يتم إرسال أوامر تداول فعلية.</i>"
+            f"💵 السعر: ${price:.2f}\n{target_line}\n{stop_line}\n"
+            f"📐 العائد إلى المخاطرة: {float(item.get('risk_reward') or 0):.2f}R\n"
+            f"📊 التقييم: {item['score']}/100\n🕌 AAOIFI: {sharia_label(item.get('sharia', 'UNKNOWN'))}\n"
+            f"📌 {html.escape(str(item.get('plan_reason') or ''))}\n"
+            "<i>تحليل افتراضي فقط؛ لا يتم إرسال أوامر تداول فعلية.</i>"
         )
-
-    result = send_message(
-        chat_id,
-        message,
-        recommendation_keyboard(symbol),
-        "HTML"
-    )
+    result = send_message(chat_id, message, recommendation_keyboard(symbol), "HTML")
     return bool(result and result.get("ok"))
+
+
 
 
 # ==========================================================
@@ -2085,7 +1943,16 @@ def scan_market():
                 "signal": "STRONG BUY",
                 "markets": item.get("markets", []),
                 "sharia": item.get("sharia"),
-                "score": item.get("score", 0)
+                "score": item.get("score", 0),
+                "entry_allowed": item.get("entry_allowed") is True,
+                "target_price": item.get("target_price"),
+                "stop_price": item.get("stop_price"),
+                "risk_reward": item.get("risk_reward"),
+                "risk_pct": item.get("risk_pct"),
+                "setup_type": item.get("setup_type"),
+                "support": item.get("support"),
+                "resistance": item.get("resistance"),
+                "atr": item.get("atr")
             })
 
             logger.info(
@@ -2244,8 +2111,9 @@ def send_individual_analysis(chat_id, symbol):
 
         levels = (
             f"الدخول: ${price:.2f}\n"
-            f"الهدف النظري: ${price * 1.10:.2f} (+10%)\n"
-            f"وقف الخسارة النظري: ${price * 0.95:.2f} (-5%)"
+            f"الهدف الفني: ${float(analysis['target_price']):.2f}\n"
+            f"وقف الإبطال الفني: ${float(analysis['stop_price']):.2f}\n"
+            f"العائد إلى المخاطرة: {analysis['risk_reward']:.2f}R"
         )
 
     elif (
