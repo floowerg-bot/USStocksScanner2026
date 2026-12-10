@@ -45,6 +45,18 @@ class CheckpointTests(unittest.TestCase):
             )
         self.assertIsNone(loaded)
 
+    def test_checkpoint_accepts_compatible_legacy_logic_commit(self):
+        legacy_sha = "ca9ab91d195116e9ec6259baa3f0fe810d770ea7"
+        with patch.dict(os.environ, {"GITHUB_SHA": legacy_sha}):
+            research._write_checkpoint(
+                self.temp.name, "AAPL", self.item, self._ts(self.start), self._ts(self.end)
+            )
+        with patch.dict(os.environ, {"GITHUB_SHA": "new-workflow-only-commit"}):
+            loaded = research._load_checkpoint(
+                self.temp.name, "AAPL", self._ts(self.start), self._ts(self.end)
+            )
+        self.assertEqual(loaded, self.item)
+
     def test_checkpoint_rejects_different_window(self):
         research._write_checkpoint(
             self.temp.name, "AAPL", self.item, self._ts(self.start), self._ts(self.end)
