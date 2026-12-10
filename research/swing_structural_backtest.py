@@ -1,0 +1,190 @@
+"""Walk-forward comparison of legacy fixed levels vs structural Swing plans.
+
+This is a research-only, long-only OHLCV simulation. Signals are evaluated using
+bars available through the signal close; exits use only the following six
+completed sessions. It is not an execution simulator and does not include
+AAOIFI screening or live trading.
+"""
+import argparse
+import json
+import math
+from pathlib import Path
+
+import pandas as pd
+
+from market_data import download_history
+from swing_strategy import build_trade_plan
+
+TICKERS = [
+    "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL", "AVGO", "TSLA",
+    "COST", "NFLX", "AMD", "QCOM", "CSCO", "AMGN", "ADP", "HON",
+    "IBM", "INTU", "TXN", "AMAT", "BKNG", "PEP", "TMUS", "ISRG",
+    "ORCL", "WMT", "JPM", "V", "UNH", "CAT",
+]
+HORIZON = 6
+ROUND_TRIP_COST = 0.001
+
+
+def legacy_signal(frame):
+    close = frame["Close"].astype(float)
+    high = frame["High"].astype(float)
+    low = frame["Low"].astype(float)
+    volume = frame["Volume"].astype(float)
+    if len(frame) < 60:
+        return False
+    ema20 = close.ewm(span=20, adjust=False).mean()
+    ema50 = close.ewm(span=50, adjust=False).mean()
+    delta = close.diff()
+    gain, loss = delta.clip(lower=0), -delta.clip(upper=0)
+    ag = gain.ewm(alpha=1/14, min_periods=14, adjust=False).mean()
+    al = loss.ewm(alpha=1/14, min_periods=14, adjust=False).mean()
+    rsi = (100 - 100 / (1 + ag / al.replace(0, float("nan")))).fillna(100)
+    macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    sig = macd.ewm(span=9, adjust=False).mean()
+    price, e20, e50 = float(close.iloc[-1]), float(ema20.iloc[-1]), float(ema50.iloc[-1])
+    rv, mv, sv = float(rsi.iloc[-1]), float(macd.iloc[-1]), float(sig.iloc[-1])
+    avg_volume = float(volume.iloc[-21:-1].mean())
+    volume_ratio = float(volume.iloc[-1] / avg_volume) if avg_volume > 0 else 0.0
+    resistance = float(high.iloc[-21:-1].max())
+    distance_resistance = (resistance - price) / price
+    distance_ema = (price - e20) / e20 if e20 else 0.0
+    trend = price > e20 and e20 > e50
+    mixed = price > e20 and price > e50
+    bullish = mv > sv
+    score = (
+        (25 if trend else 15 if mixed else 0)
+        + (20 if bullish else 0)
+        + (15 if 50 <= rv <= 68 else 8 if 45 <= rv < 50 or 68 < rv <= 70 else 4 if 40 <= rv < 45 else 0)
+        + (15 if volume_ratio >= 1.20 else 10 if volume_ratio >= 0.80 else 5 if volume_ratio >= 0.50 else 0)
+        + (15 if price > resistance or (distance_resistance >= 0.03 and distance_ema <= 0.08)
+           else 8 if distance_resistance >= 0.015 and distance_ema <= 0.12 else 0)
+        + (10 if price > resistance and volume_ratio >= 1.20 else 5 if price > resistance else 0)
+    )
+    near_resistance = price <= resistance and distance_resistance < 0.015
+    extended = distance_ema > 0.12
+    return (
+        score >= 75 and trend and bullish and 50 <= rv <= 68
+        and volume_ratio >= 0.80 and not near_resistance and not extended
+    )
+
+
+def simulate_one(frame, entry, target, stop, start_index):
+    future = frame.iloc[start_index + 1:start_index + 1 + HORIZON]
+    if len(future) < HORIZON:
+        return None
+    for _, bar in future.iterrows():
+        high, low = float(bar["High"]), float(bar["Low"])
+        target_hit, stop_hit = high >= target, low <= stop
+        if target_hit and stop_hit:
+            return {"status": "AMBIGUOUS", "return_pct": None, "r_multiple": None}
+        if target_hit:
+            raw = (target / entry) - 1
+            risk = (entry - stop) / entry
+            return {"status": "TARGET", "return_pct": raw * 100 - ROUND_TRIP_COST * 100,
+                    "r_multiple": raw / risk - ROUND_TRIP_COST / risk}
+        if stop_hit:
+            raw = (stop / entry) - 1
+            risk = (entry - stop) / entry
+            return {"status": "STOP", "return_pct": raw * 100 - ROUND_TRIP_COST * 100,
+                    "r_multiple": raw / risk - ROUND_TRIP_COST / risk}
+    exit_price = float(future["Close"].iloc[-1])
+    raw = (exit_price / entry) - 1
+    risk = (entry - stop) / entry
+    return {"status": "EXPIRED", "return_pct": raw * 100 - ROUND_TRIP_COST * 100,
+            "r_multiple": raw / risk - ROUND_TRIP_COST / risk}
+
+
+def summarize(trades):
+    valid = [x for x in trades if x["return_pct"] is not None]
+    wins = [x for x in valid if x["return_pct"] > 0]
+    gains = sum(x["return_pct"] for x in valid if x["return_pct"] > 0)
+    losses = abs(sum(x["return_pct"] for x in valid if x["return_pct"] < 0))
+    return {
+        "trades": len(trades),
+        "target": sum(x["status"] == "TARGET" for x in trades),
+        "stop": sum(x["status"] == "STOP" for x in trades),
+        "expired": sum(x["status"] == "EXPIRED" for x in trades),
+        "ambiguous": sum(x["status"] == "AMBIGUOUS" for x in trades),
+        "win_rate_pct": round(len(wins) / len(valid) * 100, 2) if valid else None,
+        "avg_return_pct": round(sum(x["return_pct"] for x in valid) / len(valid), 3) if valid else None,
+        "expectancy_r": round(sum(x["r_multiple"] for x in valid) / len(valid), 3) if valid else None,
+        "profit_factor": round(gains / losses, 3) if losses else None,
+    }
+
+
+def evaluate(frame, structural):
+    trades = []
+    first = max(65, int(len(frame) * 0.70)) if structural else 60
+    last = len(frame) - HORIZON
+    for i in range(first, last):
+        history = frame.iloc[:i + 1]
+        if structural:
+            plan = build_trade_plan(history)
+            if not plan.get("entry_allowed"):
+                continue
+            entry = float(plan["price"])
+            target = float(plan["target_price"])
+            stop = float(plan["stop_price"])
+        else:
+            if not legacy_signal(history):
+                continue
+            entry = float(history["Close"].iloc[-1])
+            target, stop = entry * 1.10, entry * 0.95
+        outcome = simulate_one(frame, entry, target, stop, i)
+        if outcome:
+            trades.append(outcome)
+    return trades
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--period", default="2y")
+    parser.add_argument("--output", default="swing-structural-backtest.json")
+    args = parser.parse_args()
+
+    results = {}
+    for symbol in TICKERS:
+        try:
+            data = download_history(symbol, period=args.period, interval="1d", auto_adjust=True)
+            if data is None or data.empty:
+                results[symbol] = {"error": "NO_DATA"}
+                continue
+            if isinstance(data.columns, pd.MultiIndex):
+                data.columns = [c[0] for c in data.columns]
+            required = ["High", "Low", "Close", "Volume"]
+            if not set(required).issubset(data.columns):
+                results[symbol] = {"error": "MISSING_OHLCV"}
+                continue
+            data = data.dropna(subset=required).copy()
+            if len(data) < 100:
+                results[symbol] = {"error": "INSUFFICIENT_HISTORY", "bars": len(data)}
+                continue
+            legacy = evaluate(data, structural=False)
+            structural = evaluate(data, structural=True)
+            split = int(len(data) * 0.70)
+            legacy_holdout = evaluate(data.iloc[split - 65:].reset_index(drop=True), structural=False)
+            structural_holdout = evaluate(data.iloc[split - 65:].reset_index(drop=True), structural=True)
+            results[symbol] = {
+                "bars": len(data),
+                "legacy_full": summarize(legacy),
+                "structural_full": summarize(structural),
+                "legacy_holdout": summarize(legacy_holdout),
+                "structural_holdout": summarize(structural_holdout),
+            }
+        except Exception as exc:
+            results[symbol] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+
+    report = {
+        "method": "walk_forward_daily_OHLCV_next_6_sessions",
+        "period": args.period,
+        "symbols": len(TICKERS),
+        "round_trip_cost_pct": ROUND_TRIP_COST * 100,
+        "structural_holdout_only_last_30pct": True,
+        "results": results,
+    }
+    Path(args.output).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()
