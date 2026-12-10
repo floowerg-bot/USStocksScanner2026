@@ -1,7 +1,7 @@
 name: ODR structural target time-exit replay
 on:
   pull_request:
-    branches: [experiment/odr-structural-targets-v1]
+    branches: [research/odr-exhaustive-exits-v1]
   workflow_dispatch:
 permissions:
   actions: read
@@ -14,8 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      ALPACA_API_KEY: \${{ secrets.ALPACA_API_KEY }}
-      ALPACA_SECRET_KEY: \${{ secrets.ALPACA_SECRET_KEY }}
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
       ALPACA_DATA_URL: https://data.alpaca.markets
       ODR_BACKTEST_SLIPPAGE_BPS: "5"
       ODR_BACKTEST_FEE_BPS: "0"
@@ -29,7 +29,7 @@ jobs:
         run: python -m pip install --upgrade pip pandas requests
       - name: Download verified run-32 source checkpoints
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: gh run download 48465860003 --repo "$GITHUB_REPOSITORY" --name odr-full-universe-structural-target-research --dir prior-research
       - name: Validate research inputs and compile
         run: |
