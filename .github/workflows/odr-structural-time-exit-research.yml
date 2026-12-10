@@ -1,0 +1,55 @@
+name: ODR structural target time-exit replay
+on:
+  pull_request:
+    branches: [experiment/odr-structural-targets-v1]
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: odr-structural-target-time-exit-replay
+  cancel-in-progress: false
+jobs:
+  structural-time-exit-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ALPACA_DATA_URL: https://data.alpaca.markets
+      ODR_BACKTEST_SLIPPAGE_BPS: "5"
+      ODR_BACKTEST_FEE_BPS: "0"
+      ODR_RESEARCH_WORKERS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install research dependencies
+        run: python -m pip install --upgrade pip pandas requests
+      - name: Download verified run-32 source checkpoints
+        uses: actions/download-artifact@v4
+        with:
+          name: odr-full-universe-structural-target-research
+          path: prior-research
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 48465860003
+      - name: Validate research inputs and compile
+        run: |
+          test -f prior-research/odr_full_universe_structural_summary.json
+          test -d prior-research/checkpoints
+          python -m py_compile intraday_odr.py tools/odr_structural_exit_policy_research.py test_odr_structural_exit_policy_research.py
+      - name: Test structural exit replay semantics
+        run: python -m unittest -v test_odr_structural_exit_policy_research.py
+      - name: Replay only accepted structural trade sessions from SIP
+        timeout-minutes: 105
+        run: python -u tools/odr_structural_exit_policy_research.py --input-dir prior-research/checkpoints --output-dir structural-exit-output
+      - name: Upload structural exit research artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: odr-structural-time-exit-research
+          path: structural-exit-output/
+          if-no-files-found: warn
+          retention-days: 14
