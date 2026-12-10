@@ -1,6 +1,8 @@
 name: Swing Scan Schedule Tests
 
 on:
+  push:
+    branches: [fix/swing-recommendations-before-close-v1]
   pull_request:
     branches: [swing-production]
     paths:
