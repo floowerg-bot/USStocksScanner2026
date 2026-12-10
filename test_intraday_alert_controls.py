@@ -58,10 +58,13 @@ class AlertTransitionTests(unittest.TestCase):
         previous = {"signal": "STRONG BUY", "is_active": True, "last_alert_at": self.now - timedelta(minutes=5)}
         self.assertFalse(should_emit_alert(previous, "BUY", self.now))
 
-    def test_rearm_waits_for_cooldown_after_inactivation(self):
-        previous = {"signal": "BUY", "is_active": False, "last_alert_at": self.now - timedelta(minutes=5)}
+    def test_inactive_signal_does_not_rearm_within_same_session(self):
+        previous = {"signal": "BUY", "is_active": False, "last_alert_at": self.now - timedelta(minutes=30)}
         self.assertFalse(should_emit_alert(previous, "BUY", self.now))
-        self.assertTrue(should_emit_alert(previous, "BUY", self.now + timedelta(minutes=11)))
+
+    def test_inactive_signal_can_rearm_on_next_session(self):
+        previous = {"signal": "BUY", "is_active": False, "last_alert_at": self.now}
+        self.assertTrue(should_emit_alert(previous, "BUY", self.now + timedelta(days=1)))
 
 
 if __name__ == "__main__":
