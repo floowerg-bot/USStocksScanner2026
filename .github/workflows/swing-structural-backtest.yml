@@ -1,0 +1,30 @@
+name: Swing Structural Walk-Forward Backtest
+
+on:
+  push:
+    branches: [feature/swing-structural-entry-v1]
+    paths:
+      - "swing_strategy.py"
+      - "research/swing_structural_backtest.py"
+      - ".github/workflows/swing-structural-backtest.yml"
+  workflow_dispatch:
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run 2-year walk-forward comparison
+        run: python research/swing_structural_backtest.py --period 2y --output swing-structural-backtest.json
+      - name: Upload research report
+        uses: actions/upload-artifact@v4
+        with:
+          name: swing-structural-walk-forward
+          path: swing-structural-backtest.json
+          if-no-files-found: error
