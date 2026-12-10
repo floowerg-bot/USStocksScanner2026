@@ -6,6 +6,7 @@ on:
       - research/intraday-dynamic-target-validation
     paths:
       - "research/compare_intraday_targets.py"
+      - "research/intraday_signal_quality.py"
       - ".github/workflows/intraday-target-validation.yml"
   workflow_dispatch:
 
@@ -32,11 +33,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-test.txt
       - name: Validate syntax
-        run: python -m py_compile intraday_backtest.py research/compare_intraday_targets.py test_research_structural_targets.py
+        run: python -m py_compile intraday_backtest.py research/compare_intraday_targets.py research/intraday_signal_quality.py test_research_structural_targets.py
       - name: Run research target unit tests
         run: python -m unittest -v test_research_structural_targets.py
       - name: Run six-month 30-symbol target comparison
         run: python research/compare_intraday_targets.py
+      - name: Run six-month signal quality filter study
+        run: python research/intraday_signal_quality.py
       - name: Upload comparison report
         if: always()
         uses: actions/upload-artifact@v4
@@ -46,5 +49,6 @@ jobs:
             target_validation_report.json
             target_validation_legacy.csv
             target_validation_dynamic.csv
+            signal_quality_report.json
           if-no-files-found: warn
           retention-days: 30
