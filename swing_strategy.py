@@ -10,6 +10,7 @@ import pandas as pd
 
 
 MIN_RR = 2.0
+MIN_STOP_RISK_PCT = 0.0075
 MAX_STOP_RISK_PCT = 0.06
 MAX_EMA_EXTENSION = 0.08
 MIN_RESISTANCE_CLEARANCE = 0.025
@@ -147,7 +148,7 @@ def build_trade_plan(frame, entry_price=None):
         "resistance_clearance": clearance >= MIN_RESISTANCE_CLEARANCE,
         "structural_stop": stop > 0 and stop < price,
         "target_above_entry": target > price,
-        "risk_within_limit": 0 < risk_pct <= MAX_STOP_RISK_PCT,
+        "risk_within_limit": MIN_STOP_RISK_PCT <= risk_pct <= MAX_STOP_RISK_PCT,
         "minimum_reward_risk": rr >= MIN_RR,
     }
     entry_allowed = all(checks.values())
