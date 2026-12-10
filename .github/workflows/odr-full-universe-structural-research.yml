@@ -1,8 +1,8 @@
 name: ODR full-universe structural target research
 on:
-  # Run once per PR update; never launch a duplicate replay on branch pushes.
-  pull_request:
-    branches: [experiment/odr-structural-targets-v1]
+  # Research-only branch trigger; avoids duplicate PR + push runs.
+  push:
+    branches: [fix/odr-research-resilience-v1]
   workflow_dispatch:
 permissions:
   actions: write
