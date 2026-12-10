@@ -15,6 +15,8 @@ _CACHE = {}
 _LAST_REQUEST = 0.0
 _CACHE_TTL_SECONDS = 900
 _EMPTY_TTL_SECONDS = 60
+_INTRADAY_CACHE_TTL_SECONDS = 60
+_INTRADAY_EMPTY_TTL_SECONDS = 15
 _MIN_REQUEST_INTERVAL = 0.25
 
 
@@ -26,8 +28,15 @@ def download_history(symbol, period="6mo", interval="1d", auto_adjust=True):
 
     with _LOCK:
         cached = _CACHE.get(key)
+        is_intraday = interval not in ("1d", "1wk", "1mo")
+        cache_ttl = (
+            _INTRADAY_CACHE_TTL_SECONDS if is_intraday else _CACHE_TTL_SECONDS
+        )
+        empty_ttl = (
+            _INTRADAY_EMPTY_TTL_SECONDS if is_intraday else _EMPTY_TTL_SECONDS
+        )
         if cached and now - cached["at"] < (
-            _CACHE_TTL_SECONDS if cached["data"] is not None else _EMPTY_TTL_SECONDS
+            cache_ttl if cached["data"] is not None else empty_ttl
         ):
             data = cached["data"]
             return deepcopy(data) if data is not None else None
