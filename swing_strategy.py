@@ -125,7 +125,10 @@ def build_trade_plan(frame, entry_price=None):
             "risk_reward": 0.0,
         }
 
-    stop = support - 0.25 * atr
+    support_stop = support - 0.25 * atr
+    atr_stop = price - 1.50 * atr
+    stop = max(support_stop, atr_stop)
+    stop_method = "SUPPORT" if support_stop >= atr_stop else "ATR_1_5"
     target = resistance - 0.15 * atr
     risk = price - stop
     reward = target - price
@@ -194,7 +197,8 @@ def build_trade_plan(frame, entry_price=None):
         "trend_up": trend, "macd_bullish": macd_value > signal_value,
         "near_resistance": clearance < MIN_RESISTANCE_CLEARANCE,
         "extended": ema_extension > MAX_EMA_EXTENSION,
-        "setup_type": setup, "checks": checks, "score": int(score),
+        "setup_type": setup, "stop_method": stop_method,
+        "checks": checks, "score": int(score),
         "entry_allowed": entry_allowed, "plan_reason": reason,
     }
 
