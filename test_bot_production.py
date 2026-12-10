@@ -941,5 +941,31 @@ class ProductionScannerTests(unittest.TestCase):
 
 
 
+    def test_market_scan_is_scheduled_during_session_and_after_open_buffer(self):
+        before_scan = pd.Timestamp("2026-12-10 09:59", tz=bot.NY).to_pydatetime()
+        scan_time = pd.Timestamp("2026-12-10 10:00", tz=bot.NY).to_pydatetime()
+        after_close_maintenance = pd.Timestamp("2026-12-10 16:15", tz=bot.NY).to_pydatetime()
+        self.assertFalse(bot.is_time_due(before_scan, bot.MARKET_SCAN_HOUR, bot.MARKET_SCAN_MINUTE))
+        self.assertTrue(bot.is_time_due(scan_time, bot.MARKET_SCAN_HOUR, bot.MARKET_SCAN_MINUTE))
+        self.assertTrue(bot.is_time_due(after_close_maintenance, bot.WATCH_SCAN_HOUR, bot.WATCH_SCAN_MINUTE))
+
+    def test_after_close_maintenance_does_not_repeat_market_scan(self):
+        original = bot.watch_schedule.copy()
+        bot.watch_schedule.clear()
+        try:
+            with (
+                patch.object(bot, "save_json", return_value=True),
+                patch.object(bot, "run_scheduled_market_scan") as market_scan,
+                patch.object(bot, "update_recommendation_prices", return_value=1),
+                patch.object(bot, "check_watchlist_alerts", return_value=True),
+                patch.object(bot, "send_daily_performance_report", return_value=True),
+            ):
+                self.assertTrue(bot.run_scheduled_tasks("2026-12-10", include_market_scan=False))
+            market_scan.assert_not_called()
+        finally:
+            bot.watch_schedule.clear()
+            bot.watch_schedule.update(original)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
