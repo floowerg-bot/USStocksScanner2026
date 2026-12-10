@@ -54,6 +54,15 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(summary["resolved_win_rate_pct"], 50.0)
         self.assertAlmostEqual(summary["average_net_return_pct"], 0.23333, places=5)
 
+    def test_odr_alert_transition_blocks_terminal_and_retries_unsent_confirmation(self):
+        self.assertTrue(odr.should_emit_odr_alert(None, None, "CONFIRMED"))
+        self.assertTrue(odr.should_emit_odr_alert("WATCH", None, "CONFIRMED"))
+        self.assertTrue(odr.should_emit_odr_alert("CONFIRMED", None, "CONFIRMED"))
+        self.assertFalse(odr.should_emit_odr_alert("CONFIRMED", object(), "CONFIRMED"))
+        for terminal in ("TARGET_HIT", "STOP_HIT", "EXPIRED"):
+            self.assertFalse(odr.should_emit_odr_alert(terminal, None, "CONFIRMED"))
+            self.assertFalse(odr.should_emit_odr_alert(terminal, None, "WATCH"))
+
     def test_no_setup_without_opening_dip(self):
         r=odr.analyze_odr(make_bars([100+i*.01 for i in range(30)]))
         self.assertEqual(r["status"],"NO_SETUP")
