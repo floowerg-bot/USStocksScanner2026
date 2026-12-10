@@ -1,5 +1,3 @@
-      - "test_intraday_structural_targets.py"
- 
 name: Intraday V1.5 Tests
 
 on:
@@ -53,6 +51,7 @@ on:
       - "intraday_odr.py"
       - "tests/test_intraday_odr_signal_timestamp.py"
       - "test_intraday_daily_pnl_integration.py"
+      - "test_intraday_structural_targets.py"
       - ".github/workflows/intraday-tests.yml"
 
   workflow_dispatch:
