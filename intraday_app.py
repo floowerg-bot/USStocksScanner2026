@@ -73,6 +73,7 @@ from intraday_odr import (
     format_odr_alert,
     monitor_odr_outcomes,
     get_odr_observations,
+    record_odr_alert_sent,
     run_odr_six_month_backtest,
     save_odr_backtest_symbol,
 )
@@ -1695,6 +1696,11 @@ def run_odr_scan(source="scheduled"):
             if not message:
                 continue
             sent = _send_intraday_report_text(message)
+            if sent:
+                try:
+                    record_odr_alert_sent(alert.get("symbol"))
+                except Exception:
+                    logger.exception("ODR Telegram delivery state could not be persisted for %s", alert.get("symbol"))
             logger.info(
                 "ODR confirmed alert delivery: %s",
                 {"symbol": alert.get("symbol"), "signal": signal, "sent": sent},
@@ -2548,6 +2554,36 @@ def send_intraday_daily_report():
     )
     summary = get_intraday_recommendation_summary(session_date)
     message = _daily_report_summary_text(summary)
+
+    # ODR is an independent analytical stream; keep its results visible
+    # without mixing them into the core risk-approved recommendation ledger.
+    try:
+        odr_rows = get_odr_observations(session_date=session_date, limit=1000)
+        odr_rows = [
+            row for row in odr_rows
+            if row.get("entry_price") is not None
+            and row.get("target_price") is not None
+            and row.get("stop_loss") is not None
+        ]
+        odr_targets = sum(row.get("status") == "TARGET_HIT" for row in odr_rows)
+        odr_stops = sum(row.get("status") == "STOP_HIT" for row in odr_rows)
+        odr_active = sum(row.get("status") == "CONFIRMED" for row in odr_rows)
+        odr_expired = sum(row.get("status") == "EXPIRED" for row in odr_rows)
+        odr_resolved = odr_targets + odr_stops
+        odr_rate = f"{odr_targets / odr_resolved * 100:.1f}%" if odr_resolved else "N/A"
+        message += (
+            "\n\n📊 ODR — أداء مستقل"
+            "\n━━━━━━━━━━━━━━━━━━━━"
+            f"\nإشارات ODR المؤكدة: {len(odr_rows)}"
+            f"\n🎯 الأهداف: {odr_targets} | 🛑 الوقف: {odr_stops}"
+            f"\n⌛ النشطة: {odr_active} | المنتهية: {odr_expired}"
+            f"\nنسبة النجاح: {odr_rate}"
+            "\nODR تحليلي مستقل | Long-only | READ_ONLY"
+        )
+    except Exception:
+        logger.exception("ODR daily performance summary failed.")
+        message += "\n\n⚠️ تعذر تحميل إحصاءات ODR المستقلة."
+
     if not finalized:
         message = (
             "⏳ LIVE SNAPSHOT — السوق لم يُغلق بعد؛ "
