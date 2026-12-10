@@ -13,7 +13,7 @@ MIN_RR = 2.0
 MIN_STOP_RISK_PCT = 0.0075
 MAX_STOP_RISK_PCT = 0.06
 MAX_EMA_EXTENSION = 0.08
-MIN_RESISTANCE_CLEARANCE = 0.025
+MIN_RESISTANCE_CLEARANCE = 0.020
 
 
 def _finite(value):
@@ -91,11 +91,18 @@ def build_trade_plan(frame, entry_price=None):
     pivot_highs = _confirmed_pivots(high.tolist(), start, len(data) - 2, "high")
     pivot_lows = _confirmed_pivots(low.tolist(), start, len(data) - 2, "low")
 
-    overhead = sorted(value for value in pivot_highs if value > price * 1.002)
+    overhead = [value for value in pivot_highs if value > price * 1.002]
+    for lookback in (20, 50, 90):
+        rolling_resistance = float(high.iloc[-lookback:].max())
+        if rolling_resistance > price * 1.002:
+            overhead.append(rolling_resistance)
+    overhead = sorted(set(overhead))
+
     supports = [value for value in pivot_lows if value < price * 0.998]
-    if not supports:
-        recent_support = float(low.iloc[-20:].min())
-        supports = [recent_support] if recent_support < price else []
+    for lookback in (10, 20, 50, 90):
+        rolling_support = float(low.iloc[-lookback:].min())
+        if rolling_support < price * 0.998:
+            supports.append(rolling_support)
 
     resistance = overhead[0] if overhead else None
     support = max(supports) if supports else None
@@ -119,7 +126,7 @@ def build_trade_plan(frame, entry_price=None):
         }
 
     stop = support - 0.25 * atr
-    target = resistance - 0.20 * atr
+    target = resistance - 0.15 * atr
     risk = price - stop
     reward = target - price
     risk_pct = risk / price if price > 0 else float("inf")
@@ -128,7 +135,7 @@ def build_trade_plan(frame, entry_price=None):
     ema_extension = (price - e20) / e20 if e20 > 0 else float("inf")
 
     trend = price > e20 > e50 and float(ema20.iloc[-1]) > float(ema20.iloc[-6])
-    momentum = macd_value > signal_value and 50 <= rsi_value <= 68
+    momentum = macd_value > signal_value and 48 <= rsi_value <= 70
     breakout_level = float(high.iloc[-21:-1].max())
     completed_close = float(close.iloc[-1])
     breakout = (
@@ -137,9 +144,10 @@ def build_trade_plan(frame, entry_price=None):
         and volume_ratio >= 1.20
     )
     pullback = (
-        trend and 0 <= ema_extension <= 0.035
-        and float(low.iloc[-1]) <= e20 * 1.01
-        and price > previous_close and volume_ratio >= 0.80
+        trend and 0 <= ema_extension <= 0.06
+        and float(low.iloc[-1]) <= e20 * 1.03
+        and price >= previous_close * 0.995
+        and volume_ratio >= 0.70
         and clearance >= MIN_RESISTANCE_CLEARANCE
     )
     setup = "BREAKOUT" if breakout else "PULLBACK" if pullback else None
@@ -147,7 +155,7 @@ def build_trade_plan(frame, entry_price=None):
     checks = {
         "trend": trend,
         "momentum": momentum,
-        "volume": volume_ratio >= (1.20 if breakout else 0.80),
+        "volume": volume_ratio >= (1.20 if breakout else 0.70),
         "confirmed_setup": setup is not None,
         "not_extended": ema_extension <= MAX_EMA_EXTENSION,
         "resistance_clearance": clearance >= MIN_RESISTANCE_CLEARANCE,
@@ -161,7 +169,7 @@ def build_trade_plan(frame, entry_price=None):
     score = (
         (25 if trend else 0)
         + (20 if momentum else 0)
-        + (15 if volume_ratio >= 1.20 else 10 if volume_ratio >= 0.80 else 0)
+        + (15 if volume_ratio >= 1.20 else 10 if volume_ratio >= 0.70 else 0)
         + (15 if setup else 0)
         + (10 if clearance >= 0.05 else 5 if clearance >= MIN_RESISTANCE_CLEARANCE else 0)
         + (15 if rr >= 2.5 else 10 if rr >= MIN_RR else 0)
