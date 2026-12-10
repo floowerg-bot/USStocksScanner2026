@@ -19,7 +19,7 @@ def odr_user_alert_signal(obs):
         return None
     if not all(math.isfinite(x) for x in (entry, target, stop, rr, score)):
         return None
-    if not (0 < stop < entry < target) or rr < 1.5:
+    if not (0 < stop < entry < target) or rr < 2.0:
         return None
     if score >= 90 and obs.get("trend_bullish_5m") is True and obs.get("ifvg_reclaimed") is True:
         return "STRONG BUY"
