@@ -106,12 +106,40 @@ class ProductionScannerTests(unittest.TestCase):
                 "sharia": "HALAL",
                 "score": 88,
                 "markets": ["NASDAQ-100"],
+                "entry_allowed": True,
+                "target_price": 110.0,
+                "stop_price": 95.0,
+                "risk_reward": 2.0,
+                "risk_pct": 5.0,
+                "support": 96.0,
+                "resistance": 112.0,
+                "setup_type": "BREAKOUT",
             })
 
         self.assertEqual(status, "CREATED")
         self.assertEqual(record["target_price"], 110.0)
         self.assertEqual(record["stop_price"], 95.0)
+        self.assertEqual(record["risk_reward"], 2.0)
+        self.assertEqual(record["target_pct"], 10.0)
+        self.assertEqual(record["stop_pct"], 5.0)
         self.assertEqual(len(database.records), 1)
+
+    def test_production_creation_rejects_fixed_levels_without_confirmed_structural_plan(self):
+        record, result = bot.create_recommendation({
+            "symbol": "MSFT", "price": 100.0, "signal": "STRONG BUY",
+            "sharia": "HALAL", "score": 90,
+        })
+        self.assertIsNone(record)
+        self.assertEqual(result, "TRADE_PLAN_NOT_APPROVED")
+
+    def test_production_creation_rejects_plan_below_two_to_one(self):
+        record, result = bot.create_recommendation({
+            "symbol": "NVDA", "price": 100.0, "signal": "STRONG BUY",
+            "sharia": "HALAL", "score": 90, "entry_allowed": True,
+            "target_price": 108.0, "stop_price": 95.0,
+        })
+        self.assertIsNone(record)
+        self.assertEqual(result, "TRADE_PLAN_NOT_APPROVED")
 
     def test_production_recommendation_creation_rejects_non_halal_statuses(self):
         for status in ("HARAM", "UNKNOWN", "NOT_CHECKED"):
