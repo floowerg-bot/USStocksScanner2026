@@ -317,7 +317,8 @@ def create_recommendation(data):
         "setup_type": data.get("setup_type"),
         "structural_support": data.get("support"),
         "structural_resistance": data.get("resistance"),
-        "atr": data.get("atr"), "price": price, "current_price": price,
+        "atr": data.get("atr"), "price_source": data.get("price_source"),
+        "price": price, "current_price": price,
         "status": "ACTIVE", "created_at": now, "updated_at": now,
         "validity_days": DEFAULT_VALIDITY_DAYS,
         "valid_trading_days": DEFAULT_VALIDITY_DAYS,
@@ -1841,6 +1842,10 @@ def send_recommendation_card(chat_id, item):
     target, stop = item.get("target_price"), item.get("stop_price")
     has_plan = target is not None and stop is not None
     english = language_of(chat_id) == "en"
+    price_label = (
+        "السعر (آخر شمعة 5 دقائق مكتملة)" if item.get("price_source") == "LIVE_5M"
+        else "السعر (آخر إغلاق يومي)"
+    )
     if english:
         target_line = f"🎯 Structural target: ${float(target):.2f}" if has_plan else "🎯 No validated target — wait"
         stop_line = f"🛑 Structural stop: ${float(stop):.2f}" if has_plan else "🛑 No validated stop — wait"
@@ -1848,7 +1853,7 @@ def send_recommendation_card(chat_id, item):
             f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - WATCH'}</b>\n"
             f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
             "━━━━━━━━━━━━━━\n"
-            f"💵 Price: ${price:.2f}\n{target_line}\n{stop_line}\n"
+            f"💵 Price: ${price:.2f} ({'last completed 5m bar' if item.get('price_source') == 'LIVE_5M' else 'last daily close'})\n{target_line}\n{stop_line}\n"
             f"📐 Reward/Risk: {float(item.get('risk_reward') or 0):.2f}R\n"
             f"📊 Score: {item['score']}/100\n🕌 AAOIFI: {item.get('sharia', 'UNKNOWN')}\n"
             "<i>Analytical levels only. No real orders are placed.</i>"
@@ -1860,7 +1865,7 @@ def send_recommendation_card(chat_id, item):
             f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - للمراقبة'}</b>\n"
             f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
             "━━━━━━━━━━━━━━\n"
-            f"💵 السعر: ${price:.2f}\n{target_line}\n{stop_line}\n"
+            f"💵 {price_label}: ${price:.2f}\n{target_line}\n{stop_line}\n"
             f"📐 العائد إلى المخاطرة: {float(item.get('risk_reward') or 0):.2f}R\n"
             f"📊 التقييم: {item['score']}/100\n🕌 AAOIFI: {sharia_label(item.get('sharia', 'UNKNOWN'))}\n"
             f"📌 {html.escape(str(item.get('plan_reason') or ''))}\n"
@@ -1996,7 +2001,8 @@ def scan_market():
                 "setup_type": item.get("setup_type"),
                 "support": item.get("support"),
                 "resistance": item.get("resistance"),
-                "atr": item.get("atr")
+                "atr": item.get("atr"),
+                "price_source": item.get("price_source")
             })
 
             logger.info(
