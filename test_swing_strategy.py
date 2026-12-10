@@ -28,6 +28,8 @@ class StructuralSwingStrategyTests(unittest.TestCase):
         self.assertFalse(validate_trade_plan(100, 108, 95))
         self.assertFalse(validate_trade_plan(100, 110, 101))
         self.assertFalse(validate_trade_plan(100, 99, 95))
+        self.assertFalse(validate_trade_plan(100, 130, 90))
+        self.assertFalse(validate_trade_plan(100, 102, 99.5))
         self.assertFalse(validate_trade_plan(100, float("nan"), 95))
 
 
