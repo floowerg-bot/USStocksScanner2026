@@ -17,12 +17,12 @@ class TestStructuralTargetSelection(unittest.TestCase):
         )
         self.assertEqual(
             _target_resistance_candidates(bars, entry_price=101),
-            [105.0],
+            [105.0, 107.0],
         )
 
     def test_candidate_picker_ignores_levels_at_or_below_entry(self):
         bars = pd.DataFrame(
-            {"High": [102, 103, 101, 100, 99, 104, 103, 102, 101]},
+            {"High": [102, 103, 102, 101, 100, 99, 98]},
         )
         self.assertEqual(
             _target_resistance_candidates(bars, entry_price=102),
