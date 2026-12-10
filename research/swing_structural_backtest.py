@@ -114,7 +114,7 @@ def summarize(trades):
 
 def evaluate(frame, structural, start_index=65):
     trades = []
-    first = max(65 if structural else 60, int(start_index))
+    first = max(65, int(start_index))
     last = len(frame) - HORIZON
     for i in range(first, last):
         history = frame.iloc[:i + 1]
@@ -143,6 +143,7 @@ def main():
     args = parser.parse_args()
 
     results = {}
+    loaded_symbols = 0
     all_legacy, all_structural = [], []
     all_legacy_holdout, all_structural_holdout = [], []
     for symbol in TICKERS:
@@ -161,6 +162,7 @@ def main():
             if len(data) < 100:
                 results[symbol] = {"error": "INSUFFICIENT_HISTORY", "bars": len(data)}
                 continue
+            loaded_symbols += 1
             split = int(len(data) * 0.70)
             legacy = evaluate(data, structural=False, start_index=65)
             structural = evaluate(data, structural=True, start_index=65)
@@ -180,10 +182,16 @@ def main():
         except Exception as exc:
             results[symbol] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
+    if loaded_symbols < 24:
+        raise RuntimeError(
+            f"Insufficient universe coverage for a valid comparison: {loaded_symbols}/{len(TICKERS)}"
+        )
+
     report = {
         "method": "walk_forward_daily_OHLCV_next_6_sessions",
         "period": args.period,
         "symbols": len(TICKERS),
+        "symbols_with_valid_history": loaded_symbols,
         "round_trip_cost_pct": ROUND_TRIP_COST * 100,
         "structural_holdout_only_last_30pct": True,
         "aggregate": {
