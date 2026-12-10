@@ -2,7 +2,7 @@ name: Swing Production Checks
 
 on:
   push:
-    branches: [swing-production]
+    branches: [swing-production, feature/swing-structural-entry-v1]
   pull_request:
     branches: [swing-production]
   workflow_dispatch:
