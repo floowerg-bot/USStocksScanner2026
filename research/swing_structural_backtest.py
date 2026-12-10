@@ -112,9 +112,9 @@ def summarize(trades):
     }
 
 
-def evaluate(frame, structural):
+def evaluate(frame, structural, start_index=65):
     trades = []
-    first = max(65, int(len(frame) * 0.70)) if structural else 60
+    first = max(65 if structural else 60, int(start_index))
     last = len(frame) - HORIZON
     for i in range(first, last):
         history = frame.iloc[:i + 1]
@@ -143,6 +143,8 @@ def main():
     args = parser.parse_args()
 
     results = {}
+    all_legacy, all_structural = [], []
+    all_legacy_holdout, all_structural_holdout = [], []
     for symbol in TICKERS:
         try:
             data = download_history(symbol, period=args.period, interval="1d", auto_adjust=True)
@@ -159,11 +161,15 @@ def main():
             if len(data) < 100:
                 results[symbol] = {"error": "INSUFFICIENT_HISTORY", "bars": len(data)}
                 continue
-            legacy = evaluate(data, structural=False)
-            structural = evaluate(data, structural=True)
             split = int(len(data) * 0.70)
-            legacy_holdout = evaluate(data.iloc[split - 65:].reset_index(drop=True), structural=False)
-            structural_holdout = evaluate(data.iloc[split - 65:].reset_index(drop=True), structural=True)
+            legacy = evaluate(data, structural=False, start_index=65)
+            structural = evaluate(data, structural=True, start_index=65)
+            legacy_holdout = evaluate(data, structural=False, start_index=split)
+            structural_holdout = evaluate(data, structural=True, start_index=split)
+            all_legacy.extend(legacy)
+            all_structural.extend(structural)
+            all_legacy_holdout.extend(legacy_holdout)
+            all_structural_holdout.extend(structural_holdout)
             results[symbol] = {
                 "bars": len(data),
                 "legacy_full": summarize(legacy),
@@ -180,6 +186,12 @@ def main():
         "symbols": len(TICKERS),
         "round_trip_cost_pct": ROUND_TRIP_COST * 100,
         "structural_holdout_only_last_30pct": True,
+        "aggregate": {
+            "legacy_full": summarize(all_legacy),
+            "structural_full": summarize(all_structural),
+            "legacy_holdout": summarize(all_legacy_holdout),
+            "structural_holdout": summarize(all_structural_holdout),
+        },
         "results": results,
     }
     Path(args.output).write_text(json.dumps(report, indent=2), encoding="utf-8")
