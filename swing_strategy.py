@@ -137,8 +137,8 @@ def build_trade_plan(frame, entry_price=None):
     clearance = (resistance - price) / price
     ema_extension = (price - e20) / e20 if e20 > 0 else float("inf")
 
-    trend = price > e20 > e50 and float(ema20.iloc[-1]) > float(ema20.iloc[-6])
-    momentum = macd_value > signal_value and 48 <= rsi_value <= 70
+    trend = price > e50 and e20 > e50 and float(ema20.iloc[-1]) > float(ema20.iloc[-4])
+    momentum = macd_value > signal_value and 45 <= rsi_value <= 72
     breakout_level = float(high.iloc[-21:-1].max())
     completed_close = float(close.iloc[-1])
     breakout = (
@@ -147,10 +147,10 @@ def build_trade_plan(frame, entry_price=None):
         and volume_ratio >= 1.20
     )
     pullback = (
-        trend and 0 <= ema_extension <= 0.06
+        trend and -0.02 <= ema_extension <= 0.06
         and float(low.iloc[-1]) <= e20 * 1.03
         and price >= previous_close * 0.995
-        and volume_ratio >= 0.70
+        and volume_ratio >= 0.60
         and clearance >= MIN_RESISTANCE_CLEARANCE
     )
     setup = "BREAKOUT" if breakout else "PULLBACK" if pullback else None
@@ -158,7 +158,7 @@ def build_trade_plan(frame, entry_price=None):
     checks = {
         "trend": trend,
         "momentum": momentum,
-        "volume": volume_ratio >= (1.20 if breakout else 0.70),
+        "volume": volume_ratio >= (1.20 if breakout else 0.60),
         "confirmed_setup": setup is not None,
         "not_extended": ema_extension <= MAX_EMA_EXTENSION,
         "resistance_clearance": clearance >= MIN_RESISTANCE_CLEARANCE,
@@ -172,7 +172,7 @@ def build_trade_plan(frame, entry_price=None):
     score = (
         (25 if trend else 0)
         + (20 if momentum else 0)
-        + (15 if volume_ratio >= 1.20 else 10 if volume_ratio >= 0.70 else 0)
+        + (15 if volume_ratio >= 1.20 else 10 if volume_ratio >= 0.60 else 0)
         + (15 if setup else 0)
         + (10 if clearance >= 0.05 else 5 if clearance >= MIN_RESISTANCE_CLEARANCE else 0)
         + (15 if rr >= 2.5 else 10 if rr >= MIN_RR else 0)
