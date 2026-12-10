@@ -139,6 +139,16 @@ def evaluate(frame, structural, start_index=65):
     return trades
 
 
+def rejection_counts(frame):
+    from collections import Counter
+    counts = Counter()
+    for i in range(65, len(frame) - HORIZON):
+        plan = build_trade_plan(frame.iloc[:i + 1])
+        if not plan.get("entry_allowed"):
+            counts[str(plan.get("plan_reason") or "UNKNOWN")] += 1
+    return dict(counts)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--period", default="2y")
@@ -181,6 +191,7 @@ def main():
                 "structural_full": summarize(structural),
                 "legacy_holdout": summarize(legacy_holdout),
                 "structural_holdout": summarize(structural_holdout),
+                "structural_rejections": rejection_counts(data),
             }
         except Exception as exc:
             results[symbol] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
