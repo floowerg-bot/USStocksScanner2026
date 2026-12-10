@@ -1,7 +1,7 @@
 name: ODR structural target time-exit replay
 on:
   pull_request:
-    branches: [research/odr-exhaustive-exits-v1]
+    branches: [experiment/odr-structural-targets-v1]
   workflow_dispatch:
 permissions:
   actions: read
