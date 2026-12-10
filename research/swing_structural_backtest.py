@@ -2,7 +2,7 @@
 
 This is a research-only, long-only OHLCV simulation. Signals are evaluated using
 bars available through the signal close; exits use only the following six
-completed sessions. It is not an execution simulator and does not include
+completed sessions. It models next-session opening entries and conservative gap/stop handling; it does not include
 AAOIFI screening or live trading.
 """
 import argparse
