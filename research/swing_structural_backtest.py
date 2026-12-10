@@ -115,8 +115,8 @@ def summarize(trades):
     losses = abs(sum(x["return_pct"] for x in valid if x["return_pct"] < 0))
     return {
         "trades": len(trades),
-        "target": sum(x["status"] == "TARGET" for x in trades),
-        "stop": sum(x["status"] == "STOP" for x in trades),
+        "target": sum(x["status"] in ("TARGET", "TARGET_GAP") for x in trades),
+        "stop": sum(x["status"] in ("STOP", "STOP_GAP") for x in trades),
         "expired": sum(x["status"] == "EXPIRED" for x in trades),
         "ambiguous": sum(x["status"] == "AMBIGUOUS" for x in trades),
         "win_rate_pct": round(len(wins) / len(valid) * 100, 2) if valid else None,
@@ -143,7 +143,7 @@ def evaluate(frame, structural, start_index=65):
             if not legacy_signal(history):
                 continue
             planned_entry = float(history["Close"].iloc[-1])
-            target, stop = entry * 1.10, entry * 0.95
+            target, stop = planned_entry * 1.10, planned_entry * 0.95
         outcome = simulate_one(frame, i, planned_entry, target, stop)
         if outcome:
             trades.append(outcome)
