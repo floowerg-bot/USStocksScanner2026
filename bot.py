@@ -1082,7 +1082,7 @@ def analyze_stock(symbol):
         now_ny = datetime.now(NY)
         market_open = (
             is_nyse_trading_day(now_ny.date())
-            and dt_time(9, 30) <= now_ny.time().replace(tzinfo=None) < time(16, 0)
+            and dt_time(9, 30) <= now_ny.time().replace(tzinfo=None) < dt_time(16, 0)
         )
         live_price = _current_intraday_price(symbol, now_ny) if market_open else None
         if market_open and live_price is None:
@@ -1091,7 +1091,7 @@ def analyze_stock(symbol):
 
         plan = build_trade_plan(df, entry_price=live_price)
         close, high, low = df["Close"].astype(float), df["High"].astype(float), df["Low"].astype(float)
-        price = float(close.iloc[-1])
+        price = float(plan.get("price") or close.iloc[-1])
         e20 = float(plan.get("ema20") or close.ewm(span=20, adjust=False).mean().iloc[-1])
         e50 = float(plan.get("ema50") or close.ewm(span=50, adjust=False).mean().iloc[-1])
         rv = float(plan.get("rsi") or calculate_rsi(close).iloc[-1])
