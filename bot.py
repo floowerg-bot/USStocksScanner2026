@@ -1036,6 +1036,39 @@ def classify_rsi(value):
     }
 
 
+def _current_intraday_price(symbol, now=None):
+    """Use the last completed 5-minute bar during regular NYSE hours."""
+    now = now or datetime.now(NY)
+    if not is_nyse_trading_day(now.date()):
+        return None
+    if not (time(9, 35) <= now.time().replace(tzinfo=None) < time(16, 0)):
+        return None
+
+    intraday = download_history(
+        symbol, period="1d", interval="5m", auto_adjust=True
+    )
+    intraday = normalize_data(intraday)
+    if intraday is None or len(intraday) < 1:
+        return None
+
+    index = len(intraday) - 1
+    stamp = pd.Timestamp(intraday.index[index])
+    stamp = stamp.tz_localize(NY) if stamp.tzinfo is None else stamp.tz_convert(NY)
+    if stamp.to_pydatetime() + timedelta(minutes=5) > now:
+        index -= 1
+    if index < 0:
+        return None
+
+    stamp = pd.Timestamp(intraday.index[index])
+    stamp = stamp.tz_localize(NY) if stamp.tzinfo is None else stamp.tz_convert(NY)
+    bar_end = stamp.to_pydatetime() + timedelta(minutes=5)
+    if now - bar_end > timedelta(minutes=20):
+        return None
+
+    value = float(intraday["Close"].iloc[index])
+    return value if value > 0 else None
+
+
 def analyze_stock(symbol):
     try:
         df = download_history(symbol, period="6mo", interval="1d", auto_adjust=True)
@@ -1046,7 +1079,17 @@ def analyze_stock(symbol):
         if df is None or len(df) < 65:
             return None
 
-        plan = build_trade_plan(df)
+        now_ny = datetime.now(NY)
+        market_open = (
+            is_nyse_trading_day(now_ny.date())
+            and time(9, 30) <= now_ny.time().replace(tzinfo=None) < time(16, 0)
+        )
+        live_price = _current_intraday_price(symbol, now_ny) if market_open else None
+        if market_open and live_price is None:
+            logger.warning("No fresh completed 5-minute quote for %s; fail-closed", symbol)
+            return None
+
+        plan = build_trade_plan(df, entry_price=live_price)
         close, high, low = df["Close"].astype(float), df["High"].astype(float), df["Low"].astype(float)
         price = float(close.iloc[-1])
         e20 = float(plan.get("ema20") or close.ewm(span=20, adjust=False).mean().iloc[-1])
@@ -1086,6 +1129,7 @@ def analyze_stock(symbol):
             "risk_pct": plan.get("risk_pct"), "target_pct": plan.get("target_pct"),
             "stop_pct": plan.get("stop_pct"), "atr": plan.get("atr"),
             "setup_type": plan.get("setup_type"), "plan_reason": plan.get("plan_reason"),
+            "price_source": "LIVE_5M" if live_price is not None else "LAST_COMPLETED_DAILY_CLOSE",
             "details": details, "distance_to_resistance": plan.get("distance_to_resistance"),
             "distance_from_ema20": plan.get("distance_from_ema20"),
             "trend_up": trend, "trend_down": price < e20 and price < e50,
