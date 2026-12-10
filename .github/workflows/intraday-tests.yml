@@ -1,3 +1,4 @@
+      - "test_intraday_structural_targets.py"
  
 name: Intraday V1.5 Tests
 
