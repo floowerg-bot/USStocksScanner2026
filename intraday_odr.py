@@ -636,12 +636,15 @@ def backtest_odr_symbol(symbol, frame, progress_callback=None):
             "time_exit_45m": (stop, target, 45),
         }
         for variant_name, (variant_stop, variant_target, max_bars) in variant_specs.items():
-            variant_trades[variant_name].append(
-                _simulate_odr_exit(day, entry_i, entry_fill, variant_stop, variant_target, cost_rate, max_bars)
+            variant_result = _simulate_odr_exit(
+                day, entry_i, entry_fill, variant_stop, variant_target, cost_rate, max_bars
             )
+            variant_result.update({"symbol": symbol, "session_date": str(day_date)})
+            variant_trades[variant_name].append(variant_result)
         emit_session_progress(day_date,session_index)
     return {"symbol":symbol,"trades":trades,
             "exit_variant_analysis":_summarize_odr_exit_variants(variant_trades),
+            "exit_variant_trades": variant_trades,
             "sessions":int(temp["_session"].nunique()),"bars":len(df)}
 
 
