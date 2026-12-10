@@ -1,0 +1,28 @@
+name: Swing Scan Schedule Tests
+
+on:
+  push:
+    branches: [fix/swing-recommendations-before-close-v1]
+  pull_request:
+    branches: [swing-production]
+    paths:
+      - "bot.py"
+      - "test_bot_production.py"
+      - ".github/workflows/swing-scan-schedule-tests.yml"
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Compile Swing modules
+        run: python -m py_compile bot.py recommendations.py market_data.py test_bot_production.py
+      - name: Run Swing tests
+        run: python -m unittest -v test_recommendations.py test_market_data.py test_bot_production.py

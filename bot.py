@@ -58,6 +58,12 @@ MAX_ALERTS = 10
 SHARIA_CACHE_HOURS = 24
 SHARIA_UNKNOWN_CACHE_HOURS = 1
 
+# Deliver Swing recommendations after the opening 30-minute stabilization window.
+# The daily-bar analyzer deliberately excludes the still-forming current session candle.
+MARKET_SCAN_HOUR = 10
+MARKET_SCAN_MINUTE = 0
+
+# Run lifecycle updates, watchlist checks, and the daily report after market close.
 WATCH_SCAN_HOUR = 16
 WATCH_SCAN_MINUTE = 15
 
@@ -3476,9 +3482,9 @@ def _run_scheduled_task(marker, today, callback, success_check):
 
 def run_scheduled_market_scan(today):
     """
-    Run the full Nasdaq-100 + Dow Jones scan after the US market close.
-    Failed scans/deliveries remain retryable, but attempts are throttled to
-    avoid repeatedly hitting market-data providers during an outage.
+    Run the full Nasdaq-100 + Dow Jones scan during the US session.
+    The analyzer uses the last completed daily candle, excluding today's
+    still-forming candle. Failed scans/deliveries remain retryable.
     """
     now = datetime.now(NY)
     last_attempt_value = watch_schedule.get("market_scan_last_attempt_at")
@@ -3506,6 +3512,10 @@ def run_scheduled_market_scan(today):
         logger.error("Could not persist market scan attempt timestamp.")
         return False
 
+    logger.info(
+        "Scheduled Swing market scan started: date=%s time_ny=%s",
+        today, now.isoformat()
+    )
     report, recommendations = scan_market()
     if (
         report.startswith("⚠️ فحص السوق غير مكتمل")
@@ -3523,17 +3533,20 @@ def run_scheduled_market_scan(today):
     return delivered
 
 
-def run_scheduled_tasks(today):
+def run_scheduled_tasks(today, include_market_scan=True):
     """
-    Run each daily task independently and persist its completion only after
-    successful execution. Failed or busy tasks remain eligible for retry.
+    Run after-close maintenance tasks independently. The optional market-scan
+    path remains for compatibility with existing callers and tests; the live
+    scheduler runs it separately during the session.
     """
-    market_scan_ok = _run_scheduled_task(
-        "market_scan_date",
-        today,
-        lambda: run_scheduled_market_scan(today),
-        lambda result: result is True,
-    )
+    market_scan_ok = True
+    if include_market_scan:
+        market_scan_ok = _run_scheduled_task(
+            "market_scan_date",
+            today,
+            lambda: run_scheduled_market_scan(today),
+            lambda result: result is True,
+        )
     recommendation_ok = _run_scheduled_task(
         "recommendation_update_date",
         today,
@@ -3567,6 +3580,11 @@ def run_scheduled_tasks(today):
     return all_complete
 
 
+def is_time_due(now, hour, minute):
+    """Return whether a local timezone-aware clock has reached a daily time."""
+    return now.hour > hour or (now.hour == hour and now.minute >= minute)
+
+
 def scheduler_loop():
     logger.info("V10 scheduler started")
 
@@ -3574,16 +3592,18 @@ def scheduler_loop():
         try:
             now = datetime.now(NY)
             today = now.strftime("%Y-%m-%d")
-            due = (
-                now.hour > WATCH_SCAN_HOUR
-                or (
-                    now.hour == WATCH_SCAN_HOUR
-                    and now.minute >= WATCH_SCAN_MINUTE
-                )
-            )
 
-            if is_nyse_trading_day(now.date()) and due:
-                run_scheduled_tasks(today)
+            if is_nyse_trading_day(now.date()):
+                if is_time_due(now, MARKET_SCAN_HOUR, MARKET_SCAN_MINUTE):
+                    _run_scheduled_task(
+                        "market_scan_date",
+                        today,
+                        lambda: run_scheduled_market_scan(today),
+                        lambda result: result is True,
+                    )
+
+                if is_time_due(now, WATCH_SCAN_HOUR, WATCH_SCAN_MINUTE):
+                    run_scheduled_tasks(today, include_market_scan=False)
 
         except Exception:
             logger.exception("Scheduler loop error")
