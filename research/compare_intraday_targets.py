@@ -9,9 +9,11 @@ import json, math, os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
+import sys
 
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import intraday_backtest as bt
 
 NY = ZoneInfo("America/New_York")
