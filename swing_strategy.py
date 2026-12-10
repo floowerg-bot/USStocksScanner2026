@@ -104,7 +104,8 @@ def build_trade_plan(frame):
             "price": price, "ema20": e20, "ema50": e50, "rsi": rsi_value,
             "macd": macd_value, "macd_signal": signal_value,
             "volume_ratio": volume_ratio, "atr": atr, "support": support,
-            "resistance": None,
+            "resistance": None, "target_price": None, "stop_price": None,
+            "risk_reward": 0.0,
         }
     if support is None or support >= price:
         return {
@@ -112,7 +113,8 @@ def build_trade_plan(frame):
             "price": price, "ema20": e20, "ema50": e50, "rsi": rsi_value,
             "macd": macd_value, "macd_signal": signal_value,
             "volume_ratio": volume_ratio, "atr": atr, "support": support,
-            "resistance": resistance,
+            "resistance": resistance, "target_price": None, "stop_price": None,
+            "risk_reward": 0.0,
         }
 
     stop = support - 0.25 * atr
