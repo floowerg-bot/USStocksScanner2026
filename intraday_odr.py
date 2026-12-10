@@ -262,11 +262,11 @@ def analyze_odr(data, now=None):
         target=min(candidates) if candidates else None
         if stop>0 and target and entry>stop:
             rr=(target-entry)/(entry-stop)
-            if rr>=1.5:
-                status="CONFIRMED"; reason="Higher low + VWAP reclaim + swing breakout + improving momentum"
+            if rr>=2.0:
+                status="CONFIRMED"; reason="Higher low + VWAP reclaim + swing breakout + improving momentum with at least 2R"
             else:
                 entry=stop=target=rr=None
-                reason="Structure present but reward/risk below 1.5:1"
+                reason="Structure present but reward/risk below 2:1"
     return {"status":status,"reason":reason,"timestamp":df.index[-1].isoformat(),
         "opening_price":round(op,6),"opening_low":round(opening_low,6),"dip_pct":round(dip*100,4),
         "bars_after_low":bars_after,"higher_low":bool(higher),"latest_pivot_low":pivot,
@@ -338,8 +338,22 @@ def save_odr_observation(symbol, obs, now=None):
     symbol=str(symbol).strip().upper()
     with state._connect() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT status FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND symbol=%s",(state._account_scope(),now.date(),symbol))
-            row=cur.fetchone(); previous_status=_previous_odr_status(row); alert=(status=="WATCH" and previous_status!="WATCH") or (status=="CONFIRMED" and previous_status!="CONFIRMED")
+            cur.execute("SELECT status,alert_sent_at FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s AND symbol=%s",(state._account_scope(),now.date(),symbol))
+            row=cur.fetchone()
+            if row is None:
+                previous_status = previous_alert_sent_at = None
+            elif isinstance(row, Mapping):
+                previous_status = row.get("status")
+                previous_alert_sent_at = row.get("alert_sent_at")
+            else:
+                previous_status = row[0]
+                previous_alert_sent_at = row[1] if len(row) > 1 else None
+            # A symbol gets one ODR opportunity per session. A terminal outcome
+            # cannot be reopened by later WATCH/CONFIRMED scans.
+            if previous_status in ("TARGET_HIT", "STOP_HIT", "EXPIRED"):
+                return {"saved": True, "alert_required": False,
+                        "status": previous_status, "terminal": True}
+            alert = should_emit_odr_alert(previous_status, previous_alert_sent_at, status)
             cur.execute("""INSERT INTO intraday_odr_observations(account_scope,session_date,symbol,status,observed_at,signal_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,highest_price,lowest_price,metrics)
             VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
             ON CONFLICT(account_scope,session_date,symbol) DO UPDATE SET
@@ -356,10 +370,35 @@ def save_odr_observation(symbol, obs, now=None):
             lowest_price=LEAST(COALESCE(intraday_odr_observations.lowest_price,EXCLUDED.lowest_price),EXCLUDED.lowest_price),
             metrics=EXCLUDED.metrics,updated_at=NOW()""",
             (state._account_scope(),now.date(),symbol,status,now,now,obs.get("opening_price"),obs.get("opening_low"),obs.get("last_price"),obs.get("dip_pct"),obs.get("entry_price"),obs.get("target_price"),obs.get("stop_loss"),obs.get("last_price"),obs.get("opening_low"),json.dumps(obs,default=str)))
-            if alert:
-                cur.execute("UPDATE intraday_odr_observations SET alert_sent_at=%s WHERE account_scope=%s AND session_date=%s AND symbol=%s",(now,state._account_scope(),now.date(),symbol))
     return {"saved":True,"alert_required":alert,"status":status}
 
+
+def should_emit_odr_alert(previous_status, alert_sent_at, incoming_status):
+    """Only a newly confirmed ODR setup is alertable; terminal sessions stay closed."""
+    if incoming_status != "CONFIRMED":
+        return False
+    if previous_status in ("TARGET_HIT", "STOP_HIT", "EXPIRED"):
+        return False
+    if previous_status == "CONFIRMED":
+        return alert_sent_at is None
+    return True
+
+
+def record_odr_alert_sent(symbol, now=None):
+    """Persist Telegram delivery only after Telegram confirms the message."""
+    import intraday_state as state
+    now = _ny(now)
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """UPDATE intraday_odr_observations
+                   SET alert_sent_at=COALESCE(alert_sent_at,%s), updated_at=NOW()
+                   WHERE account_scope=%s AND session_date=%s AND symbol=%s
+                     AND status='CONFIRMED'""",
+                (now, state._account_scope(), now.date(), str(symbol).strip().upper()),
+            )
+            updated = cur.rowcount
+    return {"saved": updated == 1, "updated": updated}
 
 
 def get_odr_observations(session_date=None, limit=100):
@@ -578,7 +617,7 @@ def backtest_odr_symbol(symbol, frame, progress_callback=None):
             candidate_target=float(candidate["target_price"])
             if not (candidate_stop<candidate_fill<candidate_target):
                 continue
-            if (candidate_target-candidate_fill)/(candidate_fill-candidate_stop)<1.5:
+            if (candidate_target-candidate_fill)/(candidate_fill-candidate_stop)<2.0:
                 continue
             signal,signal_i,entry_i=candidate,i,i+1
             entry_raw,entry_fill=candidate_entry,candidate_fill
