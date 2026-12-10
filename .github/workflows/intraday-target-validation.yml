@@ -17,8 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      ALPACA_API_KEY: \${{ secrets.ALPACA_API_KEY }}
-      ALPACA_SECRET_KEY: \${{ secrets.ALPACA_SECRET_KEY }}
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
       ALPACA_DATA_FEED: iex
       BACKTEST_MONTHS: "6"
       PYTHONUNBUFFERED: "1"
