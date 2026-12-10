@@ -111,8 +111,12 @@ def should_emit_alert(previous, signal, now, rearm_minutes=15):
     if previous.get("is_active"):
         return previous.get("signal") == "BUY" and signal == "STRONG BUY"
     last_alert_at = previous.get("last_alert_at")
-    if last_alert_at and now - last_alert_at < timedelta(minutes=rearm_minutes):
-        return False
+    # Do not re-arm a symbol after temporary loss of readiness in the same
+    # New York session. Only a BUY -> STRONG BUY promotion is allowed.
+    if last_alert_at:
+        previous_day = last_alert_at.astimezone(NY).date() if last_alert_at.tzinfo else last_alert_at.date()
+        if previous_day == now.date():
+            return False
     return True
 
 
