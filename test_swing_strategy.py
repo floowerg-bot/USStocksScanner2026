@@ -11,8 +11,8 @@ class StructuralSwingStrategyTests(unittest.TestCase):
         close = [100 + i * 0.5 for i in range(80)]
         frame = pd.DataFrame({
             "Close": close,
-            "High": [x + 1 for x in close],
-            "Low": [x - 1 for x in close],
+            "High": [x + 0.05 for x in close],
+            "Low": [x - 0.05 for x in close],
             "Volume": [1_000_000] * len(close),
         })
         plan = build_trade_plan(frame)
