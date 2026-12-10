@@ -2183,7 +2183,7 @@ def send_individual_analysis(chat_id, symbol):
     message = (
         f"📊 <b>تحليل {html.escape(symbol)} — Swing V10</b>\n"
         "━━━━━━━━━━━━━━\n"
-        f"💵 السعر: ${price:.2f}\n"
+        f"💵 {'السعر اللحظي (آخر شمعة 5 دقائق مكتملة)' if analysis.get('price_source') == 'LIVE_5M' else 'السعر (آخر إغلاق يومي)'}: ${price:.2f}\n"
         f"📈 الاتجاه: {'صاعد' if analysis['trend_up'] else 'هابط' if analysis['trend_down'] else 'عرضي / مختلط'}\n"
         f"📊 التقييم: {analysis['score']}/100\n"
         f"📉 RSI(14): {analysis['rsi']:.1f}\n"
