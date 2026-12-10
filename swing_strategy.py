@@ -206,6 +206,11 @@ def validate_trade_plan(entry, target, stop, minimum_rr=MIN_RR):
             return False
         risk = entry - stop
         reward = target - entry
-        return risk > 0 and reward > 0 and reward / risk >= minimum_rr
+        risk_pct = risk / entry
+        return (
+            reward > 0
+            and MIN_STOP_RISK_PCT <= risk_pct <= MAX_STOP_RISK_PCT
+            and reward / risk >= minimum_rr
+        )
     except (TypeError, ValueError, ZeroDivisionError):
         return False
