@@ -93,7 +93,12 @@ def build_trade_plan(frame, entry_price=None):
 
     overhead = [value for value in pivot_highs if value > price * 1.002]
     for lookback in (20, 50, 90):
-        rolling_resistance = float(high.iloc[-lookback:].max())
+        # Exclude the signal bar itself: its high is not a confirmed overhead
+        # resistance for a close-based entry or the next session's breakout.
+        window = high.iloc[max(0, len(high) - lookback - 1):-1]
+        if window.empty:
+            continue
+        rolling_resistance = float(window.max())
         if rolling_resistance > price * 1.002:
             overhead.append(rolling_resistance)
     overhead = sorted(set(overhead))
