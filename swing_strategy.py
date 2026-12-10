@@ -35,7 +35,7 @@ def _confirmed_pivots(values, start, end, kind):
     return result
 
 
-def build_trade_plan(frame):
+def build_trade_plan(frame, entry_price=None):
     """Return metrics and a structural trade plan, or a fail-closed reason."""
     required = {"High", "Low", "Close", "Volume"}
     if frame is None or len(frame) < 65 or not required.issubset(frame.columns):
@@ -52,8 +52,8 @@ def build_trade_plan(frame):
     if not all(series.map(_finite).all() for series in (high, low, close, volume)):
         return {"entry_allowed": False, "plan_reason": "INVALID_OHLCV"}
 
-    price = float(close.iloc[-1])
-    if price <= 0:
+    price = float(entry_price) if entry_price is not None else float(close.iloc[-1])
+    if not _finite(price) or price <= 0:
         return {"entry_allowed": False, "plan_reason": "INVALID_PRICE"}
 
     ema20 = close.ewm(span=20, adjust=False).mean()
@@ -128,7 +128,7 @@ def build_trade_plan(frame):
 
     trend = price > e20 > e50 and float(ema20.iloc[-1]) > float(ema20.iloc[-6])
     momentum = macd_value > signal_value and 50 <= rsi_value <= 68
-    breakout_level = float(high.iloc[-21:-1].max())
+    breakout_level = float(high.iloc[-20:].max() if entry_price is not None else high.iloc[-21:-1].max())
     breakout = price > breakout_level * 1.002 and volume_ratio >= 1.20
     pullback = (
         trend and 0 <= ema_extension <= 0.035
