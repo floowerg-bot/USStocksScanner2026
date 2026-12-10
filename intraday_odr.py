@@ -454,19 +454,17 @@ def scan_odr_market(symbols, now=None):
             "alerts":alerts,"results":results,"errors":errors,"feed":FEED,"execution_mode":"READ_ONLY","orders_submitted":0}
 
 
-def format_odr_alert(obs):
-    title="🟢 ODR — CONFIRMED REVERSAL" if obs.get("status")=="CONFIRMED" else "🟡 ODR — WATCH"
-    lines=[title,"━━━━━━━━━━━━━━━━━━━━","Symbol: "+str(obs.get("symbol","N/A")),
-      "Opening: "+str(obs.get("opening_price")),"Opening low: "+str(obs.get("opening_low")),
-      "Last: "+str(obs.get("last_price")),"Drop from open: "+str(obs.get("dip_pct"))+"%",
-      "VWAP: "+str(obs.get("vwap")),"Score: "+str(obs.get("score"))+"/100"]
-    if obs.get("status")=="CONFIRMED":
-        lines += ["Entry (analytical): "+str(obs.get("entry_price")),"Target (analytical): "+str(obs.get("target_price")),
-                  "Stop (analytical): "+str(obs.get("stop_loss")),"Risk/Reward: "+str(obs.get("risk_reward"))+":1"]
-    else: lines.append("Waiting for higher-low + VWAP reclaim + swing-high break.")
-    lines += ["ODR is separate | Long-only | READ_ONLY","No orders submitted; hidden/institutional liquidity is not directly observed."]
-    return "\n".join(lines)
-
+def format_odr_alert(obs, signal=None):
+    """Compact user-facing ODR alert; only BUY and STRONG BUY are deliverable."""
+    if signal not in ("BUY", "STRONG BUY"):
+        return ""
+    return "\n".join([
+        "🟢 " + signal,
+        str(obs.get("symbol", "N/A")),
+        "Entry: " + str(obs.get("entry_price")),
+        "Target: " + str(obs.get("target_price")),
+        "Stop: " + str(obs.get("stop_loss")),
+    ])
 
 def _simulate_odr_exit(day, entry_i, entry_fill, stop, target, cost_rate, max_bars=None):
     """Replay one exit policy on the same entry; stop wins when stop and target touch together."""
