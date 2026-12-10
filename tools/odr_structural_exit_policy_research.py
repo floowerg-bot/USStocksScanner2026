@@ -8,6 +8,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import sys
 import threading
 import time
 from datetime import datetime, time as dt_time
@@ -17,6 +18,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import intraday_odr as odr
 from intraday_odr import fetch_alpaca_bars
 
