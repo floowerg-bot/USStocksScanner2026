@@ -32,6 +32,11 @@ FEE_BPS = float(os.getenv("ODR_BACKTEST_FEE_BPS", "0"))
 COST_RATE = (SLIPPAGE_BPS + FEE_BPS) / 10000.0
 MAX_WORKERS = max(1, min(4, int(os.getenv("ODR_RESEARCH_WORKERS", "3"))))
 
+# Bump only when signal, target, replay, or cost semantics change. Logging-only
+# commits must not invalidate expensive, already validated symbol checkpoints.
+CHECKPOINT_LOGIC_VERSION = "odr-structural-target-v1"
+LEGACY_COMPATIBLE_CHECKPOINT_COMMITS = {"ca9ab91d195116e9ec6259baa3f0fe810d770ea7"}
+
 # Alpaca Basic request budget: serialize calls with a small global spacing.
 _request_lock = threading.Lock()
 _last_request_at = 0.0
@@ -277,6 +282,7 @@ def _write_checkpoint(checkpoint_dir, symbol, item, start, end):
     tmp = path + ".tmp"
     payload = {
         "research_commit": os.getenv("GITHUB_SHA", "local"),
+        "research_logic_version": CHECKPOINT_LOGIC_VERSION,
         "symbol": symbol, "start": start.isoformat(), "end": end.isoformat(),
         "result": item,
     }
@@ -292,7 +298,11 @@ def _load_checkpoint(checkpoint_dir, symbol, start, end):
     try:
         with open(path, encoding="utf-8") as handle:
             saved = json.load(handle)
-        if (saved.get("research_commit") != os.getenv("GITHUB_SHA", "local")
+        compatible_logic = (
+            saved.get("research_logic_version") == CHECKPOINT_LOGIC_VERSION
+            or saved.get("research_commit") in LEGACY_COMPATIBLE_CHECKPOINT_COMMITS
+        )
+        if (not compatible_logic
                 or saved.get("symbol") != symbol
                 or saved.get("start") != start.isoformat()
                 or saved.get("end") != end.isoformat()):
