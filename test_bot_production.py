@@ -96,6 +96,30 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertIn("score", result)
         self.assertIn("entry_allowed", result)
 
+    def test_live_swing_price_uses_last_completed_five_minute_bar(self):
+        dates = pd.DatetimeIndex([
+            pd.Timestamp("2025-01-02 09:55"),
+            pd.Timestamp("2025-01-02 10:00"),
+        ])
+        frame = pd.DataFrame({
+            "High": [101.0, 102.0], "Low": [99.0, 100.0],
+            "Close": [100.0, 101.0], "Volume": [1000, 1200],
+        }, index=dates)
+        now = pd.Timestamp("2025-01-02 10:03", tz=bot.NY).to_pydatetime()
+        with patch.object(bot, "download_history", return_value=frame):
+            value = bot._current_intraday_price("TEST", now)
+        self.assertEqual(value, 100.0)
+
+    def test_live_swing_price_fails_closed_on_stale_intraday_data(self):
+        dates = pd.DatetimeIndex([pd.Timestamp("2025-01-02 09:30")])
+        frame = pd.DataFrame({
+            "High": [101.0], "Low": [99.0], "Close": [100.0], "Volume": [1000],
+        }, index=dates)
+        now = pd.Timestamp("2025-01-02 10:00", tz=bot.NY).to_pydatetime()
+        with patch.object(bot, "download_history", return_value=frame):
+            value = bot._current_intraday_price("TEST", now)
+        self.assertIsNone(value)
+
     def test_production_recommendation_creation_persists_only_strong_buy_halal(self):
         database = FakeRecommendationDatabase()
         with patch.object(bot, "db_connect", side_effect=database.connect):
