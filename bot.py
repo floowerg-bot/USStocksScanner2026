@@ -10,7 +10,7 @@ import io
 
 from PIL import Image, ImageDraw, ImageFont
 
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, time as dt_time
 from zoneinfo import ZoneInfo
 
 import requests
@@ -1041,7 +1041,7 @@ def _current_intraday_price(symbol, now=None):
     now = now or datetime.now(NY)
     if not is_nyse_trading_day(now.date()):
         return None
-    if not (time(9, 35) <= now.time().replace(tzinfo=None) < time(16, 0)):
+    if not (dt_time(9, 35) <= now.time().replace(tzinfo=None) < dt_time(16, 0)):
         return None
 
     intraday = download_history(
@@ -1082,7 +1082,7 @@ def analyze_stock(symbol):
         now_ny = datetime.now(NY)
         market_open = (
             is_nyse_trading_day(now_ny.date())
-            and time(9, 30) <= now_ny.time().replace(tzinfo=None) < time(16, 0)
+            and dt_time(9, 30) <= now_ny.time().replace(tzinfo=None) < time(16, 0)
         )
         live_price = _current_intraday_price(symbol, now_ny) if market_open else None
         if market_open and live_price is None:
