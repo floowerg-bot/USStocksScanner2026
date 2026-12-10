@@ -20,45 +20,99 @@ NY = ZoneInfo("America/New_York")
 UTC = timezone.utc
 SYMBOLS = bt.DEFAULT_SYMBOLS
 
-def _confirmed_levels(fifteen: pd.DataFrame, available_at: pd.Timestamp,
-                      entry: float, lookback: int = 160) -> list[float]:
-    # 15m bars are timestamped at their start; only candles fully closed
-    # by the signal's availability time may participate.
-    closed = fifteen.loc[(fifteen.index + pd.Timedelta(minutes=15)) <= available_at]
-    highs = pd.to_numeric(closed["High"], errors="coerce").dropna().tail(lookback).tolist()
+def _pivot_levels(bars: pd.DataFrame, available_at: pd.Timestamp,
+                   entry: float, bar_minutes: int, source: str,
+                   lookback: int, sides: int = 2) -> list[dict]:
+    """Return only overhead pivots whose right-side confirmation bars have closed."""
+    if bars is None or bars.empty or "High" not in bars:
+        return []
+    closed = bars.loc[
+        (bars.index + pd.Timedelta(minutes=bar_minutes)) <= available_at
+    ]
+    highs = pd.to_numeric(closed["High"], errors="coerce").dropna().tail(lookback)
+    values = highs.tolist()
     found = []
-    for i in range(2, len(highs) - 2):
-        h = float(highs[i])
-        if h > entry and h >= max(highs[i-2:i]) and h > max(highs[i+1:i+3]):
-            found.append(round(h, 4))
-    return sorted(set(found))
+    for i in range(sides, len(values) - sides):
+        high = float(values[i])
+        left = values[i-sides:i]
+        right = values[i+1:i+sides+1]
+        if high > entry and high >= max(left) and high > max(right):
+            found.append({"price": round(high, 4), "source": source})
+    return found
 
-def _target(entry: float, stop: float, atr: float, levels: list[float],
-            row: pd.Series) -> tuple[float | None, str]:
-    risk = round(entry, 4) - round(stop, 4)
+
+def _confirmed_levels(five: pd.DataFrame, fifteen: pd.DataFrame,
+                      raw: pd.DataFrame, available_at: pd.Timestamp,
+                      entry: float, atr: float) -> list[dict]:
+    """Build point-in-time resistance from 5m/15m pivots and prior-session highs."""
+    candidates = []
+    candidates.extend(_pivot_levels(
+        five, available_at, entry, 5, "CONFIRMED_5M_PIVOT", 240, 2
+    ))
+    candidates.extend(_pivot_levels(
+        fifteen, available_at, entry, 15, "CONFIRMED_15M_PIVOT", 160, 2
+    ))
+
+    # A completed prior regular session high is known before today's open.
+    if raw is not None and not raw.empty:
+        local = raw.copy()
+        local.index = local.index.tz_convert(NY)
+        signal_day = available_at.tz_convert(NY).date()
+        prior = local.loc[[d < signal_day for d in local.index.date]]
+        if not prior.empty:
+            daily_highs = prior.groupby(prior.index.date)["High"].max().tail(5)
+            for day, high in daily_highs.items():
+                level = float(high)
+                if math.isfinite(level) and level > entry:
+                    candidates.append({
+                        "price": round(level, 4),
+                        "source": "PRIOR_SESSION_HIGH",
+                        "session": str(day),
+                    })
+
+    # Collapse near-identical levels; prefer prior-session and then 15m levels.
+    priority = {
+        "PRIOR_SESSION_HIGH": 0,
+        "CONFIRMED_15M_PIVOT": 1,
+        "CONFIRMED_5M_PIVOT": 2,
+    }
+    candidates.sort(key=lambda x: (
+        x["price"], priority.get(x["source"], 9)
+    ))
+    tolerance = max(float(atr) * 0.08, float(entry) * 0.0005)
+    clustered = []
+    for candidate in candidates:
+        if clustered and abs(candidate["price"] - clustered[-1]["price"]) <= tolerance:
+            if priority[candidate["source"]] < priority[clustered[-1]["source"]]:
+                clustered[-1] = candidate
+        else:
+            clustered.append(candidate)
+    return sorted(clustered, key=lambda x: x["price"])
+
+
+def _target(entry: float, stop: float, atr: float,
+            levels: list[dict]) -> tuple[float | None, str, dict | None]:
+    """Select the nearest real overhead level; never fabricate an ATR target."""
+    rounded_entry = round(entry, 4)
+    risk = rounded_entry - round(stop, 4)
     if risk <= 0:
-        return None, "INVALID_STOP"
-    nearest = levels[0] if levels else None
-    if nearest is not None:
-        buf = max(atr * 0.05, round(entry, 4) * 0.0005)
-        target = nearest - buf
-        reward = target - round(entry, 4)
-        if reward + 1e-9 < 2.0 * risk:
-            return None, "REJECTED_NEAR_RESISTANCE"
-        if reward <= 10.0 * risk + 1e-9:
-            return math.ceil(target * 10000 - 1e-9) / 10000, "STRUCTURAL_15M"
-    rr = 2.0
-    if bool(row.get("TREND_OK", False)): rr += 0.50
-    vol = row.get("5M_VOLUME_RATIO")
-    if pd.notna(vol):
-        if float(vol) >= 1.50: rr += 0.50
-        elif float(vol) >= 1.20: rr += 0.25
-    if str(row.get("SETUP", "")) == "ORB": rr += 0.50
-    rsi = row.get("5M_RSI")
-    if pd.notna(rsi) and 55 <= float(rsi) <= 68: rr += 0.25
-    rr = min(4.0, rr)
-    raw = round(entry, 4) + risk * rr
-    return math.ceil(raw * 10000 - 1e-9) / 10000, "ATR_MOMENTUM_PROJECTION"
+        return None, "INVALID_STOP", None
+    if not levels:
+        return None, "REJECTED_NO_CONFIRMED_RESISTANCE", None
+
+    nearest = levels[0]
+    resistance = float(nearest["price"])
+    buffer = max(float(atr) * 0.10, rounded_entry * 0.0008)
+    target = math.floor((resistance - buffer) * 10000 + 1e-9) / 10000
+    reward = target - rounded_entry
+    rr = reward / risk
+    if reward + 1e-9 < 2.0 * risk:
+        return None, "REJECTED_NEAR_RESISTANCE", nearest
+    if rr > 8.0:
+        return None, "REJECTED_TARGET_TOO_FAR", nearest
+    if target <= rounded_entry:
+        return None, "REJECTED_INVALID_TARGET", nearest
+    return target, nearest["source"], nearest
 
 def _simulate(frame: pd.DataFrame, entry_i: int, entry: float, stop: float,
               target: float, slip_bps: float) -> dict:
@@ -121,6 +175,7 @@ def main():
                 coverage.append({"symbol": symbol, "bars": 0, "status": "NO_DATA"}); continue
             frame = bt._regular_session_only(raw)
             signals = bt._build_signal_frame(frame, cfg)
+            five = bt._resample_session(frame, 5)
             fifteen = bt._resample_session(frame, 15)
             if signals.empty:
                 coverage.append({"symbol": symbol, "bars": len(frame), "status": "INSUFFICIENT_HISTORY"}); continue
@@ -146,15 +201,26 @@ def main():
                           "stop": stop, "setup": str(row.get("SETUP","")),
                           "signal": str(row.get("SIGNAL",""))}
                 all_legacy.append({**common, "target": legacy_target, **legacy})
-                levels = _confirmed_levels(fifteen, signal_ts + pd.Timedelta(minutes=1), entry)
-                dyn_target, method = _target(entry, stop, atr, levels, row)
+                available_at = signal_ts + pd.Timedelta(minutes=1)
+                levels = _confirmed_levels(
+                    five, fifteen, frame, available_at, entry, atr
+                )
+                dyn_target, method, selected_level = _target(
+                    entry, stop, atr, levels
+                )
                 if dyn_target is None:
-                    rejected.append({**common, "method": method,
-                                     "nearest_resistance": levels[0] if levels else None})
+                    rejected.append({
+                        **common, "method": method,
+                        "nearest_resistance": selected_level,
+                        "candidate_count": len(levels),
+                    })
                     continue
                 dynamic = _simulate(frame, ix, raw_entry, stop, dyn_target, slip)
-                all_dynamic.append({**common, "target": dyn_target,
-                                    "method": method, **dynamic})
+                all_dynamic.append({
+                    **common, "target": dyn_target, "method": method,
+                    "target_resistance": selected_level["price"],
+                    "target_source": selected_level["source"], **dynamic
+                })
             coverage.append({"symbol": symbol, "bars": len(frame),
                              "signals": len(signal_rows), "legacy_trades": len(all_legacy)-n_before,
                              "status": "OK"})
@@ -173,9 +239,21 @@ def main():
                         "no portfolio concurrency or position sizing in this isolated study"],
         "legacy_fixed_2R": _metrics(all_legacy),
         "dynamic_structural": _metrics(all_dynamic),
-        "dynamic_rejected_for_minimum_2R": len(rejected),
+        "dynamic_rejected_total": len(rejected),
+        "dynamic_rejection_reasons": {
+            k: sum(x["method"] == k for x in rejected)
+            for k in sorted({x["method"] for x in rejected})
+        },
         "dynamic_target_methods": {k: sum(t["method"] == k for t in all_dynamic)
                                    for k in sorted({t["method"] for t in all_dynamic})},
+        "target_policy": {
+            "sources": ["confirmed 5m pivots", "confirmed 15m pivots", "completed prior-session highs"],
+            "minimum_reward_risk": 2.0,
+            "maximum_reward_risk": 8.0,
+            "front_run_buffer": "max(0.10 x 5m ATR, 0.08% of entry)",
+            "fallback_to_synthetic_ATR_target": False,
+            "no_confirmed_resistance": "reject signal"
+        },
         "coverage": coverage, "legacy_trades": all_legacy,
         "dynamic_trades": all_dynamic, "rejected_signals": rejected
     }
