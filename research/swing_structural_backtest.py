@@ -71,31 +71,42 @@ def legacy_signal(frame):
     )
 
 
-def simulate_one(frame, entry, target, stop, start_index):
-    future = frame.iloc[start_index + 1:start_index + 1 + HORIZON]
-    if len(future) < HORIZON:
+def simulate_one(frame, signal_index, planned_entry, target, stop):
+    """Enter next session at its open; reject gaps that invalidate the plan."""
+    entry_index = signal_index + 1
+    future = frame.iloc[entry_index:entry_index + HORIZON]
+    if len(future) < HORIZON or "Open" not in frame.columns:
         return None
-    for _, bar in future.iterrows():
-        high, low = float(bar["High"]), float(bar["Low"])
-        target_hit, stop_hit = high >= target, low <= stop
-        if target_hit and stop_hit:
-            return {"status": "AMBIGUOUS", "return_pct": None, "r_multiple": None}
-        if target_hit:
-            raw = (target / entry) - 1
-            risk = (entry - stop) / entry
-            return {"status": "TARGET", "return_pct": raw * 100 - ROUND_TRIP_COST * 100,
-                    "r_multiple": raw / risk - ROUND_TRIP_COST / risk}
-        if stop_hit:
-            raw = (stop / entry) - 1
-            risk = (entry - stop) / entry
-            return {"status": "STOP", "return_pct": raw * 100 - ROUND_TRIP_COST * 100,
-                    "r_multiple": raw / risk - ROUND_TRIP_COST / risk}
-    exit_price = float(future["Close"].iloc[-1])
-    raw = (exit_price / entry) - 1
+    entry = float(future["Open"].iloc[0])
+    target, stop = float(target), float(stop)
+    if not all(math.isfinite(x) and x > 0 for x in (entry, target, stop)):
+        return None
+    if entry >= target or entry <= stop or stop >= entry:
+        return None
     risk = (entry - stop) / entry
-    return {"status": "EXPIRED", "return_pct": raw * 100 - ROUND_TRIP_COST * 100,
-            "r_multiple": raw / risk - ROUND_TRIP_COST / risk}
+    if risk <= 0:
+        return None
 
+    def result(status, exit_price):
+        raw = (float(exit_price) / entry) - 1
+        net = raw - ROUND_TRIP_COST
+        return {"status": status, "entry_price": round(entry, 6),
+                "exit_price": round(float(exit_price), 6),
+                "return_pct": net * 100, "r_multiple": net / risk}
+
+    for _, bar in future.iterrows():
+        open_price = float(bar["Open"])
+        high, low = float(bar["High"]), float(bar["Low"])
+        if open_price <= stop:
+            return result("STOP_GAP", open_price)
+        if open_price >= target:
+            return result("TARGET_GAP", open_price)
+        target_hit, stop_hit = high >= target, low <= stop
+        if stop_hit:  # conservative when daily OHLC cannot reveal event order
+            return result("STOP", stop)
+        if target_hit:
+            return result("TARGET", target)
+    return result("EXPIRED", float(future["Close"].iloc[-1]))
 
 def summarize(trades):
     valid = [x for x in trades if x["return_pct"] is not None]
@@ -125,15 +136,15 @@ def evaluate(frame, structural, start_index=65):
             plan = build_trade_plan(history)
             if not plan.get("entry_allowed"):
                 continue
-            entry = float(plan["price"])
+            planned_entry = float(plan["price"])
             target = float(plan["target_price"])
             stop = float(plan["stop_price"])
         else:
             if not legacy_signal(history):
                 continue
-            entry = float(history["Close"].iloc[-1])
+            planned_entry = float(history["Close"].iloc[-1])
             target, stop = entry * 1.10, entry * 0.95
-        outcome = simulate_one(frame, entry, target, stop, i)
+        outcome = simulate_one(frame, i, planned_entry, target, stop)
         if outcome:
             trades.append(outcome)
     return trades
@@ -202,7 +213,7 @@ def main():
         )
 
     report = {
-        "method": "walk_forward_daily_OHLCV_next_6_sessions",
+        "method": "signal_close_next_session_open_gap_aware_conservative_stop_first_6_sessions",
         "period": args.period,
         "symbols": len(TICKERS),
         "symbols_with_valid_history": loaded_symbols,
