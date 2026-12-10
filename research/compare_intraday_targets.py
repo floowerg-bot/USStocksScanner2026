@@ -138,7 +138,7 @@ def main():
                 risk = round(entry, 4) - stop
                 if risk <= 0: continue
                 legacy_target = math.ceil((round(entry,4) + risk*2.0)*10000 - 1e-9)/10000
-                legacy = _simulate(frame, ix, entry, stop, legacy_target, slip)
+                legacy = _simulate(frame, ix, raw_entry, stop, legacy_target, slip)
                 common = {"symbol": symbol, "signal_time": str(signal_ts),
                           "entry_time": str(entry_ts), "entry": round(entry,4),
                           "stop": stop, "setup": str(row.get("SETUP","")),
@@ -150,7 +150,7 @@ def main():
                     rejected.append({**common, "method": method,
                                      "nearest_resistance": levels[0] if levels else None})
                     continue
-                dynamic = _simulate(frame, ix, entry, stop, dyn_target, slip)
+                dynamic = _simulate(frame, ix, raw_entry, stop, dyn_target, slip)
                 all_dynamic.append({**common, "target": dyn_target,
                                     "method": method, **dynamic})
             coverage.append({"symbol": symbol, "bars": len(frame),
