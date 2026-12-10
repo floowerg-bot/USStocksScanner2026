@@ -129,8 +129,13 @@ def build_trade_plan(frame, entry_price=None):
 
     trend = price > e20 > e50 and float(ema20.iloc[-1]) > float(ema20.iloc[-6])
     momentum = macd_value > signal_value and 50 <= rsi_value <= 68
-    breakout_level = float(high.iloc[-20:].max() if entry_price is not None else high.iloc[-21:-1].max())
-    breakout = price > breakout_level * 1.002 and volume_ratio >= 1.20
+    breakout_level = float(high.iloc[-21:-1].max())
+    completed_close = float(close.iloc[-1])
+    breakout = (
+        completed_close > breakout_level * 1.002
+        and price > breakout_level * 1.002
+        and volume_ratio >= 1.20
+    )
     pullback = (
         trend and 0 <= ema_extension <= 0.035
         and float(low.iloc[-1]) <= e20 * 1.01
