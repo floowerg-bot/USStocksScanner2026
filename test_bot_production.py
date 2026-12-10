@@ -180,6 +180,10 @@ class ProductionScannerTests(unittest.TestCase):
                 "sharia": "HALAL",
                 "score": 88,
                 "markets": ["NASDAQ-100"],
+                "entry_allowed": True,
+                "target_price": 110.0,
+                "stop_price": 95.0,
+                "risk_reward": 2.0,
             })
 
         self.assertEqual(status, "ALREADY_ACTIVE")
