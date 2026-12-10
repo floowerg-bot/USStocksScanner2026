@@ -22,6 +22,8 @@ on:
       - "intraday_runner.py"
       - "intraday_recommendations.py"
       - "intraday_odr.py"
+      - "odr_alert_delivery.py"
+      - "test_odr_alert_delivery.py"
       - "intraday_tasks.py"
       - "test_intraday.py"
       - "test_intraday_entry_timing.py"
@@ -49,6 +51,8 @@ on:
       - "intraday_ticker_input.py"
       - "test_intraday_ticker_input.py"
       - "intraday_odr.py"
+      - "odr_alert_delivery.py"
+      - "test_odr_alert_delivery.py"
       - "tests/test_intraday_odr_signal_timestamp.py"
       - "test_intraday_daily_pnl_integration.py"
       - ".github/workflows/intraday-tests.yml"
@@ -92,6 +96,7 @@ jobs:
             test_intraday_recommendations.py \
             test_intraday_cashflow.py \
             test_intraday_odr.py \
+            test_odr_alert_delivery.py \
             test_intraday_tasks.py \
             test_intraday_daily_pnl_integration.py \
             test_intraday_ticker_input.py \
