@@ -28,9 +28,13 @@ jobs:
       - name: Install research dependencies
         run: python -m pip install --upgrade pip pandas requests
       - name: Download verified run-32 source checkpoints
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run download 48465860003 --repo "$GITHUB_REPOSITORY" --name odr-full-universe-structural-target-research --dir prior-research
+        uses: actions/download-artifact@v4
+        with:
+          name: odr-full-universe-structural-target-research
+          path: prior-research
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 48465860003
       - name: Validate research inputs and compile
         run: |
           test -f prior-research/odr_full_universe_structural_summary.json
