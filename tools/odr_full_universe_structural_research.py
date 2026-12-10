@@ -34,7 +34,7 @@ MAX_WORKERS = max(1, min(4, int(os.getenv("ODR_RESEARCH_WORKERS", "3"))))
 
 # Bump only when signal, target, replay, or cost semantics change. Logging-only
 # commits must not invalidate expensive, already validated symbol checkpoints.
-CHECKPOINT_LOGIC_VERSION = "odr-structural-target-v1"
+CHECKPOINT_LOGIC_VERSION = "odr-exhaustive-exits-v1"
 LEGACY_COMPATIBLE_CHECKPOINT_COMMITS = {"ca9ab91d195116e9ec6259baa3f0fe810d770ea7"}
 
 # Alpaca Basic request budget: serialize calls with a small global spacing.
@@ -267,6 +267,7 @@ def _one_symbol(symbol, start, end):
     return {
         "coverage": coverage,
         "baseline_trades": base_trades,
+        "exit_variant_trades": baseline.get("exit_variant_trades", {}),
         "structural_trades": structural_trades,
         "baseline_summary": _summarize_trades(base_trades),
     }
@@ -364,6 +365,11 @@ def run(output_dir="comparison-output"):
 
     baseline_all = [t for r in results for t in r["baseline_trades"]]
     structural_all = [t for r in results for t in r["structural_trades"]]
+    variant_names = sorted({name for r in results for name in r.get("exit_variant_trades", {})})
+    variant_all = {
+        name: [t for r in results for t in r.get("exit_variant_trades", {}).get(name, [])]
+        for name in variant_names
+    }
     split_cutoff = (end - pd.Timedelta(days=60)).date()
     def _trade_date(trade):
         return pd.Timestamp(trade.get("session_date")).date()
@@ -371,6 +377,14 @@ def run(output_dir="comparison-output"):
     baseline_oos = [t for t in baseline_all if _trade_date(t) >= split_cutoff]
     structural_in = [t for t in structural_all if _trade_date(t) < split_cutoff]
     structural_oos = [t for t in structural_all if _trade_date(t) >= split_cutoff]
+    exit_variant_summaries = {
+        name: {
+            "all": _summarize_trades(trades),
+            "in_sample": _summarize_trades([t for t in trades if _trade_date(t) < split_cutoff]),
+            "out_of_sample": _summarize_trades([t for t in trades if _trade_date(t) >= split_cutoff]),
+        }
+        for name, trades in variant_all.items()
+    }
     baseline_summary = _summarize_baseline_trades(baseline_all)
     structural_summary = _summarize_structural_trades(structural_all)
     period_summaries = {
@@ -401,6 +415,8 @@ def run(output_dir="comparison-output"):
         "same_bar_rule": "STOP_HIT takes precedence",
         "baseline": baseline_summary,
         "structural_target": structural_summary,
+        "exit_policy_experiments": exit_variant_summaries,
+        "exit_policy_method": "Same confirmed entries replayed against alternative fixed-R targets, wider stops, and 15/30/45-minute time exits; stop-first same-bar rule; 5 bps slippage per side.",
         "chronological_validation": {
             "split_cutoff_session_date": str(split_cutoff),
             "method": "last 60 calendar days are out-of-sample; earlier observations are in-sample",
@@ -410,9 +426,15 @@ def run(output_dir="comparison-output"):
         "errors": errors,
     }
     pd.DataFrame(structural_all).to_csv(os.path.join(output_dir, "odr_full_universe_structural_trades.csv"), index=False)
+    variant_rows = []
+    for name, trades in variant_all.items():
+        for trade in trades:
+            variant_rows.append({"variant": name, **trade})
+    pd.DataFrame(variant_rows).to_csv(os.path.join(output_dir, "odr_full_universe_exit_variant_trades.csv"), index=False)
     pd.DataFrame([{
         **r["coverage"],
         "baseline_trades": len(r["baseline_trades"]),
+        "exit_variant_names": len(r.get("exit_variant_trades", {})),
         "structural_accepted": sum(t.get("accepted") for t in r["structural_trades"]),
         "structural_rejected": sum(not t.get("accepted") for t in r["structural_trades"]),
         "structural_targets": sum(t.get("status") == "TARGET_HIT" for t in r["structural_trades"]),
