@@ -457,8 +457,8 @@ def scan_odr_market(symbols, now=None):
 def format_odr_alert(obs, signal=None):
     """Compact user-facing ODR alert; only BUY and STRONG BUY are deliverable."""
     if signal not in ("BUY", "STRONG BUY"):
-        return "\n".join([
-    return "\\n".join([
+        return ""
+    return "\n".join([
         "🟢 " + signal,
         str(obs.get("symbol", "N/A")),
         "Entry: " + str(obs.get("entry_price")),
