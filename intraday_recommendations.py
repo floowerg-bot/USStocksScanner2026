@@ -570,8 +570,14 @@ def save_intraday_recommendations(
                 )
                 prior = cur.fetchone()
                 if prior:
-                    suppressed += 1
                     recommendation_ids.append(int(prior["id"]))
+                    if (
+                        prior.get("signal") == item["signal"]
+                        and prior.get("signal_at") == item["signal_at"]
+                    ):
+                        duplicates += 1
+                    else:
+                        suppressed += 1
                     continue
 
                 cur.execute(
