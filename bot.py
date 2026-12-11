@@ -1928,6 +1928,10 @@ def recommendation_keyboard(symbol):
 def send_recommendation_card(chat_id, item):
     symbol = item["symbol"]
     price = float(item["price"])
+    target_price = float(item.get("target_price") or price * 1.10)
+    stop_price = float(item.get("stop_price") or price * 0.95)
+    price_label_en = "Entry" if item.get("entry_from_record") else "Price"
+    price_label_ar = "الدخول" if item.get("entry_from_record") else "السعر"
 
     english = language_of(chat_id) == "en"
 
@@ -1937,9 +1941,9 @@ def send_recommendation_card(chat_id, item):
             f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - WATCH'}</b>\n"
             f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
             "━━━━━━━━━━━━━━\n"
-            f"💵 Price: ${price:.2f}\n"
-            f"🎯 Indicative target: ${price * 1.10:.2f}\n"
-            f"🛑 Indicative stop: ${price * 0.95:.2f}\n"
+            f"💵 {price_label_en}: ${price:.2f}\n"
+            f"🎯 Indicative target: ${target_price:.2f}\n"
+            f"🛑 Indicative stop: ${stop_price:.2f}\n"
             "━━━━━━━━━━━━━━\n"
             f"📊 Score: {item['score']}/100\n"
             f"📈 RSI: {item['rsi']:.1f}\n"
@@ -1955,9 +1959,9 @@ def send_recommendation_card(chat_id, item):
             f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - للمراقبة'}</b>\n"
             f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
             "━━━━━━━━━━━━━━\n"
-            f"💵 السعر: ${price:.2f}\n"
-            f"🎯 الهدف النظري: ${price * 1.10:.2f}\n"
-            f"🛑 وقف الخسارة النظري: ${price * 0.95:.2f}\n"
+            f"💵 {price_label_ar}: ${price:.2f}\n"
+            f"🎯 الهدف النظري: ${target_price:.2f}\n"
+            f"🛑 وقف الخسارة النظري: ${stop_price:.2f}\n"
             "━━━━━━━━━━━━━━\n"
             f"📊 التقييم: {item['score']}/100\n"
             f"📈 RSI: {item['rsi']:.1f}\n"
@@ -2083,10 +2087,14 @@ def scan_market():
             x for x in halal_strong
             if x["entry_allowed"]
         ]
+        validated_ready_count = 0
 
         for item in ready:
             now_ny = datetime.now(NY)
             if not is_nyse_trading_day(now_ny.date()):
+                item["entry_allowed"] = False
+                item["entry_quote_blocked"] = True
+                item["entry_block_reason"] = "MARKET_CLOSED"
                 logger.info("Entry blocked for %s: market holiday/weekend", item["symbol"])
                 continue
 
@@ -2097,6 +2105,9 @@ def scan_market():
             )
             quote_df = normalize_data(quote_df)
             if quote_df is None or quote_df.empty:
+                item["entry_allowed"] = False
+                item["entry_quote_blocked"] = True
+                item["entry_block_reason"] = "LIVE_QUOTE_UNAVAILABLE"
                 logger.info("Entry blocked for %s: live quote unavailable", item["symbol"])
                 continue
 
@@ -2107,6 +2118,9 @@ def scan_market():
                 max_gap_pct=0.015, max_age_minutes=10
             )
             if not quote_ok:
+                item["entry_allowed"] = False
+                item["entry_quote_blocked"] = True
+                item["entry_block_reason"] = quote_reason
                 logger.info(
                     "Entry blocked for %s: %s (gap=%s)",
                     item["symbol"], quote_reason, quote_gap
@@ -2139,9 +2153,22 @@ def scan_market():
                 "score": item.get("score", 0)
             })
 
+            if record:
+                # Telegram card levels must match the persisted virtual position.
+                # For an already-active symbol, retain its original entry/target/stop.
+                item["price"] = float(record.get("entry_price") or quote_price)
+                item["target_price"] = float(record.get("target_price") or item["price"] * 1.10)
+                item["stop_price"] = float(record.get("stop_price") or item["price"] * 0.95)
+                item["entry_from_record"] = True
+                validated_ready_count += 1
+            else:
+                item["entry_allowed"] = False
+                item["entry_quote_blocked"] = True
+                item["entry_block_reason"] = state
+
             logger.info(
-                "Recommendation %s: %s | live_entry=%.4f | reference_close=%.4f",
-                item["symbol"], state, quote_price, item["price"]
+                "Recommendation %s: %s | card_entry=%.4f | live_quote=%.4f | reference_close=%.4f",
+                item["symbol"], state, item["price"], quote_price, item.get("reference_close", item["price"])
             )
 
         # Important: also restores ALREADY_ACTIVE records.
@@ -2149,7 +2176,7 @@ def scan_market():
 
         waiting = [
             x for x in halal_strong + halal_medium
-            if not x["entry_allowed"]
+            if not x["entry_allowed"] or x.get("entry_quote_blocked")
         ]
 
         caution = [
@@ -2165,7 +2192,7 @@ def scan_market():
             f"⚠️ Failed downloads: {failed}\n\n"
             f"🟢 Strong BUY (AAOIFI): {len(halal_strong)}\n"
             f"🟡 Medium (AAOIFI): {len(halal_medium)}\n"
-            f"🎯 Entry Ready: {len(ready)}\n"
+            f"🎯 Entry Ready: {validated_ready_count}\n"
             f"🟡 RSI Caution: {len(caution)}\n"
             f"🟠 Waiting: {len(waiting)}\n\n"
             f"🕌 AAOIFI eligible: {len(halal_strong) + len(halal_medium)}\n"
