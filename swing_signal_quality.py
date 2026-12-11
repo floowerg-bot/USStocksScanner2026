@@ -67,6 +67,9 @@ def validate_entry_quote(reference_price, quote_price, quote_timestamp, now=None
         return False, "OUTSIDE_REGULAR_SESSION", None
     if timestamp.date() != now_ny.date():
         return False, "QUOTE_NOT_FROM_TODAY", None
+    quote_minute = timestamp.hour * 60 + timestamp.minute
+    if not (9 * 60 + 30 <= quote_minute < 16 * 60):
+        return False, "QUOTE_OUTSIDE_REGULAR_SESSION", None
     age = now_ny - timestamp
     if age < timedelta(seconds=-60) or age > timedelta(minutes=max_age_minutes):
         return False, "STALE_QUOTE", None
