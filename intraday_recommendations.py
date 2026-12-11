@@ -169,6 +169,14 @@ def initialize_intraday_recommendations():
         ALTER TABLE intraday_recommendations
         ADD COLUMN IF NOT EXISTS realized_return_pct NUMERIC(12, 6)
         """,
+        """
+        ALTER TABLE intraday_recommendations
+        ADD COLUMN IF NOT EXISTS signal_reasons TEXT NOT NULL DEFAULT '[]'
+        """,
+        """
+        ALTER TABLE intraday_recommendations
+        ADD COLUMN IF NOT EXISTS signal_context JSONB NOT NULL DEFAULT '{}'::jsonb
+        """,
 
         """
         CREATE UNIQUE INDEX IF NOT EXISTS
@@ -361,9 +369,30 @@ def _prepare_recommendation(item, timestamp):
     )
 
     risk_reasons = risk_check.get("reasons", [])
-
     if not isinstance(risk_reasons, list):
         risk_reasons = []
+
+    signal_reasons = item.get("reasons", [])
+    if not isinstance(signal_reasons, list):
+        signal_reasons = []
+
+    context_keys = (
+        "trend_15m", "trend_aligned", "breakout",
+        "near_resistance", "near_support",
+        "candle_confirmation", "volume_ratio", "rsi",
+        "entry_deviation_atr", "max_entry_deviation_atr",
+    )
+    signal_context = {
+        key: item.get(key)
+        for key in context_keys
+        if item.get(key) is not None
+    }
+    levels_context = {
+        key: levels.get(key)
+        for key in ("target_method", "target_resistance", "risk_reward", "atr")
+        if levels.get(key) is not None
+    }
+    signal_context["trade_levels"] = levels_context
 
     event_timestamp = timestamp
     entry_timing = item.get("entry_timing")
@@ -408,6 +437,15 @@ def _prepare_recommendation(item, timestamp):
             risk_reasons,
             ensure_ascii=False,
         ),
+        "signal_reasons": json.dumps(
+            signal_reasons,
+            ensure_ascii=False,
+        ),
+        "signal_context": json.dumps(
+            signal_context,
+            ensure_ascii=False,
+            allow_nan=False,
+        ),
     }
 
 
@@ -451,6 +489,7 @@ def save_intraday_recommendations(
 
     inserted = 0
     duplicates = 0
+    suppressed = 0
     recommendation_ids = []
 
     if not prepared:
@@ -479,13 +518,16 @@ def save_intraday_recommendations(
             risk_reasons,
             highest_price,
             lowest_price,
-            last_price
+            last_price,
+            signal_reasons,
+            signal_context
         )
         VALUES (
             %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s,
             %s, %s, %s, %s,
-            %s, %s, %s
+            %s, %s, %s,
+            %s, %s::jsonb
         )
         ON CONFLICT (
             account_scope,
@@ -503,6 +545,34 @@ def save_intraday_recommendations(
 
             for item in prepared:
                 observed_price = item["observed_price"]
+
+                # One entry attempt per symbol per NY session. The
+                # transaction-scoped advisory lock makes this safe across
+                # concurrent workers and different BUY classifications.
+                lock_key = (
+                    f"{account_scope}:{item['session_date'].isoformat()}:{item['symbol']}"
+                )
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (lock_key,),
+                )
+                cur.execute(
+                    """
+                    SELECT id, signal, status
+                    FROM intraday_recommendations
+                    WHERE account_scope = %s
+                      AND session_date = %s
+                      AND symbol = %s
+                    ORDER BY signal_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (account_scope, item["session_date"], item["symbol"]),
+                )
+                prior = cur.fetchone()
+                if prior:
+                    suppressed += 1
+                    recommendation_ids.append(int(prior["id"]))
+                    continue
 
                 cur.execute(
                     sql,
@@ -524,6 +594,8 @@ def save_intraday_recommendations(
                         observed_price,
                         observed_price,
                         observed_price,
+                        item["signal_reasons"],
+                        item["signal_context"],
                     ),
                 )
 
@@ -562,6 +634,7 @@ def save_intraday_recommendations(
         "success": True,
         "inserted": inserted,
         "duplicates": duplicates,
+        "suppressed_same_symbol_session": suppressed,
         "rejected": len(results) - len(prepared),
         "recommendation_ids": recommendation_ids,
     }
@@ -876,7 +949,7 @@ def update_intraday_recommendation_outcomes(
         limit=1000,
     )
 
-    updated = {"TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0, "observed": 0}
+    updated = {"TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0, "observed": 0, "gap_stop_fills": 0}
 
     with state._connect() as conn:
         with conn.cursor() as cur:
@@ -914,6 +987,10 @@ def update_intraday_recommendation_outcomes(
                     entry_low = low if entry_low is None else min(float(entry_low), low)
                     last_price = close
 
+                    bar_open = _positive_number(
+                        bar.get("open", bar.get("close")),
+                        "bar open",
+                    )
                     target_hit = high >= float(row["target_price"])
                     stop_hit = low <= float(row["stop_loss"])
 
@@ -921,6 +998,18 @@ def update_intraday_recommendation_outcomes(
                         # Conservative tie-break when both levels fall in one bar.
                         status = "STOP_HIT" if stop_hit else "TARGET_HIT"
                         hit_at = stamp
+                        if status == "STOP_HIT":
+                            # A sell-stop is not guaranteed to fill at its
+                            # trigger after a gap. Model the worse of the
+                            # opening price and stop; never assume stop fill
+                            # when the minute opens below it.
+                            modeled_exit = min(bar_open, float(row["stop_loss"]))
+                            if bar_open < float(row["stop_loss"]):
+                                updated["gap_stop_fills"] += 1
+                        else:
+                            # Conservative target accounting: credit only the
+                            # target level, not a favorable opening gap.
+                            modeled_exit = float(row["target_price"])
                         break
 
                 if status:
@@ -940,12 +1029,8 @@ def update_intraday_recommendation_outcomes(
                         """,
                         (
                             status, entry_high, entry_low, last_price,
-                            float(row["target_price"]) if status == "TARGET_HIT" else float(row["stop_loss"]),
-                            (
-                                (float(row["target_price"]) / float(row["entry_price"]) - 1.0) * 100.0
-                                if status == "TARGET_HIT"
-                                else (float(row["stop_loss"]) / float(row["entry_price"]) - 1.0) * 100.0
-                            ),
+                            modeled_exit,
+                            ((modeled_exit / float(row["entry_price"]) - 1.0) * 100.0),
                             status, hit_at, status, hit_at, row["id"],
                         ),
                     )
