@@ -27,6 +27,7 @@ from swing_signal_quality import (
     reject_sharp_selloff_rebound,
     location_score,
     validate_entry_quote,
+    recommendation_card_levels,
 )
 
 
@@ -2156,9 +2157,11 @@ def scan_market():
             if record:
                 # Telegram card levels must match the persisted virtual position.
                 # For an already-active symbol, retain its original entry/target/stop.
-                item["price"] = float(record.get("entry_price") or quote_price)
-                item["target_price"] = float(record.get("target_price") or item["price"] * 1.10)
-                item["stop_price"] = float(record.get("stop_price") or item["price"] * 0.95)
+                reference_close = float(item["price"])
+                levels = recommendation_card_levels(record, quote_price)
+                item["price"] = levels["entry_price"]
+                item["target_price"] = levels["target_price"]
+                item["stop_price"] = levels["stop_price"]
                 item["entry_from_record"] = True
                 validated_ready_count += 1
             else:
@@ -2168,7 +2171,7 @@ def scan_market():
 
             logger.info(
                 "Recommendation %s: %s | card_entry=%.4f | live_quote=%.4f | reference_close=%.4f",
-                item["symbol"], state, item["price"], quote_price, item.get("reference_close", item["price"])
+                item["symbol"], state, item["price"], quote_price, reference_close if record else item["price"]
             )
 
         # Important: also restores ALREADY_ACTIVE records.
