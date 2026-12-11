@@ -22,7 +22,7 @@ class SwingSignalQualityTests(unittest.TestCase):
         result = price_action_confirmation(
             close=[10, 10.2, 10.1, 10.3, 10.4, 10.5, 11.2],
             high=[10.3, 10.4, 10.3, 10.5, 10.6, 10.7, 11.3],
-            low=[9.8, 9.9, 9.7, 9.5, 9.6, 9.7, 10.8],
+            low=[9.8, 9.9, 9.7, 9.5, 9.6, 9.4, 10.8],
         )
         self.assertFalse(result["higher_low"])
         self.assertFalse(result["confirmed"])
