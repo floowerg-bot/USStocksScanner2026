@@ -22,7 +22,12 @@ import psycopg
 from psycopg.types.json import Jsonb
 from flask import Flask, request
 from recommendations import filter_recommendation_view
-from swing_signal_quality import price_action_confirmation, validate_entry_quote
+from swing_signal_quality import (
+    price_action_confirmation,
+    reject_sharp_selloff_rebound,
+    location_score,
+    validate_entry_quote,
+)
 
 
 # ==========================================================
@@ -1109,6 +1114,7 @@ def analyze_stock(symbol):
         resistance = float(high.iloc[-21:-1].max())
         support = float(low.iloc[-21:-1].min())
         price_action = price_action_confirmation(close, high, low)
+        rebound_guard = reject_sharp_selloff_rebound(close)
 
         if min(price, resistance, support) <= 0:
             return None
@@ -1143,19 +1149,9 @@ def analyze_stock(symbol):
                 else 0
             ),
 
-            # Being far below resistance is not momentum by itself.
-            # Location points are awarded only after confirmed price action.
-            "location": (
-                15 if price_action["confirmed"] and (
-                    price > resistance
-                    or (distance_resistance >= 0.03 and distance_ema <= 0.08)
-                )
-                else 8 if price_action["confirmed"] and (
-                    distance_resistance >= 0.015
-                    and distance_ema <= 0.12
-                )
-                else 0
-            ),
+            # Empty room below resistance is not a bullish signal.
+            # Location points require an actual resistance breakout.
+            "location": location_score(price, resistance, distance_ema),
 
             "breakout": (
                 10 if price > resistance and volume_ratio >= 1.20
@@ -1183,7 +1179,7 @@ def analyze_stock(symbol):
             and volume_ratio >= 0.80
             and not near_resistance
             and not extended
-            and price_action["confirmed"]
+            and not rebound_guard["blocked"]
         )
 
         signal = (
@@ -1228,7 +1224,8 @@ def analyze_stock(symbol):
 
             "near_resistance": near_resistance,
             "extended": extended,
-            "price_action": price_action
+            "price_action": price_action,
+            "rebound_guard": rebound_guard
         }
 
     except Exception:
@@ -2132,6 +2129,7 @@ def scan_market():
                     "resistance": item.get("resistance"),
                     "support": item.get("support"),
                     "price_action": item.get("price_action"),
+                    "rebound_guard": item.get("rebound_guard"),
                     "reference_candle_date": item.get("candle_date"),
                     "entry_gap_pct": quote_gap,
                 },
