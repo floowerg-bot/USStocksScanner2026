@@ -22,6 +22,12 @@ import psycopg
 from psycopg.types.json import Jsonb
 from flask import Flask, request
 from recommendations import filter_recommendation_view
+from swing_signal_quality import (
+    price_action_confirmation,
+    reject_sharp_selloff_rebound,
+    location_score,
+    validate_entry_quote,
+)
 
 
 # ==========================================================
@@ -311,6 +317,9 @@ def create_recommendation(data):
         "markets": data.get("markets", []),
         "sharia": "HALAL",
         "score": data.get("score", 0),
+        "analysis_snapshot": data.get("analysis_snapshot", {}),
+        "reference_close": data.get("reference_close"),
+        "entry_quote_timestamp": data.get("entry_quote_timestamp"),
         "entry_price": price,
         "target_price": round(price * 1.10, 2),
         "stop_price": round(price * 0.95, 2),
@@ -1104,6 +1113,8 @@ def analyze_stock(symbol):
 
         resistance = float(high.iloc[-21:-1].max())
         support = float(low.iloc[-21:-1].min())
+        price_action = price_action_confirmation(close, high, low)
+        rebound_guard = reject_sharp_selloff_rebound(close)
 
         if min(price, resistance, support) <= 0:
             return None
@@ -1138,17 +1149,9 @@ def analyze_stock(symbol):
                 else 0
             ),
 
-            "location": (
-                15 if (
-                    price > resistance
-                    or (distance_resistance >= 0.03 and distance_ema <= 0.08)
-                )
-                else 8 if (
-                    distance_resistance >= 0.015
-                    and distance_ema <= 0.12
-                )
-                else 0
-            ),
+            # Empty room below resistance is not a bullish signal.
+            # Location points require an actual resistance breakout.
+            "location": location_score(price, resistance, distance_ema),
 
             "breakout": (
                 10 if price > resistance and volume_ratio >= 1.20
@@ -1176,6 +1179,7 @@ def analyze_stock(symbol):
             and volume_ratio >= 0.80
             and not near_resistance
             and not extended
+            and not rebound_guard["blocked"]
         )
 
         signal = (
@@ -1188,6 +1192,7 @@ def analyze_stock(symbol):
         return {
             "symbol": symbol,
             "price": price,
+            "candle_date": str(pd.Timestamp(df.index[-1]).date()),
             "score": score,
             "signal": signal,
 
@@ -1218,7 +1223,9 @@ def analyze_stock(symbol):
             "macd_bullish": bullish,
 
             "near_resistance": near_resistance,
-            "extended": extended
+            "extended": extended,
+            "price_action": price_action,
+            "rebound_guard": rebound_guard
         }
 
     except Exception:
@@ -2078,10 +2085,54 @@ def scan_market():
         ]
 
         for item in ready:
+            now_ny = datetime.now(NY)
+            if not is_nyse_trading_day(now_ny.date()):
+                logger.info("Entry blocked for %s: market holiday/weekend", item["symbol"])
+                continue
+
+            # Daily indicators are based on the last completed candle. A new
+            # recommendation needs a fresh regular-session quote and a small gap.
+            quote_df = download_history(
+                item["symbol"], period="1d", interval="1m", auto_adjust=True
+            )
+            quote_df = normalize_data(quote_df)
+            if quote_df is None or quote_df.empty:
+                logger.info("Entry blocked for %s: live quote unavailable", item["symbol"])
+                continue
+
+            quote_timestamp = pd.Timestamp(quote_df.index[-1])
+            quote_price = float(quote_df["Close"].iloc[-1])
+            quote_ok, quote_reason, quote_gap = validate_entry_quote(
+                item["price"], quote_price, quote_timestamp, now=now_ny,
+                max_gap_pct=0.015, max_age_minutes=10
+            )
+            if not quote_ok:
+                logger.info(
+                    "Entry blocked for %s: %s (gap=%s)",
+                    item["symbol"], quote_reason, quote_gap
+                )
+                continue
 
             record, state = create_recommendation({
                 "symbol": item["symbol"],
-                "price": item["price"],
+                "price": quote_price,
+                "reference_close": item["price"],
+                "entry_quote_timestamp": quote_timestamp.isoformat(),
+                "analysis_snapshot": {
+                    "score": item.get("score"),
+                    "ema20": item.get("ema20"),
+                    "ema50": item.get("ema50"),
+                    "rsi": item.get("rsi"),
+                    "macd": item.get("macd"),
+                    "macd_signal": item.get("macd_signal"),
+                    "volume_ratio": item.get("volume_ratio"),
+                    "resistance": item.get("resistance"),
+                    "support": item.get("support"),
+                    "price_action": item.get("price_action"),
+                    "rebound_guard": item.get("rebound_guard"),
+                    "reference_candle_date": item.get("candle_date"),
+                    "entry_gap_pct": quote_gap,
+                },
                 "signal": "STRONG BUY",
                 "markets": item.get("markets", []),
                 "sharia": item.get("sharia"),
@@ -2089,9 +2140,8 @@ def scan_market():
             })
 
             logger.info(
-                "Recommendation %s: %s",
-                item["symbol"],
-                state
+                "Recommendation %s: %s | live_entry=%.4f | reference_close=%.4f",
+                item["symbol"], state, quote_price, item["price"]
             )
 
         # Important: also restores ALREADY_ACTIVE records.

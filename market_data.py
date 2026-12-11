@@ -26,8 +26,12 @@ def download_history(symbol, period="6mo", interval="1d", auto_adjust=True):
 
     with _LOCK:
         cached = _CACHE.get(key)
+        cache_ttl = (
+            60 if interval.endswith("m") and interval[:-1].isdigit()
+            else _CACHE_TTL_SECONDS
+        )
         if cached and now - cached["at"] < (
-            _CACHE_TTL_SECONDS if cached["data"] is not None else _EMPTY_TTL_SECONDS
+            cache_ttl if cached["data"] is not None else _EMPTY_TTL_SECONDS
         ):
             data = cached["data"]
             return deepcopy(data) if data is not None else None
