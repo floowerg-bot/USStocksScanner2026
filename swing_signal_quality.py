@@ -79,3 +79,46 @@ def validate_entry_quote(reference_price, quote_price, quote_timestamp, now=None
         return False, "OPENING_GAP_TOO_LARGE", gap_pct
 
     return True, "OK", gap_pct
+
+
+
+def reject_sharp_selloff_rebound(close, selloff_pct=0.06, rebound_pct=0.03):
+    """Reject a one-session bounce immediately after a sharp prior-session selloff."""
+    if len(close) < 3:
+        return {
+            "blocked": False,
+            "prior_day_return": None,
+            "rebound_return": None,
+            "reason": "INSUFFICIENT_HISTORY",
+        }
+
+    values = [float(value) for value in close[-3:]]
+    if min(values) <= 0:
+        return {
+            "blocked": False,
+            "prior_day_return": None,
+            "rebound_return": None,
+            "reason": "INVALID_PRICE",
+        }
+
+    prior_day_return = (values[-2] - values[-3]) / values[-3]
+    rebound_return = (values[-1] - values[-2]) / values[-2]
+    blocked = prior_day_return <= -abs(selloff_pct) and rebound_return >= abs(rebound_pct)
+
+    return {
+        "blocked": bool(blocked),
+        "prior_day_return": prior_day_return,
+        "rebound_return": rebound_return,
+        "reason": "SHARP_SELLOFF_ONE_DAY_REBOUND" if blocked else "OK",
+    }
+
+
+def location_score(price, resistance, distance_ema):
+    """Award location points only for a confirmed resistance breakout, not empty room below it."""
+    try:
+        price = float(price)
+        resistance = float(resistance)
+        distance_ema = float(distance_ema)
+    except (TypeError, ValueError):
+        return 0
+    return 15 if price > resistance and distance_ema <= 0.08 else 0
