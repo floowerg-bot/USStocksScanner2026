@@ -8,6 +8,7 @@ from swing_signal_quality import (
     reject_sharp_selloff_rebound,
     location_score,
     validate_entry_quote,
+    recommendation_card_levels,
 )
 
 NY = ZoneInfo("America/New_York")
