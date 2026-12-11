@@ -1196,6 +1196,7 @@ def analyze_stock(symbol):
         return {
             "symbol": symbol,
             "price": price,
+            "candle_date": str(pd.Timestamp(df.index[-1]).date()),
             "score": score,
             "signal": signal,
 
@@ -2131,7 +2132,7 @@ def scan_market():
                     "resistance": item.get("resistance"),
                     "support": item.get("support"),
                     "price_action": item.get("price_action"),
-                    "reference_candle_date": str(pd.Timestamp(item.get("date", quote_timestamp)).date()),
+                    "reference_candle_date": item.get("candle_date"),
                     "entry_gap_pct": quote_gap,
                 },
                 "signal": "STRONG BUY",
