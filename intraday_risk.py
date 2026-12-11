@@ -460,34 +460,22 @@ def calculate_trade_levels(
                 nearest_resistance = None
 
         if target_method == "FIXED_RISK_REWARD":
-            # The fallback is intentionally variable, not a fixed
-            # percentage. Stronger confirmation earns a wider projection.
-            momentum_rr = MIN_RISK_REWARD
-
-            if trend_aligned is True:
-                momentum_rr += 0.50
-
-            volume_value = _number(volume_ratio)
-            if volume_value is not None:
-                if volume_value >= 1.50:
-                    momentum_rr += 0.50
-                elif volume_value >= 1.20:
-                    momentum_rr += 0.25
-
-            if breakout is True:
-                momentum_rr += 0.50
-
-            rsi_value = _number(rsi)
-            if rsi_value is not None and 55.0 <= rsi_value <= 68.0:
-                momentum_rr += 0.25
-
-            effective_rr = min(4.0, momentum_rr)
-            raw_target = (
-                rounded_entry + risk_per_share * effective_rr
-                if direction == "BUY"
-                else rounded_entry - risk_per_share * effective_rr
-            )
-            target_method = "ATR_MOMENTUM_PROJECTION"
+            # Dynamic targets must use a real 15m structural level.
+            # Never manufacture an R-multiple target when resistance/support
+            # is missing or outside the allowed reward/risk range.
+            return {
+                "valid": False,
+                "reason": (
+                    "No valid structural 15m target within the allowed "
+                    "reward/risk range; recommendation blocked"
+                ),
+                "target_method": "NO_STRUCTURAL_TARGET",
+                "nearest_resistance": (
+                    _round_price(nearest_resistance)
+                    if nearest_resistance is not None
+                    else None
+                ),
+            }
     else:
         raw_target = (
             rounded_entry + risk_per_share * rr
