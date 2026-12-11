@@ -29,3 +29,6 @@ jobs:
 
       - name: Run recommendation unit tests
         run: python -m unittest -v test_recommendations
+
+      - name: Run Swing signal quality regression tests
+        run: python -m unittest -v test_swing_signal_quality
