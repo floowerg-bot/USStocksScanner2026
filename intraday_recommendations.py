@@ -570,13 +570,15 @@ def save_intraday_recommendations(
                 )
                 prior = cur.fetchone()
                 if prior:
-                    recommendation_ids.append(int(prior["id"]))
                     if (
                         prior.get("signal") == item["signal"]
                         and prior.get("signal_at") == item["signal_at"]
                     ):
                         duplicates += 1
+                        recommendation_ids.append(int(prior["id"]))
                     else:
+                        # Do not return the prior ID: downstream delivery
+                        # must not resend a card for a suppressed re-entry.
                         suppressed += 1
                     continue
 
