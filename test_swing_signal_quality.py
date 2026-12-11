@@ -66,6 +66,23 @@ class SwingSignalQualityTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(reason, "STALE_QUOTE")
 
+
+    def test_rejects_premarket_quote_even_after_open(self):
+        now = datetime(2026, 12, 11, 9, 30, tzinfo=NY)
+        ok, reason, _ = validate_entry_quote(
+            100, 100, datetime(2026, 12, 11, 9, 29, tzinfo=NY), now
+        )
+        self.assertFalse(ok)
+        self.assertEqual(reason, "QUOTE_OUTSIDE_REGULAR_SESSION")
+
+    def test_accepts_quote_from_regular_session_at_open(self):
+        now = datetime(2026, 12, 11, 9, 31, tzinfo=NY)
+        ok, reason, _ = validate_entry_quote(
+            100, 100.5, datetime(2026, 12, 11, 9, 30, tzinfo=NY), now
+        )
+        self.assertTrue(ok)
+        self.assertEqual(reason, "OK")
+
     def test_rejects_quote_outside_regular_session(self):
         now = datetime(2026, 12, 11, 8, 0, tzinfo=NY)
         ok, reason, _ = validate_entry_quote(
