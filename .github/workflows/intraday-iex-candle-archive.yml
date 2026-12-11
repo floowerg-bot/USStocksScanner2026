@@ -1,0 +1,79 @@
+name: Isolated Intraday IEX Candle Archive
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Start date (YYYY-MM-DD, New York)"
+        required: true
+        type: string
+      end_date:
+        description: "Inclusive end date (YYYY-MM-DD, New York)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-intraday-iex-candle-archive
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    name: Archive IEX 5m and 15m candles to isolated Neon
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ARCHIVE_DATABASE_URL: ${{ secrets.ARCHIVE_DATABASE_URL }}
+      ARCHIVE_ENV: intraday-candle-archive-test
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Check out isolated archive branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/intraday-iex-archive-dispatch-v1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install archive dependencies
+        run: python -m pip install --upgrade pip requests "psycopg[binary]"
+
+      - name: Validate inputs and required secrets
+        env:
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+        run: |
+          python - <<'PY'
+          import os
+          from datetime import date
+          for name in ("ALPACA_API_KEY", "ALPACA_SECRET_KEY", "ARCHIVE_DATABASE_URL"):
+              if not os.environ.get(name):
+                  raise SystemExit(f"Missing required GitHub Actions secret: {name}")
+          if os.environ.get("ARCHIVE_ENV") != "intraday-candle-archive-test":
+              raise SystemExit("Archive environment label mismatch")
+          start = date.fromisoformat(os.environ["START_DATE"])
+          end = date.fromisoformat(os.environ["END_DATE"])
+          if end < start:
+              raise SystemExit("End date must be on or after start date")
+          dsn = os.environ["ARCHIVE_DATABASE_URL"].lower()
+          if "production" in dsn or "intraday-engine" in dsn:
+              raise SystemExit("Production-looking Neon URL rejected")
+          print(f"Validated archive window: {start} through {end} (inclusive)")
+          PY
+
+      - name: Download IEX 5m and 15m bars
+        env:
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+        run: |
+          python scripts/archive_alpaca_iex_bars.py \
+            --start "$START_DATE" \
+            --end "$END_DATE" \
+            --confirm-isolated-archive
