@@ -544,7 +544,7 @@ class TestTradeLevels(unittest.TestCase):
             "BUY",
             100,
             2,
-            target_candidates=[125],
+            target_candidates=[140],
             dynamic_target=True,
         )
 
