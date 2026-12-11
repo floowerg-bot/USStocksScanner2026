@@ -108,6 +108,33 @@ class SwingSignalQualityTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(reason, "OK")
 
+
+    def test_ibm_opening_price_is_within_entry_gap_limit(self):
+        now = datetime(2026, 12, 1, 9, 31, tzinfo=NY)
+        ok, reason, gap = validate_entry_quote(
+            245.24, 244.11, datetime(2026, 12, 1, 9, 30, tzinfo=NY), now
+        )
+        self.assertTrue(ok)
+        self.assertEqual(reason, "OK")
+        self.assertAlmostEqual(gap, 1.13 / 245.24)
+
+    def test_crwd_opening_gap_is_rejected(self):
+        now = datetime(2026, 12, 9, 9, 31, tzinfo=NY)
+        ok, reason, gap = validate_entry_quote(
+            257.23, 247.88, datetime(2026, 12, 9, 9, 30, tzinfo=NY), now
+        )
+        self.assertFalse(ok)
+        self.assertEqual(reason, "OPENING_GAP_TOO_LARGE")
+        self.assertAlmostEqual(gap, 9.35 / 257.23)
+
+    def test_rejects_after_hours_manual_scan_clock(self):
+        now = datetime(2026, 12, 8, 16, 16, tzinfo=NY)
+        ok, reason, _ = validate_entry_quote(
+            257.23, 257.23, datetime(2026, 12, 8, 16, 0, tzinfo=NY), now
+        )
+        self.assertFalse(ok)
+        self.assertEqual(reason, "OUTSIDE_REGULAR_SESSION")
+
     def test_rejects_quote_outside_regular_session(self):
         now = datetime(2026, 12, 11, 8, 0, tzinfo=NY)
         ok, reason, _ = validate_entry_quote(
