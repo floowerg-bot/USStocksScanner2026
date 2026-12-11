@@ -3,7 +3,12 @@ import unittest
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from swing_signal_quality import price_action_confirmation, validate_entry_quote
+from swing_signal_quality import (
+    price_action_confirmation,
+    reject_sharp_selloff_rebound,
+    location_score,
+    validate_entry_quote,
+)
 
 NY = ZoneInfo("America/New_York")
 
@@ -40,6 +45,26 @@ class SwingSignalQualityTests(unittest.TestCase):
 
     def test_rejects_insufficient_history(self):
         self.assertFalse(price_action_confirmation([1] * 6, [1] * 6, [1] * 6)["confirmed"])
+
+
+    def test_blocks_crwd_sharp_selloff_then_one_day_bounce(self):
+        result = reject_sharp_selloff_rebound([267.31, 245.47, 257.23])
+        self.assertTrue(result["blocked"])
+        self.assertEqual(result["reason"], "SHARP_SELLOFF_ONE_DAY_REBOUND")
+        self.assertAlmostEqual(result["prior_day_return"], -0.0817, places=3)
+        self.assertAlmostEqual(result["rebound_return"], 0.0479, places=3)
+
+    def test_does_not_block_ibm_without_sharp_selloff_bounce(self):
+        result = reject_sharp_selloff_rebound([243.47, 248.08, 245.24])
+        self.assertFalse(result["blocked"])
+        self.assertEqual(result["reason"], "OK")
+
+    def test_no_location_points_for_empty_room_below_resistance(self):
+        self.assertEqual(location_score(257.23, 278.37, 0.04), 0)
+
+    def test_location_points_require_real_resistance_breakout(self):
+        self.assertEqual(location_score(250, 248, 0.05), 15)
+        self.assertEqual(location_score(250, 248, 0.10), 0)
 
     def test_accepts_fresh_quote_with_small_gap(self):
         now = datetime(2026, 12, 11, 10, 0, tzinfo=NY)
