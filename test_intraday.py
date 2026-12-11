@@ -470,6 +470,32 @@ class TestTradeLevels(unittest.TestCase):
             2.0,
         )
 
+    def test_dynamic_target_rejects_no_structural_level_even_with_strong_momentum(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            100,
+            2,
+            target_candidates=[],
+            dynamic_target=True,
+            trend_aligned=True,
+            volume_ratio=2.0,
+            breakout=True,
+            rsi=62,
+        )
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["target_method"], "NO_STRUCTURAL_TARGET")
+
+    def test_dynamic_target_rejects_structural_level_beyond_max_rr(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            100,
+            2,
+            target_candidates=[140],
+            dynamic_target=True,
+        )
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["target_method"], "NO_STRUCTURAL_TARGET")
+
     def test_dynamic_target_uses_nearest_overhead_resistance(self):
         result = risk.calculate_trade_levels(
             "BUY",
@@ -522,7 +548,7 @@ class TestTradeLevels(unittest.TestCase):
         self.assertFalse(result["valid"])
         self.assertIn("inside the minimum 2:1", result["reason"])
 
-    def test_dynamic_target_uses_momentum_projection_without_resistance(self):
+    def test_dynamic_target_requires_real_structural_resistance(self):
         result = risk.calculate_trade_levels(
             "BUY",
             100,
@@ -535,34 +561,21 @@ class TestTradeLevels(unittest.TestCase):
             rsi=62,
         )
 
-        self.assertTrue(result["valid"], result)
-        self.assertEqual(
-            result["target_method"],
-            "ATR_MOMENTUM_PROJECTION",
-        )
-        self.assertGreaterEqual(result["risk_reward"], 3.7)
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["target_method"], "NO_STRUCTURAL_TARGET")
+        self.assertIn("No valid structural 15m target", result["reason"])
 
-    def test_dynamic_target_varies_with_momentum_strength(self):
-        weak = risk.calculate_trade_levels(
-            "BUY", 100, 2,
+    def test_dynamic_target_blocks_resistance_beyond_maximum_risk_reward(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            100,
+            2,
+            target_candidates=[140],
             dynamic_target=True,
-            trend_aligned=True,
-            volume_ratio=0.9,
-            breakout=False,
-            rsi=50,
-        )
-        strong = risk.calculate_trade_levels(
-            "BUY", 100, 2,
-            dynamic_target=True,
-            trend_aligned=True,
-            volume_ratio=1.8,
-            breakout=True,
-            rsi=62,
         )
 
-        self.assertTrue(weak["valid"], weak)
-        self.assertTrue(strong["valid"], strong)
-        self.assertGreater(strong["risk_reward"], weak["risk_reward"])
+        self.assertFalse(result["valid"])
+        self.assertIn("No valid structural 15m target", result["reason"])
 
     def test_real_csco_rounding_regression(self):
         result = risk.calculate_trade_levels(

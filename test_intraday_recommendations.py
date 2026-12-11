@@ -87,10 +87,26 @@ class FakeCursor:
                     "signal": signal,
                     "signal_at": signal_at,
                     "status": "ACTIVE",
+                    "signal": signal,
+                    "signal_at": signal_at,
+                    "session_date": session_date,
                 }
 
                 self.database.rows.append(row)
                 self.database.current_row = row
+
+        elif normalized.startswith("SELECT pg_advisory_xact_lock"):
+            self.database.current_row = None
+
+        elif normalized.startswith("SELECT id, signal, status FROM intraday_recommendations"):
+            account_scope, session_date, symbol = self.last_params
+            matches = [
+                row for row in self.database.rows
+                if row.get("account_scope") == account_scope
+                and row.get("session_date") == session_date
+                and row.get("symbol") == symbol
+            ]
+            self.database.current_row = matches[-1] if matches else None
 
         elif normalized.startswith("SELECT * FROM intraday_recommendations"):
             account_scope = self.last_params[0]
@@ -341,6 +357,19 @@ class TestIntradayRecommendations(unittest.TestCase):
         self.assertIsNotNone(prepared)
         self.assertFalse(prepared["risk_approved"])
 
+    def test_persists_signal_reasons_and_context_for_audit(self):
+        item = self.valid_recommendation()
+        item["reasons"] = ["15m bullish trend", "Price above session VWAP"]
+        item["breakout"] = True
+        item["trend_aligned"] = True
+        item["trade_levels"]["target_method"] = "NEAREST_15M_SWING_RESISTANCE"
+        item["trade_levels"]["target_resistance"] = 256.0
+        prepared = recommendations._prepare_recommendation(item, self.timestamp)
+
+        self.assertIn("15m bullish trend", prepared["signal_reasons"])
+        self.assertIn('"breakout": true', prepared["signal_context"])
+        self.assertIn("NEAREST_15M_SWING_RESISTANCE", prepared["signal_context"])
+
     def test_preserves_risk_approval(self):
         item = self.valid_recommendation()
 
@@ -432,12 +461,10 @@ class TestIntradayRecommendations(unittest.TestCase):
         )
 
         self.assertEqual(first["inserted"], 1)
-        self.assertEqual(later["inserted"], 1)
-        self.assertEqual(len(self.database.rows), 2)
-        self.assertNotEqual(
-            self.database.rows[0]["signal_at"],
-            self.database.rows[1]["signal_at"],
-        )
+        self.assertEqual(later["inserted"], 0)
+        self.assertEqual(later["suppressed_same_symbol_session"], 1)
+        self.assertEqual(later["recommendation_ids"], [])
+        self.assertEqual(len(self.database.rows), 1)
 
     def test_signal_at_uses_confirmed_entry_candle_close(self):
         item = self.valid_recommendation()
@@ -484,17 +511,15 @@ class TestIntradayRecommendations(unittest.TestCase):
             scan_timestamp=self.timestamp,
         )
 
-        self.assertEqual(result["inserted"], 2)
+        self.assertEqual(result["inserted"], 1)
+        self.assertEqual(result["suppressed_same_symbol_session"], 1)
 
         signals = {
             row["signal"]
             for row in self.database.rows
         }
 
-        self.assertEqual(
-            signals,
-            {"BUY", "STRONG BUY"},
-        )
+        self.assertEqual(signals, {"BUY"})
 
     def test_rejects_invalid_results_container(self):
         with self.assertRaises(ValueError):
@@ -633,6 +658,23 @@ class TestIntradayRecommendationOutcomes(unittest.TestCase):
 
         self.assertEqual(result["STOP_HIT"], 1)
         self.assertEqual(result["TARGET_HIT"], 0)
+
+    @patch.object(recommendations, "get_intraday_recommendations")
+    def test_stop_gap_uses_worse_opening_price_not_stop_trigger(self, mock_get):
+        mock_get.return_value = [self.row]
+        recommendations.update_intraday_recommendation_outcomes({
+            "AAPL": [{
+                "timestamp": datetime.fromisoformat("2026-12-03T11:01:00-05:00"),
+                "open": 246.0,
+                "high": 248.0,
+                "low": 245.5,
+                "close": 246.5,
+            }]
+        }, session_date=date(2026, 12, 3))
+
+        update_params = self.database.last_params
+        self.assertEqual(update_params[4], 246.0)
+        self.assertLess(update_params[4], self.row["stop_loss"])
 
     @patch.object(recommendations, "get_intraday_recommendations")
     def test_expire_only_symbols_that_were_successfully_checked(self, mock_get):
