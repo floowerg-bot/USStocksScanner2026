@@ -95,6 +95,19 @@ class FakeCursor:
                 self.database.rows.append(row)
                 self.database.current_row = row
 
+        elif normalized.startswith("SELECT pg_advisory_xact_lock"):
+            self.database.current_row = None
+
+        elif normalized.startswith("SELECT id, signal, status FROM intraday_recommendations"):
+            account_scope, session_date, symbol = self.last_params
+            matches = [
+                row for row in self.database.rows
+                if row.get("account_scope") == account_scope
+                and row.get("session_date") == session_date
+                and row.get("symbol") == symbol
+            ]
+            self.database.current_row = matches[-1] if matches else None
+
         elif normalized.startswith("SELECT * FROM intraday_recommendations"):
             account_scope = self.last_params[0]
             self.database.current_row = [
