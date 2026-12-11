@@ -505,10 +505,7 @@ class TestIntradayRecommendations(unittest.TestCase):
             for row in self.database.rows
         }
 
-        self.assertEqual(
-            signals,
-            {"BUY", "STRONG BUY"},
-        )
+        self.assertEqual(signals, {"BUY"})
 
     def test_rejects_invalid_results_container(self):
         with self.assertRaises(ValueError):
