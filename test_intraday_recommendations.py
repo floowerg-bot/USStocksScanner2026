@@ -357,6 +357,19 @@ class TestIntradayRecommendations(unittest.TestCase):
         self.assertIsNotNone(prepared)
         self.assertFalse(prepared["risk_approved"])
 
+    def test_persists_signal_reasons_and_context_for_audit(self):
+        item = self.valid_recommendation()
+        item["reasons"] = ["15m bullish trend", "Price above session VWAP"]
+        item["breakout"] = True
+        item["trend_aligned"] = True
+        item["trade_levels"]["target_method"] = "NEAREST_15M_SWING_RESISTANCE"
+        item["trade_levels"]["target_resistance"] = 256.0
+        prepared = recommendations._prepare_recommendation(item, self.timestamp)
+
+        self.assertIn("15m bullish trend", prepared["signal_reasons"])
+        self.assertIn('"breakout": true', prepared["signal_context"])
+        self.assertIn("NEAREST_15M_SWING_RESISTANCE", prepared["signal_context"])
+
     def test_preserves_risk_approval(self):
         item = self.valid_recommendation()
 
@@ -450,6 +463,7 @@ class TestIntradayRecommendations(unittest.TestCase):
         self.assertEqual(first["inserted"], 1)
         self.assertEqual(later["inserted"], 0)
         self.assertEqual(later["suppressed_same_symbol_session"], 1)
+        self.assertEqual(later["recommendation_ids"], [])
         self.assertEqual(len(self.database.rows), 1)
 
     def test_signal_at_uses_confirmed_entry_candle_close(self):
