@@ -1,3 +1,4 @@
+"""Regression tests for the experimental Swing signal-quality gates."""
 import unittest
 from datetime import datetime
 from zoneinfo import ZoneInfo
