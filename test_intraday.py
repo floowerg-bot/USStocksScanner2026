@@ -470,6 +470,32 @@ class TestTradeLevels(unittest.TestCase):
             2.0,
         )
 
+    def test_dynamic_target_rejects_no_structural_level_even_with_strong_momentum(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            100,
+            2,
+            target_candidates=[],
+            dynamic_target=True,
+            trend_aligned=True,
+            volume_ratio=2.0,
+            breakout=True,
+            rsi=62,
+        )
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["target_method"], "NO_STRUCTURAL_TARGET")
+
+    def test_dynamic_target_rejects_structural_level_beyond_max_rr(self):
+        result = risk.calculate_trade_levels(
+            "BUY",
+            100,
+            2,
+            target_candidates=[140],
+            dynamic_target=True,
+        )
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["target_method"], "NO_STRUCTURAL_TARGET")
+
     def test_dynamic_target_uses_nearest_overhead_resistance(self):
         result = risk.calculate_trade_levels(
             "BUY",
