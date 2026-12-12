@@ -3,6 +3,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from unittest.mock import patch, Mock
 import intraday_odr as odr
+from test_odr_market_universe import ODRMarketUniverseTests
 
 NY=ZoneInfo("America/New_York")
 

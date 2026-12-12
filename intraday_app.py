@@ -59,6 +59,8 @@ from intraday_report_archive import (
     get_report_archive,
 )
 
+from intraday_universe import get_odr_market_symbols
+
 from intraday_engine import (
     scan_watchlist,
     capture_intraday_session_start,
@@ -1682,8 +1684,18 @@ def run_odr_scan(source="scheduled"):
 
     try:
         logger.info("Starting independent ODR scan: %s", source)
-        result = scan_odr_market(DEFAULT_SYMBOLS)
+        symbols = get_odr_market_symbols()
+        result = scan_odr_market(symbols)
         result["outcome_monitor"] = monitor_odr_outcomes()
+        if not result.get("success", False) or result.get("errors"):
+            suppressed = len(result.get("alerts", []))
+            result["alerts_suppressed_due_to_incomplete_scan"] = suppressed
+            result["alerts"] = []
+            logger.error(
+                "ODR Telegram delivery suppressed because the full-universe scan was incomplete: %s",
+                {"requested": result.get("requested_symbols"), "scanned": result.get("scanned"),
+                 "failed": result.get("failed"), "suppressed_alerts": suppressed},
+            )
         for alert in result.get("alerts", []):
             signal = odr_user_alert_signal(alert)
             if signal is None:
