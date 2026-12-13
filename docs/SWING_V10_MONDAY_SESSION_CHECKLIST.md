@@ -76,3 +76,18 @@ Current isolated branch head: `3ef64d1d722b2e3f8a44e34a1b983df867431310`; produc
 - Added tests for empty-provider gap reporting and pre-recommendation candle rejection. Expected closeout unit count is now 16, but **no CI run has yet been returned for this latest head**. The latest verified pass remains the 14-test run above, on the earlier head.
 - The read-only Neon audit remains: closeout outbox, delivery, and watermark tables exist and each has zero rows on the isolated branch. No data was written in the audit.
 - The latest branch still requires CI verification before the new safeguards are considered passed.
+
+## Verified follow-up — 2026-12-14 (latest isolated head)
+- Latest isolated branch head: `8c08e730ab5b854b92bf1e8024041bc1a3d011da`.
+- **All four GitHub Actions workflows passed on this latest head**:
+  - [Swing isolated closeout tests — run 49166037775](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49166037775): success; log confirms **16 tests** ran and passed, including empty-provider data-gap reporting and the pre-recommendation candle boundary.
+  - [Swing recommendations tests — run 49166037722](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49166037722): success.
+  - [Swing Scan Schedule Tests — run 49166037751](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49166037751): success.
+  - [Swing Security Maintenance Checks — run 49166037754](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49166037754): success.
+- Read-only Neon schema audit on isolated branch `br-falling-queen-argxwouu` confirmed:
+  - The outbox, recipient delivery, and scan-watermark tables exist with the expected timestamp, state, and payload columns.
+  - State CHECK constraints restrict delivery/outbox values to PENDING/SENDING/SENT/UNKNOWN/FAILED; event types are TARGET/STOP/AMBIGUOUS.
+  - Unique indexes enforce one terminal event per recommendation, one delivery per event/recipient, and one watermark per recommendation.
+  - The three Swing closeout tables still contain zero rows; this audit performed no writes.
+- **Important limit:** passing 16 unit tests plus a read-only schema audit is not a real Neon transaction/replay test, not a Render process restart, and not proof of actual Telegram delivery or market-session latency.
+- Production remains unchanged. PR #94 remains open and draft; no merge/deploy, no test Telegram message, and no paid resource.
