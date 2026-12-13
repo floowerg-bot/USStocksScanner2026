@@ -32,8 +32,8 @@ def completed_bar_close(bar_open: datetime, now: datetime, interval: timedelta =
 
 
 def alert_event_key(recommendation_id: str, symbol: str, event_type: str, bar_close: datetime) -> str:
-    if event_type not in {"TARGET", "STOP"}:
-        raise ValueError("event_type must be TARGET or STOP")
+    if event_type not in {"TARGET", "STOP", "AMBIGUOUS"}:
+        raise ValueError("event_type must be TARGET, STOP, or AMBIGUOUS")
     close_utc = _aware_utc(bar_close).isoformat(timespec="seconds")
     raw = "|".join((str(recommendation_id), symbol.upper(), event_type, close_utc))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
