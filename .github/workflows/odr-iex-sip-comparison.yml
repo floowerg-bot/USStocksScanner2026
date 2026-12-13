@@ -29,7 +29,7 @@ jobs:
       - name: Check out pinned ODR engine (read-only source)
         uses: actions/checkout@v4
         with:
-          ref: intraday-production
+          ref: 35a6b801e33d28ad45be469db7c5c2155c8eecba
           path: odr_engine
 
       - name: Set up Python
