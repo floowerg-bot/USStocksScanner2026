@@ -76,6 +76,102 @@ class FakeRecommendationCursor:
         return self.result
 
 
+class FakeBotStateDatabase:
+    """Shared Neon-like JSONB store used to simulate a fresh process cache."""
+    def __init__(self):
+        self.states = {}
+
+    def connect(self):
+        return FakeBotStateConnection(self)
+
+
+class FakeBotStateConnection:
+    def __init__(self, database):
+        self.database = database
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def cursor(self):
+        return FakeBotStateCursor(self.database)
+
+
+class FakeBotStateCursor:
+    def __init__(self, database):
+        self.database = database
+        self.rows = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def execute(self, query, params=None):
+        sql = " ".join(query.split())
+        params = params or ()
+        if sql.startswith("CREATE TABLE IF NOT EXISTS bot_state"):
+            return
+        if sql.startswith("SELECT state_key, state_data FROM bot_state"):
+            self.rows = list(self.database.states.items())
+            return
+        if sql.startswith("INSERT INTO bot_state"):
+            key, value = params[:2]
+            self.database.states[str(key)] = value.obj if hasattr(value, "obj") else value
+            return
+        raise AssertionError(f"Unexpected bot_state SQL: {sql}")
+
+    def fetchall(self):
+        return self.rows
+
+
+class SwingRestartPersistenceTests(unittest.TestCase):
+    def test_watchlist_survives_fresh_state_cache_reload(self):
+        database = FakeBotStateDatabase()
+        with (
+            patch.object(bot, "db_connect", side_effect=database.connect),
+            patch.object(bot, "STATE_CACHE", None),
+            patch.object(bot, "watchlists", {}),
+        ):
+            self.assertTrue(bot.add_to_watchlist("test-chat", "AAPL"))
+            self.assertEqual(database.states[bot.WATCHLIST_FILE], {"test-chat": ["AAPL"]})
+
+            # Simulate a new process: discard module cache and reconstruct Watchlist from Neon.
+            bot.STATE_CACHE = None
+            bot.watchlists = bot.load_json(bot.WATCHLIST_FILE, {})
+            self.assertEqual(bot.get_watchlist("test-chat"), ["AAPL"])
+
+    def test_webhook_still_processes_and_persists_chat_after_state_reload(self):
+        database = FakeBotStateDatabase()
+        with (
+            patch.object(bot, "db_connect", side_effect=database.connect),
+            patch.object(bot, "STATE_CACHE", None),
+            patch.object(bot, "chat_ids", []),
+            patch.object(bot, "user_languages", {}),
+            patch.object(bot, "TELEGRAM_WEBHOOK_SECRET", "test-secret"),
+            patch.object(bot, "send_message"),
+        ):
+            # Simulate startup after restart, before receiving the first update.
+            bot.STATE_CACHE = None
+            bot.chat_ids = bot.load_json(bot.CHAT_FILE, [])
+            client = bot.app.test_client()
+            response = client.post(
+                "/webhook",
+                json={"update_id": 991, "message": {"chat": {"id": 987654}, "text": "/start"}},
+                headers={"X-Telegram-Bot-Api-Secret-Token": "test-secret"},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(database.states[bot.CHAT_FILE], ["987654"])
+
+            # Simulate another restart and confirm persisted chat state is restored.
+            bot.STATE_CACHE = None
+            bot.chat_ids = bot.load_json(bot.CHAT_FILE, [])
+            self.assertIn("987654", bot.chat_ids)
+
+
 class ProductionScannerTests(unittest.TestCase):
     def test_production_analysis_uses_shared_data_provider(self):
         dates = pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=90)

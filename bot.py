@@ -17,6 +17,11 @@ import requests
 import pandas as pd
 import yfinance as yf
 from market_data import download_history
+from swing_closeout_monitor import (
+    scan_active_recommendations,
+    dispatch_pending_deliveries,
+    mark_orphaned_deliveries_unknown,
+)
 import psycopg
 
 from psycopg.types.json import Jsonb
@@ -79,6 +84,9 @@ NY = ZoneInfo("America/New_York")
 scan_lock = threading.Lock()
 database_lock = threading.RLock()
 scheduler_started = False
+closeout_scan_lock = threading.Lock()
+closeout_recovery_done = False
+SWING_CLOSEOUT_ENABLED = os.getenv("SWING_CLOSEOUT_ENABLED", "false").strip().lower() == "true"
 
 
 # ==========================================================
@@ -3665,6 +3673,62 @@ def is_time_due(now, hour, minute):
     return now.hour > hour or (now.hour == hour and now.minute >= minute)
 
 
+def send_closeout_message(chat_id, message):
+    """Closeout Telegram request has a strict 10-second acceptance timeout."""
+    if not TELEGRAM_TOKEN:
+        return None
+    try:
+        response = requests.post(
+            f"{TELEGRAM_API}/sendMessage",
+            json={"chat_id": chat_id, "text": message, "disable_web_page_preview": True},
+            timeout=10,
+        )
+        response.raise_for_status()
+        result = response.json()
+        if not result.get("ok"):
+            logger.error("Telegram closeout send rejected: %s", result)
+        return result
+    except Exception:
+        logger.exception("Telegram closeout send result is ambiguous")
+        return None
+
+
+def run_swing_five_minute_closeout():
+    """Feature-flagged five-minute monitor; disabled unless explicitly enabled."""
+    global closeout_recovery_done
+    if not SWING_CLOSEOUT_ENABLED:
+        return
+    now = datetime.now(NY)
+    if now.weekday() >= 5 or (now.hour, now.minute) < (9, 35) or (now.hour, now.minute) >= (16, 5):
+        return
+    if not closeout_scan_lock.acquire(blocking=False):
+        logger.warning("Five-minute closeout scan skipped: previous scan still running")
+        return
+    try:
+        if not closeout_recovery_done:
+            recovered = mark_orphaned_deliveries_unknown(db_connect)
+            closeout_recovery_done = True
+            logger.warning("Closeout startup recovery: %s deliveries quarantined", recovered)
+        records = load_recommendations()
+        scan_result = scan_active_recommendations(
+            records=records,
+            download_history=download_history,
+            connect=db_connect,
+            now=now.astimezone(timezone.utc),
+            recipients=[str(cid) for cid in chat_ids],
+        )
+        delivery_result = dispatch_pending_deliveries(
+            connect=db_connect,
+            send_message=send_closeout_message,
+            limit=5,
+        )
+        logger.info("Five-minute closeout scan=%s delivery=%s", scan_result, delivery_result)
+    except Exception:
+        logger.exception("Five-minute closeout scan failed")
+    finally:
+        closeout_scan_lock.release()
+
+
 def scheduler_loop():
     logger.info("V10 scheduler started")
 
@@ -3674,6 +3738,8 @@ def scheduler_loop():
             today = now.strftime("%Y-%m-%d")
 
             if is_nyse_trading_day(now.date()):
+                run_swing_five_minute_closeout()
+
                 if is_time_due(now, MARKET_SCAN_HOUR, MARKET_SCAN_MINUTE):
                     _run_scheduled_task(
                         "market_scan_date",
