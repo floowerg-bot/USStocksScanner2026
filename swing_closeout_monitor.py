@@ -113,13 +113,24 @@ def scan_active_recommendations(
                         (rec_id,),
                     )
                     already_terminal = cur.fetchone() is not None
+                    cur.execute(
+                        "SELECT last_bar_close_at FROM public.swing_closeout_scan_state WHERE recommendation_id=%s",
+                        (rec_id,),
+                    )
+                    state_row = cur.fetchone()
                 if already_terminal:
                     continue
 
+                last_processed = _utc(state_row[0]) if state_row and state_row[0] else None
+                latest_processed = last_processed
                 for opened, row in bars:
                     closed = opened + BAR_INTERVAL
                     if closed <= created_utc:
                         continue
+                    # Replay one bar of overlap to tolerate delayed/late provider candles.
+                    if last_processed and closed <= last_processed - BAR_INTERVAL:
+                        continue
+                    latest_processed = max(latest_processed, closed) if latest_processed else closed
                     event_type = classify_bar(row, target, stop)
                     if event_type is None:
                         continue
@@ -208,6 +219,19 @@ def scan_active_recommendations(
                                    WHERE event_key=%s""",
                                 (key,),
                             )
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            INSERT INTO public.swing_closeout_scan_state
+                              (recommendation_id,symbol,last_bar_close_at,updated_at)
+                            VALUES (%s,%s,%s,NOW())
+                            ON CONFLICT (recommendation_id) DO UPDATE
+                            SET symbol=EXCLUDED.symbol,
+                                last_bar_close_at=GREATEST(public.swing_closeout_scan_state.last_bar_close_at,EXCLUDED.last_bar_close_at),
+                                updated_at=NOW()
+                            """,
+                            (rec_id, symbol, latest_processed),
+                        )
                     conn.commit()
                     if inserted:
                         counts["inserted"] += 1
