@@ -200,6 +200,14 @@ def scan_active_recommendations(
                                     """,
                                     [(key, chat_id) for chat_id in recipient_ids],
                                 )
+                    if inserted and not recipient_ids:
+                        with conn.cursor() as cur:
+                            cur.execute(
+                                """UPDATE public.swing_alert_outbox
+                                   SET state='FAILED',last_error='no Telegram recipients configured',updated_at=NOW()
+                                   WHERE event_key=%s""",
+                                (key,),
+                            )
                     conn.commit()
                     if inserted:
                         counts["inserted"] += 1
@@ -293,9 +301,11 @@ def dispatch_pending_deliveries(
             try:
                 response = send_message(chat_id, _format_closeout_message(symbol, event_type, payload))
                 if response and response.get("ok") is True:
-                    state = "SENT"
-                    message_id = str(response.get("result", {}).get("message_id") or "")
-                    error = None
+                    raw_message_id = response.get("result", {}).get("message_id")
+                    if raw_message_id is None:
+                        state, message_id, error = "UNKNOWN", None, "Telegram accepted response without a message_id"
+                    else:
+                        state, message_id, error = "SENT", str(raw_message_id), None
                 else:
                     state, message_id, error = "UNKNOWN", None, "Telegram acceptance could not be confirmed"
             except Exception as exc:
