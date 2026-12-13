@@ -76,7 +76,7 @@ def scan_active_recommendations(
     now: datetime | None = None,
     recipients: list[str] | None = None,
 ) -> dict[str, int]:
-    """Persist only the first completed-bar terminal event for each ACTIVE recommendation."""
+    """Persist the first terminal event and a durable completed-bar watermark."""
     current = _utc(now or datetime.now(UTC))
     recipient_ids = sorted({str(value).strip() for value in (recipients or []) if str(value).strip()})
     counts = {"active": 0, "bars": 0, "inserted": 0, "ambiguous": 0, "errors": 0}
@@ -123,17 +123,21 @@ def scan_active_recommendations(
 
                 last_processed = _utc(state_row[0]) if state_row and state_row[0] else None
                 latest_processed = last_processed
+                inserted_event = False
+                inserted_type = None
+
                 for opened, row in bars:
                     closed = opened + BAR_INTERVAL
                     if closed <= created_utc:
                         continue
-                    # Replay one bar of overlap to tolerate delayed/late provider candles.
+                    # Replay one bar of overlap to tolerate delayed provider candles.
                     if last_processed and closed <= last_processed - BAR_INTERVAL:
                         continue
                     latest_processed = max(latest_processed, closed) if latest_processed else closed
                     event_type = classify_bar(row, target, stop)
                     if event_type is None:
                         continue
+
                     key = _event_key(rec_id, symbol, event_type, closed)
                     payload = {
                         "symbol": symbol,
@@ -157,23 +161,25 @@ def scan_active_recommendations(
                             """,
                             (key, rec_id, symbol, event_type, opened, closed, json.dumps(payload)),
                         )
-                        inserted = cur.fetchone() is not None
-                    if inserted:
-                        # Close the recommendation in the same transaction as the durable event.
-                        # This prevents the legacy daily updater from sending a second alert.
+                        inserted_event = cur.fetchone() is not None
+
+                    if inserted_event:
+                        # Close the recommendation atomically with its durable event.
+                        # This prevents the legacy daily updater from sending a duplicate.
                         closed_record = dict(record)
-                        pnl = round(((target if event_type == "TARGET" else stop if event_type == "STOP" else float(row["Close"])) - entry) / entry * 100, 2)
-                        close_status = {
+                        result_price = target if event_type == "TARGET" else stop if event_type == "STOP" else float(row["Close"])
+                        pnl = round((result_price - entry) / entry * 100, 2)
+                        status, result_name = {
                             "TARGET": ("TARGET_HIT", "WIN"),
                             "STOP": ("STOP_HIT", "LOSS"),
                             "AMBIGUOUS": ("AMBIGUOUS", "AMBIGUOUS"),
                         }[event_type]
                         closed_record.update({
-                            "status": close_status[0],
-                            "result": close_status[1],
+                            "status": status,
+                            "result": result_name,
                             "closed_at": closed.isoformat(),
                             "result_date": closed.astimezone(NY).date().isoformat(),
-                            "result_price": target if event_type == "TARGET" else stop if event_type == "STOP" else float(row["Close"]),
+                            "result_price": result_price,
                             "result_high": float(row["High"]),
                             "result_low": float(row["Low"]),
                             "current_price": float(row["Close"]),
@@ -196,7 +202,7 @@ def scan_active_recommendations(
                                 SET status=%s,record_data=%s::jsonb,updated_at=NOW()
                                 WHERE id=%s AND status='ACTIVE'
                                 """,
-                                (closed_record["status"], json.dumps(closed_record), rec_id),
+                                (status, json.dumps(closed_record), rec_id),
                             )
                             if cur.rowcount != 1:
                                 raise RuntimeError("active recommendation changed during closeout transaction")
@@ -211,14 +217,19 @@ def scan_active_recommendations(
                                     """,
                                     [(key, chat_id) for chat_id in recipient_ids],
                                 )
-                    if inserted and not recipient_ids:
-                        with conn.cursor() as cur:
-                            cur.execute(
-                                """UPDATE public.swing_alert_outbox
-                                   SET state='FAILED',last_error='no Telegram recipients configured',updated_at=NOW()
-                                   WHERE event_key=%s""",
-                                (key,),
-                            )
+                        else:
+                            with conn.cursor() as cur:
+                                cur.execute(
+                                    """UPDATE public.swing_alert_outbox
+                                       SET state='FAILED',last_error='no Telegram recipients configured',updated_at=NOW()
+                                       WHERE event_key=%s""",
+                                    (key,),
+                                )
+                        inserted_type = event_type
+                    break
+
+                # Persist progress even when no level was touched; replay one bar next pass.
+                if latest_processed is not None:
                     with conn.cursor() as cur:
                         cur.execute(
                             """
@@ -227,17 +238,20 @@ def scan_active_recommendations(
                             VALUES (%s,%s,%s,NOW())
                             ON CONFLICT (recommendation_id) DO UPDATE
                             SET symbol=EXCLUDED.symbol,
-                                last_bar_close_at=GREATEST(public.swing_closeout_scan_state.last_bar_close_at,EXCLUDED.last_bar_close_at),
+                                last_bar_close_at=GREATEST(
+                                    public.swing_closeout_scan_state.last_bar_close_at,
+                                    EXCLUDED.last_bar_close_at
+                                ),
                                 updated_at=NOW()
                             """,
                             (rec_id, symbol, latest_processed),
                         )
-                    conn.commit()
-                    if inserted:
-                        counts["inserted"] += 1
-                        if event_type == "AMBIGUOUS":
-                            counts["ambiguous"] += 1
-                    break
+                conn.commit()
+
+                if inserted_event:
+                    counts["inserted"] += 1
+                    if inserted_type == "AMBIGUOUS":
+                        counts["ambiguous"] += 1
         except Exception:
             counts["errors"] += 1
     return counts
