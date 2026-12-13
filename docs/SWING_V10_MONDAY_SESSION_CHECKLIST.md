@@ -47,3 +47,13 @@ For every active recommendation, record:
 
 ## Exit criteria
 No item is marked **اجتاز** without a concrete evidence ID/link. All nine closeout tests must pass, including the live-session and restart checks, before Swing V10 is declared closed. Do not merge or deploy this isolated work until reviewed and explicitly approved.
+
+## Latest isolated CI evidence — 2026-12-14
+Tested PR merge commit includes isolated head `0141510318d206c0ce975760c56ee06b6a45eeed` over production base `b46a5bf8facc99766d7195f3bb34ea53a36fbc3a`.
+- [Swing isolated closeout tests — run 49165157202](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165157202): **success**, 11 unit tests; the monitor-specific file contributes five pure-function tests (completed bars, session filter, timestamp validation, TARGET/STOP/AMBIGUOUS classification).
+- [Swing Scan Schedule Tests — run 49165157080](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165157080): **success**.
+- [Swing recommendations tests — run 49165157089](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165157089): **success**.
+- [Swing Security Maintenance Checks — run 49165157096](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165157096): **success**.
+- The closeout monitor now requests raw intraday OHLC with `auto_adjust=False`, matching the raw recommendation entry/target/stop levels. This was reviewed in the isolated branch.
+- **Coverage limitation:** the current closeout test suite does not exercise the database scan transaction, watermark replay, recipient outbox dispatcher, Telegram acceptance/UNKNOWN reconciliation, or process-restart recovery end-to-end. Passing the 11 tests is not evidence those paths work live.
+- No test Telegram message was sent. No production flag was enabled, no production deploy or merge was performed, and no paid resource was created.
