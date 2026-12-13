@@ -172,6 +172,22 @@ class SwingCloseoutMonitorTests(unittest.TestCase):
     def test_same_bar_touch_is_ambiguous(self):
         self.assertEqual(classify_bar({"High": 106, "Low": 94}, target=105, stop=95), "AMBIGUOUS")
 
+    def test_empty_provider_response_is_recorded_as_data_gap(self):
+        from swing_closeout_monitor import scan_active_recommendations
+
+        result = scan_active_recommendations(
+            records=[{
+                "id": "synthetic-r1", "symbol": "AAPL", "status": "ACTIVE",
+                "entry_price": 100, "target_price": 105, "stop_price": 95,
+                "created_at": "2026-12-14T14:00:00+00:00",
+            }],
+            download_history=lambda *args, **kwargs: None,
+            connect=lambda: self.fail("No database transaction should start without bars"),
+            now=datetime(2026, 12, 14, 15, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(result["data_gaps"], 1)
+        self.assertEqual(result["errors"], 0)
+
     def test_target_and_stop_are_distinct(self):
         self.assertEqual(classify_bar({"High": 106, "Low": 99}, 105, 95), "TARGET")
         self.assertEqual(classify_bar({"High": 101, "Low": 94}, 105, 95), "STOP")
