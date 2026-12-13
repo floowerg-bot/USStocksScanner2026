@@ -25,3 +25,12 @@ CREATE TABLE IF NOT EXISTS public.swing_alert_deliveries (
 CREATE INDEX IF NOT EXISTS idx_swing_alert_deliveries_pending
     ON public.swing_alert_deliveries (created_at)
     WHERE state='PENDING';
+
+-- Durable per-recommendation scan watermark. The scanner replays one-bar overlap
+-- so a delayed provider candle is not silently skipped; outbox uniqueness deduplicates hits.
+CREATE TABLE IF NOT EXISTS public.swing_closeout_scan_state (
+    recommendation_id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    last_bar_close_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
