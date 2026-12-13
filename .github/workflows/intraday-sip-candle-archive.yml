@@ -11,9 +11,11 @@ on:
         description: "Inclusive end date (YYYY-MM-DD, New York)"
         required: true
         type: string
-  # TEMPORARY: removed immediately after the first successful archive run.
-  schedule:
-    - cron: "*/5 * * * *"
+  # One-time push trigger to start the archive; manual dispatch remains available.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/intraday-sip-candle-archive.yml"
 
 permissions:
   contents: read
