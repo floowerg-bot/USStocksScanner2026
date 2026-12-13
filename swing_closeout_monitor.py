@@ -79,7 +79,7 @@ def scan_active_recommendations(
     """Persist the first terminal event and a durable completed-bar watermark."""
     current = _utc(now or datetime.now(UTC))
     recipient_ids = sorted({str(value).strip() for value in (recipients or []) if str(value).strip()})
-    counts = {"active": 0, "bars": 0, "inserted": 0, "ambiguous": 0, "errors": 0}
+    counts = {"active": 0, "bars": 0, "inserted": 0, "ambiguous": 0, "data_gaps": 0, "errors": 0}
 
     for record in records:
         if str(record.get("status", "")).upper() != "ACTIVE":
@@ -105,6 +105,10 @@ def scan_active_recommendations(
             # Recommendation levels are stored as executable/raw prices; do not dividend-adjust intraday OHLC.
             frame = download_history(symbol, period="5d", interval="5m", auto_adjust=False)
             data_received_at = datetime.now(UTC)
+            if frame is None or frame.empty:
+                # Do not advance the watermark when the provider has no usable bars.
+                counts["data_gaps"] += 1
+                continue
             detection_time = max(current, data_received_at)
             bars = completed_regular_session_bars(frame, detection_time)
             counts["bars"] += len(bars)
@@ -131,7 +135,9 @@ def scan_active_recommendations(
 
                 for opened, row in bars:
                     closed = opened + BAR_INTERVAL
-                    if closed <= created_utc:
+                    # Skip a candle that started before the recommendation existed:
+                    # its high/low may have occurred before the entry was available.
+                    if opened < created_utc:
                         continue
                     # Replay one bar of overlap to tolerate delayed provider candles.
                     if last_processed and closed < last_processed - BAR_INTERVAL:
