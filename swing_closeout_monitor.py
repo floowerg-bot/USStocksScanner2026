@@ -131,7 +131,7 @@ def scan_active_recommendations(
                     if closed <= created_utc:
                         continue
                     # Replay one bar of overlap to tolerate delayed provider candles.
-                    if last_processed and closed <= last_processed - BAR_INTERVAL:
+                    if last_processed and closed < last_processed - BAR_INTERVAL:
                         continue
                     latest_processed = max(latest_processed, closed) if latest_processed else closed
                     event_type = classify_bar(row, target, stop)
