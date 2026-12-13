@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import requests
 import pandas as pd
 import yfinance as yf
-from market_data import download_history
+from market_data import download_history\nfrom swing_closeout_monitor import (\n    scan_active_recommendations,\n    dispatch_pending_deliveries,\n    mark_orphaned_deliveries_unknown,\n)
 import psycopg
 
 from psycopg.types.json import Jsonb
@@ -78,7 +78,7 @@ NY = ZoneInfo("America/New_York")
 
 scan_lock = threading.Lock()
 database_lock = threading.RLock()
-scheduler_started = False
+scheduler_started = False\ncloseout_scan_lock = threading.Lock()\ncloseout_recovery_done = False\nSWING_CLOSEOUT_ENABLED = os.getenv("SWING_CLOSEOUT_ENABLED", "false").strip().lower() == "true"
 
 
 # ==========================================================
