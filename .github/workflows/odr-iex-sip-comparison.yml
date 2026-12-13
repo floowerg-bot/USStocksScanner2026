@@ -2,6 +2,10 @@ name: Isolated ODR IEX vs SIP Six-Month Replay
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/odr-iex-sip-comparison.yml"
 
 permissions:
   contents: read

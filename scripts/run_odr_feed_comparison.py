@@ -6,19 +6,41 @@ its service app/state or writes to Neon. The same 30 symbols, exact time window,
 signal code, and cost assumptions are used for both feeds.
 """
 from __future__ import annotations
-import csv, json, sys
+import csv, json, sys, time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import requests
 
 NY=ZoneInfo("America/New_York")
 SYMBOLS=["AAPL","MSFT","NVDA","AMZN","GOOGL","META","AVGO","TSLA","COST","NFLX",
 "AMD","ADBE","PEP","CSCO","QCOM","INTC","AMGN","TXN","INTU","HON","AMAT",
 "BKNG","SBUX","GILD","ISRG","MU","LRCX","ADI","PANW","VRTX"]
 
+
+def install_rate_limit_retry():
+    original_get = requests.get
+    def resilient_get(*args, **kwargs):
+        for attempt in range(8):
+            response = original_get(*args, **kwargs)
+            if response.status_code == 429 or response.status_code >= 500:
+                if attempt == 7:
+                    response.raise_for_status()
+                retry_after = response.headers.get("Retry-After")
+                try:
+                    delay = float(retry_after) if retry_after else min(2 ** attempt, 30)
+                except (TypeError, ValueError):
+                    delay = min(2 ** attempt, 30)
+                time.sleep(max(1.0, min(delay, 45.0)))
+                continue
+            return response
+        raise RuntimeError("Alpaca historical API retry limit exceeded")
+    requests.get = resilient_get
+
 def main():
+    install_rate_limit_retry()
     engine=Path("odr_engine")
     if not (engine/"intraday_odr.py").is_file():
         raise RuntimeError("Pinned intraday-production ODR engine checkout is missing")
