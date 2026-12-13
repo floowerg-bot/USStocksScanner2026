@@ -1,0 +1,91 @@
+name: Alpaca SIP Historical Access Probe (Isolated)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/alpaca-sip-history-probe.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-alpaca-sip-history-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependency
+        run: python -m pip install requests
+      - name: Probe historical SIP (GET only)
+        run: |
+          cat > probe_sip.py <<'PY'
+          import csv, os, sys, time, requests
+          from datetime import date, datetime, timedelta, timezone
+          from zoneinfo import ZoneInfo
+
+          KEY=os.environ["ALPACA_API_KEY"]
+          SECRET=os.environ["ALPACA_SECRET_KEY"]
+          if not KEY or not SECRET:
+              raise SystemExit("Missing Alpaca credentials")
+          H={"APCA-API-KEY-ID":KEY,"APCA-API-SECRET-KEY":SECRET}
+          BASE="https://data.alpaca.markets"
+          SYMBOLS="AAPL,MSFT,NVDA,AMZN,GOOGL,META,AVGO,TSLA,COST,NFLX,AMD,ADBE,PEP,CSCO,QCOM,INTC,AMGN,TXN,INTU,HON,AMAT,BKNG,SBUX,GILD,ISRG,MU,LRCX,ADI,PANW,VRTX".split(",")
+          START=date(2026,8,24)
+          END=date(2026,8,28)
+          NY=ZoneInfo("America/New_York")
+          s=requests.Session(); s.headers.update(H)
+          cal=s.get("https://paper-api.alpaca.markets/v2/calendar",params={"start":START.isoformat(),"end":END.isoformat()},timeout=30)
+          cal.raise_for_status()
+          sessions=cal.json()
+          if not sessions: raise SystemExit("No sessions returned by calendar")
+          start=datetime.combine(START,datetime.min.time(),NY).astimezone(timezone.utc)
+          end=datetime.combine(END+timedelta(days=1),datetime.min.time(),NY).astimezone(timezone.utc)
+          rows=[]
+          for symbol in SYMBOLS:
+            for tf,mins in (("5Min",5),("15Min",15)):
+              params={"timeframe":tf,"start":start.isoformat().replace("+00:00","Z"),"end":end.isoformat().replace("+00:00","Z"),"limit":10000,"adjustment":"raw","feed":"sip","sort":"asc"}
+              url=f"{BASE}/v2/stocks/{symbol}/bars"; bars=[]
+              while True:
+                r=s.get(url,params=params,timeout=60)
+                if r.status_code in (401,403,422):
+                  print("SIP_ACCESS_DENIED",r.status_code,r.text[:500])
+                  raise SystemExit("SIP historical feed access denied for this account")
+                if r.status_code==429:
+                  time.sleep(3); continue
+                r.raise_for_status()
+                payload=r.json(); bars.extend(payload.get("bars") or [])
+                token=payload.get("next_page_token")
+                if not token: break
+                params["page_token"]=token
+              def mins_of(t):
+                h,m=map(int,t.split(":")); return h*60+m
+              expected=sum((mins_of(x["close"])-mins_of(x["open"]))//mins for x in sessions)
+              rows.append({"symbol":symbol,"timeframe":tf,"sessions":len(sessions),"expected_slots":expected,"observed_bars":len(bars),"coverage_pct":round(100*len(bars)/expected,3) if expected else 0,"first_bar":bars[0]["t"] if bars else "","last_bar":bars[-1]["t"] if bars else ""})
+              print(f'{symbol} {tf}: {len(bars)}/{expected}')
+          with open("sip_probe_summary.csv","w",newline="") as f:
+            w=csv.DictWriter(f,fieldnames=rows[0].keys());w.writeheader();w.writerows(rows)
+          total_expected=sum(x["expected_slots"] for x in rows); total_observed=sum(x["observed_bars"] for x in rows)
+          print(f"SIP_PROBE_SUCCESS symbols={len(SYMBOLS)} sessions={len(sessions)} bars={total_observed}/{total_expected} coverage={100*total_observed/total_expected:.3f}%")
+          PY
+          python probe_sip.py
+      - name: Upload SIP probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alpaca-sip-basic-history-probe
+          path: sip_probe_summary.csv
+          if-no-files-found: ignore
+          retention-days: 14
