@@ -50,6 +50,11 @@ def completed_regular_session_bars(frame: pd.DataFrame, now: datetime) -> list[t
     return completed
 
 
+def bar_starts_after_recommendation(bar_open: datetime, created_at: datetime) -> bool:
+    """Reject a five-minute candle that overlaps time before recommendation creation."""
+    return _utc(bar_open) >= _utc(created_at)
+
+
 def classify_bar(row: Any, target: float, stop: float) -> str | None:
     """Classify a closed bar without assuming the order of intrabar extremes."""
     high, low = float(row["High"]), float(row["Low"])
@@ -137,7 +142,7 @@ def scan_active_recommendations(
                     closed = opened + BAR_INTERVAL
                     # Skip a candle that started before the recommendation existed:
                     # its high/low may have occurred before the entry was available.
-                    if opened < created_utc:
+                    if not bar_starts_after_recommendation(opened, created_utc):
                         continue
                     # Replay one bar of overlap to tolerate delayed provider candles.
                     if last_processed and closed < last_processed - BAR_INTERVAL:
