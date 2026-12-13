@@ -4,6 +4,93 @@ from odr_alert_delivery import odr_user_alert_signal
 from intraday_odr import format_odr_alert
 
 
+class ODRAtomicDeliveryClaimTests(unittest.TestCase):
+    def _fake_state(self, fetchone_result=None, rowcount=1):
+        from types import SimpleNamespace
+        import sys
+
+        captured = {"sql": None, "params": None}
+        class Cursor:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None):
+                captured["sql"] = sql
+                captured["params"] = params
+                self.rowcount = rowcount
+            def fetchone(self): return fetchone_result
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor()
+        fake = SimpleNamespace(_connect=lambda: Connection(), _account_scope=lambda: "test")
+        return fake, captured, sys
+
+    def test_atomic_claim_uses_unique_insert_and_only_winner_sends(self):
+        from unittest.mock import patch
+        import sys
+        from types import SimpleNamespace
+        import intraday_odr as odr
+
+        captured = {"sql": None, "params": None}
+        class Cursor:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None):
+                captured["sql"], captured["params"] = sql, params
+            def fetchone(self): return {"symbol": "AAPL"}
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor()
+        fake = SimpleNamespace(_connect=lambda: Connection(), _account_scope=lambda: "test")
+        with patch.dict(sys.modules, {"intraday_state": fake}):
+            self.assertTrue(odr.claim_odr_alert_delivery("aapl"))
+        self.assertIn("ON CONFLICT(account_scope,session_date,symbol) DO NOTHING", captured["sql"])
+        self.assertIn("RETURNING symbol", captured["sql"])
+        self.assertEqual(captured["params"][2], "AAPL")
+
+    def test_duplicate_claim_returns_false_without_a_second_send(self):
+        from unittest.mock import patch
+        import sys
+        from types import SimpleNamespace
+        import intraday_odr as odr
+
+        class Cursor:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None): self.sql = sql
+            def fetchone(self): return None
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor()
+        fake = SimpleNamespace(_connect=lambda: Connection(), _account_scope=lambda: "test")
+        with patch.dict(sys.modules, {"intraday_state": fake}):
+            self.assertFalse(odr.claim_odr_alert_delivery("AAPL"))
+
+    def test_stale_claims_are_quarantined_not_retried(self):
+        from unittest.mock import patch
+        import sys
+        from types import SimpleNamespace
+        import intraday_odr as odr
+
+        captured = {"sql": None}
+        class Cursor:
+            rowcount = 2
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None): captured["sql"] = sql
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor()
+        fake = SimpleNamespace(_connect=lambda: Connection(), _account_scope=lambda: "test")
+        with patch.dict(sys.modules, {"intraday_state": fake}):
+            self.assertEqual(odr.recover_stale_odr_alert_claims(), 2)
+        self.assertIn("delivery_state='UNKNOWN'", captured["sql"])
+        self.assertIn("INTERVAL '2 minutes'", captured["sql"])
+
+
 class ODRUserAlertSignalTests(unittest.TestCase):
     def valid_setup(self):
         return {
