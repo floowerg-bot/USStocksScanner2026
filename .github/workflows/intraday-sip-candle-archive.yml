@@ -1,0 +1,82 @@
+name: Isolated Intraday SIP Historical Archive
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Start date (YYYY-MM-DD, New York)"
+        required: true
+        type: string
+      end_date:
+        description: "Inclusive end date (YYYY-MM-DD, New York)"
+        required: true
+        type: string
+  # TEMPORARY: removed immediately after the first successful archive run.
+  schedule:
+    - cron: "*/5 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-intraday-sip-candle-archive
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    name: Archive SIP 5m and 15m candles to isolated Neon
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ARCHIVE_DATABASE_URL: ${{ secrets.ARCHIVE_DATABASE_URL }}
+      ARCHIVE_ENV: intraday-candle-archive-test
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Check out archive code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install isolated archive dependencies
+        run: python -m pip install --upgrade pip requests "psycopg[binary]"
+
+      - name: Validate isolated archive target
+        run: |
+          python - <<'PY'
+          import os
+          from datetime import date
+          for key in ("ALPACA_API_KEY","ALPACA_SECRET_KEY","ARCHIVE_DATABASE_URL"):
+              if not os.environ.get(key): raise SystemExit(f"Missing secret: {key}")
+          if os.environ.get("ARCHIVE_ENV") != "intraday-candle-archive-test":
+              raise SystemExit("Wrong archive environment")
+          dsn=os.environ["ARCHIVE_DATABASE_URL"].lower()
+          if "production" in dsn or "intraday-engine" in dsn:
+              raise SystemExit("Production-looking DSN rejected")
+          start=date.fromisoformat("2026-06-01")
+          end=date.fromisoformat("2026-12-10")
+          if end < start: raise SystemExit("Invalid archive window")
+          print(f"Validated isolated SIP archive: {start} to {end}")
+          PY
+
+      - name: Archive SIP 5m and 15m historical bars
+        run: |
+          python scripts/archive_alpaca_sip_bars.py \
+            --start 2026-06-01 \
+            --end 2026-12-10 \
+            --confirm-isolated-archive
+
+      - name: Upload SIP coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: intraday-sip-six-month-archive-report
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
