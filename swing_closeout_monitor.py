@@ -102,7 +102,8 @@ def scan_active_recommendations(
                 created = created.tz_localize("UTC")
             created_utc = created.to_pydatetime().astimezone(UTC)
 
-            frame = download_history(symbol, period="5d", interval="5m", auto_adjust=True)
+            # Recommendation levels are stored as executable/raw prices; do not dividend-adjust intraday OHLC.
+            frame = download_history(symbol, period="5d", interval="5m", auto_adjust=False)
             data_received_at = datetime.now(UTC)
             detection_time = max(current, data_received_at)
             bars = completed_regular_session_bars(frame, detection_time)
