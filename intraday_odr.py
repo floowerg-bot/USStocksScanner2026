@@ -300,6 +300,12 @@ def initialize_odr_storage():
     "ALTER TABLE intraday_odr_observations ADD COLUMN IF NOT EXISTS signal_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS idx_odr_session ON intraday_odr_observations(account_scope,session_date,status)",
     "CREATE INDEX IF NOT EXISTS idx_odr_status ON intraday_odr_observations(account_scope,status,observed_at)",
+    """CREATE TABLE IF NOT EXISTS intraday_odr_alert_deliveries(
+    account_scope TEXT NOT NULL, session_date DATE NOT NULL, symbol TEXT NOT NULL,
+    delivery_state TEXT NOT NULL CHECK(delivery_state IN('SENDING','SENT','UNKNOWN')),
+    claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), sent_at TIMESTAMPTZ,
+    last_error TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY(account_scope,session_date,symbol))""",
     """CREATE TABLE IF NOT EXISTS intraday_odr_backtest_symbols(
     job_id TEXT NOT NULL, symbol TEXT NOT NULL, status TEXT NOT NULL,
     coverage JSONB NOT NULL DEFAULT '{}'::jsonb, result JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -307,6 +313,14 @@ def initialize_odr_storage():
     with state._connect() as conn:
         with conn.cursor() as cur:
             for sql in sqls: cur.execute(sql)
+            # Preserve previously confirmed deliveries when introducing the
+            # cross-process atomic delivery guard. Idempotent on every startup.
+            cur.execute("""INSERT INTO intraday_odr_alert_deliveries(
+                account_scope,session_date,symbol,delivery_state,claimed_at,sent_at)
+                SELECT account_scope,session_date,symbol,'SENT',
+                       COALESCE(alert_sent_at,updated_at),alert_sent_at
+                FROM intraday_odr_observations WHERE alert_sent_at IS NOT NULL
+                ON CONFLICT(account_scope,session_date,symbol) DO NOTHING""")
     return {"success":True,"table":TABLE}
 
 
@@ -399,6 +413,67 @@ def record_odr_alert_sent(symbol, now=None):
             )
             updated = cur.rowcount
     return {"saved": updated == 1, "updated": updated}
+
+
+def claim_odr_alert_delivery(symbol, now=None):
+    """Atomically claim one ODR alert per symbol/session across all processes."""
+    import intraday_state as state
+    now = _ny(now)
+    symbol = str(symbol).strip().upper()
+    if not symbol:
+        return False
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO intraday_odr_alert_deliveries(
+                       account_scope,session_date,symbol,delivery_state,claimed_at)
+                   VALUES(%s,%s,%s,'SENDING',%s)
+                   ON CONFLICT(account_scope,session_date,symbol) DO NOTHING
+                   RETURNING symbol""",
+                (state._account_scope(), now.date(), symbol, now),
+            )
+            return cur.fetchone() is not None
+
+
+def finish_odr_alert_delivery(symbol, delivery_state, error=None, now=None):
+    """Finalize a claimed alert; UNKNOWN is deliberately not auto-retried."""
+    import intraday_state as state
+    if delivery_state not in ("SENT", "UNKNOWN"):
+        raise ValueError("Invalid ODR delivery state")
+    now = _ny(now)
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """UPDATE intraday_odr_alert_deliveries
+                   SET delivery_state=%s,
+                       sent_at=CASE WHEN %s='SENT' THEN %s ELSE sent_at END,
+                       last_error=%s, updated_at=NOW()
+                   WHERE account_scope=%s AND session_date=%s AND symbol=%s
+                     AND delivery_state='SENDING'
+                   RETURNING symbol""",
+                (delivery_state, delivery_state, now, str(error)[:500] if error else None,
+                 state._account_scope(), now.date(), str(symbol).strip().upper()),
+            )
+            return cur.fetchone() is not None
+
+
+def recover_stale_odr_alert_claims(now=None):
+    """Quarantine abandoned claims after a worker crash; never resend blindly."""
+    import intraday_state as state
+    now = _ny(now)
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """UPDATE intraday_odr_alert_deliveries
+                   SET delivery_state='UNKNOWN',
+                       last_error='Stale SENDING claim quarantined; delivery outcome unknown',
+                       updated_at=NOW()
+                   WHERE account_scope=%s AND session_date=%s
+                     AND delivery_state='SENDING'
+                     AND claimed_at < %s - INTERVAL '2 minutes'""",
+                (state._account_scope(), now.date(), now),
+            )
+            return cur.rowcount
 
 
 def get_odr_observations(session_date=None, limit=100):
