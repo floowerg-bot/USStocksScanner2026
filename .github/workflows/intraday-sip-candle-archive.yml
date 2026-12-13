@@ -16,6 +16,9 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/intraday-sip-candle-archive.yml"
+  # One-time scheduled kick; remove this dated entry immediately after start.
+  schedule:
+    - cron: "20 12 13 12 *"
 
 permissions:
   contents: read
