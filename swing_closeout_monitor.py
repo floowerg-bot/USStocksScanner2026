@@ -6,7 +6,7 @@ Telegram messages and never changes recommendation status.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import json\nfrom datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
@@ -144,7 +144,7 @@ def scan_active_recommendations(
                             ON CONFLICT DO NOTHING RETURNING event_key
                             """,
                             (key, rec_id, symbol, event_type, opened, closed,
-                             __import__("json").dumps(payload)),
+                             json.dumps(payload)),
                         )
                         inserted = cur.fetchone() is not None
                     conn.commit()
@@ -163,3 +163,136 @@ def _event_key(recommendation_id: str, symbol: str, event_type: str, bar_close: 
     stamp = _utc(bar_close).isoformat(timespec="seconds")
     raw = "|".join((recommendation_id, symbol, event_type, stamp))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+
+def mark_orphaned_deliveries_unknown(connect: Callable[[], Any]) -> int:
+    """Quarantine any in-flight recipient send after process restart."""
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """UPDATE public.swing_alert_deliveries
+                   SET state='UNKNOWN',
+                       last_error=COALESCE(last_error,'process restarted during Telegram send; reconcile manually'),
+                       updated_at=NOW()
+                   WHERE state='SENDING'"""
+            )
+            count = cur.rowcount
+            cur.execute(
+                """UPDATE public.swing_alert_outbox o
+                   SET state='UNKNOWN', updated_at=NOW(),
+                       last_error=COALESCE(o.last_error,'one or more recipient sends require reconciliation')
+                   WHERE o.state='SENDING'
+                     AND EXISTS (SELECT 1 FROM public.swing_alert_deliveries d
+                                 WHERE d.event_key=o.event_key AND d.state='UNKNOWN')"""
+            )
+        conn.commit()
+    return count
+
+
+def dispatch_pending_deliveries(
+    *,
+    connect: Callable[[], Any],
+    send_message: Callable[[str, str], Any],
+    limit: int = 20,
+) -> dict[str, int]:
+    """At-most-one automatic send attempt for each recipient/event pair."""
+    result = {"claimed": 0, "sent": 0, "unknown": 0, "failed": 0}
+    for _ in range(max(0, int(limit))):
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    WITH candidate AS (
+                      SELECT d.event_key,d.chat_id
+                      FROM public.swing_alert_deliveries d
+                      WHERE d.state='PENDING'
+                      ORDER BY d.created_at
+                      FOR UPDATE SKIP LOCKED LIMIT 1
+                    )
+                    UPDATE public.swing_alert_deliveries d
+                    SET state='SENDING',send_started_at=NOW(),updated_at=NOW()
+                    FROM candidate c
+                    WHERE d.event_key=c.event_key AND d.chat_id=c.chat_id
+                    RETURNING d.event_key,d.chat_id
+                    """
+                )
+                claimed = cur.fetchone()
+                if claimed is None:
+                    conn.commit()
+                    break
+                event_key, chat_id = claimed
+                cur.execute(
+                    "SELECT symbol,event_type,payload FROM public.swing_alert_outbox WHERE event_key=%s",
+                    (event_key,),
+                )
+                event = cur.fetchone()
+                cur.execute(
+                    "UPDATE public.swing_alert_outbox SET state='SENDING',updated_at=NOW() WHERE event_key=%s",
+                    (event_key,),
+                )
+            conn.commit()
+        result["claimed"] += 1
+        if event is None:
+            state, message_id, error = "FAILED", None, "outbox event missing"
+        else:
+            symbol, event_type, payload = event
+            payload = payload if isinstance(payload, dict) else json.loads(payload)
+            message = _format_closeout_message(symbol, event_type, payload)
+            try:
+                response = send_message(chat_id, message)
+                if response and response.get("ok") is True:
+                    state = "SENT"
+                    message_id = str(response.get("result", {}).get("message_id") or "")
+                    error = None
+                else:
+                    # Network/API failure is ambiguous: never retry automatically.
+                    state, message_id, error = "UNKNOWN", None, "Telegram acceptance could not be confirmed"
+            except Exception as exc:
+                state, message_id, error = "UNKNOWN", None, str(exc)[:500]
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """UPDATE public.swing_alert_deliveries
+                       SET state=%s,telegram_message_id=%s,last_error=%s,updated_at=NOW(),
+                           sent_at=CASE WHEN %s='SENT' THEN NOW() ELSE sent_at END
+                       WHERE event_key=%s AND chat_id=%s""",
+                    (state, message_id, error, state, event_key, chat_id),
+                )
+                cur.execute(
+                    """SELECT COUNT(*),COUNT(*) FILTER (WHERE state='SENT'),
+                              COUNT(*) FILTER (WHERE state='UNKNOWN'),
+                              COUNT(*) FILTER (WHERE state='FAILED'),
+                              COUNT(*) FILTER (WHERE state IN ('PENDING','SENDING'))
+                       FROM public.swing_alert_deliveries WHERE event_key=%s""",
+                    (event_key,),
+                )
+                total, sent, unknown, failed, outstanding = cur.fetchone()
+                if total and outstanding == 0:
+                    aggregate = "SENT" if sent == total else "UNKNOWN" if unknown else "FAILED"
+                    cur.execute(
+                        """UPDATE public.swing_alert_outbox SET state=%s,updated_at=NOW(),
+                           sent_at=CASE WHEN %s='SENT' THEN NOW() ELSE sent_at END
+                           WHERE event_key=%s""",
+                        (aggregate, aggregate, event_key),
+                    )
+            conn.commit()
+        result[state.lower()] += 1
+    return result
+
+
+def _format_closeout_message(symbol: str, event_type: str, payload: dict[str, Any]) -> str:
+    if event_type == "TARGET":
+        title = "🎯 تحقق الهدف"
+    elif event_type == "STOP":
+        title = "🛑 تحقق وقف الخسارة"
+    else:
+        title = "⚠️ نتيجة ملتبسة"
+    return (
+        f"{title}: {symbol}\\n"
+        f"الدخول: ${float(payload.get('entry_price') or 0):.2f}\\n"
+        f"الهدف: ${float(payload.get('target_price') or 0):.2f}\\n"
+        f"الوقف: ${float(payload.get('stop_price') or 0):.2f}\\n"
+        f"إغلاق الشمعة: {payload.get('condition_at','غير متاح')}\\n"
+        "متابعة افتراضية فقط — لم يتم إرسال أي أمر تداول."
+    )
