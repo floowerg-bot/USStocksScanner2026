@@ -4,10 +4,10 @@
 
 ## Before the opening bell
 - Confirm the isolated branch and test database are separate from `swing-production` and production Neon.
-- Apply `migrations/001_swing_alert_outbox.sql` only to the isolated test branch.
+- Apply `migrations/001_swing_alert_outbox.sql` and `migrations/002_swing_alert_deliveries.sql` only to the isolated test branch.\n- Keep `SWING_CLOSEOUT_ENABLED=false` by default; enable it only on an isolated test service whose `DATABASE_URL` points to the isolated Neon branch. Never enable it on the production service during this verification.
 - Run the automated tests and record the workflow run URL and commit SHA.
 - Record the NYSE session date and use UTC timestamps in evidence; display New York time alongside them.
-- Confirm the 5-minute bars are timestamped by bar-open time and accepted only after bar-close time.
+- Confirm the 5-minute bars are timestamped by bar-open time and accepted only after bar-close time.\n- Confirm only Neon recommendations with `status=ACTIVE` are scanned.\n- Confirm `swing_closeout_scan_state` records the last completed bar per recommendation and that the one-bar overlap replay does not create duplicate events.\n- Confirm a TARGET/STOP/AMBIGUOUS event and the recommendation's terminal status are committed atomically; this prevents the legacy daily updater from sending a second closeout alert.
 
 ## During the session
 For every active recommendation, record:
@@ -34,8 +34,8 @@ For every active recommendation, record:
 - Verify webhook health and a real test update/response before and after restart. Do not use production users as test targets.
 
 ## End of session
-- Compare event counts by TARGET/STOP and state between Neon and Telegram.
-- Match each Telegram message ID to exactly one outbox event.
+- Compare event counts by TARGET/STOP/AMBIGUOUS and state between Neon and Telegram.
+- Match each Telegram message ID to exactly one recipient row in `swing_alert_deliveries` and its parent outbox event.\n- Verify recipient delivery states are independent; any ambiguous send is `UNKNOWN` and is never retried automatically.
 - Explain every PENDING, UNKNOWN, FAILED, missing, or duplicate row.
 - Reconcile recommendation status and daily report totals against the same Neon snapshot.
 - Attach evidence links/IDs and UTC + America/New_York timestamps to the nine-row Swing closeout register.
