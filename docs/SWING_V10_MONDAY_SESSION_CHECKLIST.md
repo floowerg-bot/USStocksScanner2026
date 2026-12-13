@@ -68,3 +68,11 @@ Current isolated branch head: `3ef64d1d722b2e3f8a44e34a1b983df867431310`; produc
 - The Neon branch is a separate test branch; only Swing closeout tables and the recommendations table were inspected. No Intraday tables were queried or changed.
 - Production remains unchanged on `swing-production`, deploy `dep-dce1bdgu01pc73bqo6m0`, commit `b46a5bf8facc99766d7195f3bb34ea53a36fbc3a`. The production `bot.py` does not contain the closeout feature flag or scheduler call.
 - No test Telegram messages, no paid resources, no production flag changes, no merge, and no deployment.
+
+## Latest follow-up — 2026-12-14
+- Current isolated branch head: `3176bcc0af7bfc47b6bd6cee99b2676e39db58a0`.
+- Scanner now reports empty provider responses as `data_gaps` and leaves the watermark unchanged.
+- Scanner now rejects five-minute bars whose open time precedes the recommendation's creation time; the boundary rule is factored into a separately testable helper.
+- Added tests for empty-provider gap reporting and pre-recommendation candle rejection. Expected closeout unit count is now 16, but **no CI run has yet been returned for this latest head**. The latest verified pass remains the 14-test run above, on the earlier head.
+- The read-only Neon audit remains: closeout outbox, delivery, and watermark tables exist and each has zero rows on the isolated branch. No data was written in the audit.
+- The latest branch still requires CI verification before the new safeguards are considered passed.
