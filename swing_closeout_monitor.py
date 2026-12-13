@@ -103,7 +103,9 @@ def scan_active_recommendations(
             created_utc = created.to_pydatetime().astimezone(UTC)
 
             frame = download_history(symbol, period="5d", interval="5m", auto_adjust=True)
-            bars = completed_regular_session_bars(frame, current)
+            data_received_at = datetime.now(UTC)
+            detection_time = max(current, data_received_at)
+            bars = completed_regular_session_bars(frame, detection_time)
             counts["bars"] += len(bars)
 
             with connect() as conn:
@@ -148,7 +150,9 @@ def scan_active_recommendations(
                         "bar_low": float(row["Low"]),
                         "bar_close": float(row["Close"]),
                         "condition_at": closed.isoformat(),
-                        "detected_at": current.isoformat(),
+                        "data_received_at": data_received_at.isoformat(),
+                        "detected_at": detection_time.isoformat(),
+                        "detection_latency_seconds": round((detection_time - closed).total_seconds(), 3),
                     }
                     with conn.cursor() as cur:
                         cur.execute(
@@ -190,7 +194,7 @@ def scan_active_recommendations(
                             "profit_loss_pct": pnl,
                             "days_remaining": 0,
                             "closeout_event_key": key,
-                            "closeout_detected_at": current.isoformat(),
+                            "closeout_detected_at": detection_time.isoformat(),
                             "alert_flags": dict(closed_record.get("alert_flags") or {}),
                         })
                         closed_record["alert_flags"].update({
