@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from swing_closeout_monitor import (
+    bar_starts_after_recommendation,
     classify_bar,
     completed_regular_session_bars,
     dispatch_pending_deliveries,
@@ -158,6 +159,14 @@ class SwingCloseoutMonitorTests(unittest.TestCase):
             frame, datetime(2026, 12, 14, 21, 0, tzinfo=timezone.utc)
         )
         self.assertEqual(bars, [])
+
+    def test_skips_bar_that_opened_before_recommendation_creation(self):
+        bar_open = datetime(2026, 12, 14, 14, 30, tzinfo=timezone.utc)
+        created = datetime(2026, 12, 14, 14, 32, tzinfo=timezone.utc)
+        self.assertFalse(bar_starts_after_recommendation(bar_open, created))
+        self.assertTrue(bar_starts_after_recommendation(
+            datetime(2026, 12, 14, 14, 35, tzinfo=timezone.utc), created
+        ))
 
     def test_rejects_naive_bar_timestamp(self):
         frame = pd.DataFrame(
