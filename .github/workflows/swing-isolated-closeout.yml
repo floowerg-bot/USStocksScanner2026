@@ -5,6 +5,9 @@ on:
     branches: [swing-production]
     paths:
       - 'swing_closeout.py'
+      - 'swing_closeout_monitor.py'
+      - 'tests/test_swing_closeout_monitor.py'
+      - 'migrations/002_swing_alert_deliveries.sql'
       - 'tests/test_swing_closeout.py'
       - 'migrations/001_swing_alert_outbox.sql'
       - '.github/workflows/swing-isolated-closeout.yml'
