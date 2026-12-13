@@ -3720,7 +3720,7 @@ def run_swing_five_minute_closeout():
         delivery_result = dispatch_pending_deliveries(
             connect=db_connect,
             send_message=send_closeout_message,
-            limit=20,
+            limit=5,
         )
         logger.info("Five-minute closeout scan=%s delivery=%s", scan_result, delivery_result)
     except Exception:
