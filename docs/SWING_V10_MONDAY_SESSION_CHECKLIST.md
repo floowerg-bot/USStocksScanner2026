@@ -57,3 +57,14 @@ Current isolated branch head: `3ef64d1d722b2e3f8a44e34a1b983df867431310`; produc
 - The closeout monitor requests raw intraday OHLC with `auto_adjust=False`, matching raw recommendation entry/target/stop levels.
 - **Remaining coverage limitation:** the new delivery/restart tests use a fake in-memory database. They validate dispatcher state transitions and at-most-once behavior in unit tests, but do not replace a real Neon transaction test, provider-bar replay test, actual Telegram delivery reconciliation, or a real process restart. Live latency and downtime recovery still require isolated operational evidence.
 - No test Telegram message was sent. No production flag was enabled, no production deploy or merge was performed, and no paid resource was created.
+
+## Follow-up review — 2026-12-14 (latest code changes; CI pending)
+- Current isolated branch head: `29561f2db595ee38d0183c25b22d20af8b249b55`.
+- Fixed two scanner edge cases:
+  - A missing/empty Yahoo response is now counted as `data_gaps`; the scanner does not create a scan transaction or advance the watermark for that recommendation.
+  - A five-minute candle that opened before the recommendation's `created_at` is skipped. This avoids falsely treating a pre-entry high/low inside the same candle as a post-entry target/stop touch.
+- Added a unit test for provider-empty response reporting. The latest 14-test CI pass predates these two changes; the latest head has **no verified CI run yet**, so these changes remain unverified by CI.
+- Read-only Neon inspection of isolated branch `br-falling-queen-argxwouu` confirmed the three Swing closeout tables exist and currently contain zero rows; recommendations table contains 21 rows, of which 2 are ACTIVE. No rows were inserted or modified during this inspection.
+- The Neon branch is a separate test branch; only Swing closeout tables and the recommendations table were inspected. No Intraday tables were queried or changed.
+- Production remains unchanged on `swing-production`, deploy `dep-dce1bdgu01pc73bqo6m0`, commit `b46a5bf8facc99766d7195f3bb34ea53a36fbc3a`. The production `bot.py` does not contain the closeout feature flag or scheduler call.
+- No test Telegram messages, no paid resources, no production flag changes, no merge, and no deployment.
