@@ -468,10 +468,10 @@ def recover_stale_odr_alert_claims(now=None):
                    SET delivery_state='UNKNOWN',
                        last_error='Stale SENDING claim quarantined; delivery outcome unknown',
                        updated_at=NOW()
-                   WHERE account_scope=%s AND session_date=%s
+                   WHERE account_scope=%s
                      AND delivery_state='SENDING'
                      AND claimed_at < %s - INTERVAL '2 minutes'""",
-                (state._account_scope(), now.date(), now),
+                (state._account_scope(), now),
             )
             return cur.rowcount
 
