@@ -29,7 +29,10 @@ def install_rate_limit_retry():
                 if attempt == 7:
                     response.raise_for_status()
                 retry_after = response.headers.get("Retry-After")
-                delay = float(retry_after) if retry_after else min(2 ** attempt, 30)
+                try:
+                    delay = float(retry_after) if retry_after else min(2 ** attempt, 30)
+                except (TypeError, ValueError):
+                    delay = min(2 ** attempt, 30)
                 time.sleep(max(1.0, min(delay, 45.0)))
                 continue
             return response
