@@ -29,7 +29,7 @@ jobs:
           python-version: "3.12"
       - name: Install dependency
         run: python -m pip install requests
-      - name: Probe historical SIP (GET only)
+      - name: Probe historical SIP (GET only; regular session)
         run: |
           cat > probe_sip.py <<'PY'
           import csv, os, sys, time, requests
@@ -53,6 +53,14 @@ jobs:
           if not sessions: raise SystemExit("No sessions returned by calendar")
           start=datetime.combine(START,datetime.min.time(),NY).astimezone(timezone.utc)
           end=datetime.combine(END+timedelta(days=1),datetime.min.time(),NY).astimezone(timezone.utc)
+          session_bounds={}
+          def mins_of(t):
+              h,m=map(int,t.split(":")); return h*60+m
+          for day in sessions:
+              d=date.fromisoformat(day["date"])
+              op=datetime.combine(d,datetime.strptime(day["open"],"%H:%M").time(),NY)
+              cl=datetime.combine(d,datetime.strptime(day["close"],"%H:%M").time(),NY)
+              session_bounds[d]=(op,cl)
           rows=[]
           for symbol in SYMBOLS:
             for tf,mins in (("5Min",5),("15Min",15)):
@@ -70,15 +78,22 @@ jobs:
                 token=payload.get("next_page_token")
                 if not token: break
                 params["page_token"]=token
-              def mins_of(t):
-                h,m=map(int,t.split(":")); return h*60+m
+              regular=[]
+              for bar in bars:
+                ts=datetime.fromisoformat(bar["t"].replace("Z","+00:00")).astimezone(NY)
+                bounds=session_bounds.get(ts.date())
+                if bounds and bounds[0] <= ts < bounds[1]:
+                  regular.append(bar)
               expected=sum((mins_of(x["close"])-mins_of(x["open"]))//mins for x in sessions)
-              rows.append({"symbol":symbol,"timeframe":tf,"sessions":len(sessions),"expected_slots":expected,"observed_bars":len(bars),"coverage_pct":round(100*len(bars)/expected,3) if expected else 0,"first_bar":bars[0]["t"] if bars else "","last_bar":bars[-1]["t"] if bars else ""})
-              print(f'{symbol} {tf}: {len(bars)}/{expected}')
+              stamps=[x["t"] for x in regular]
+              unique=len(set(stamps))
+              invalid=sum(1 for x in regular if float(x["h"]) < max(float(x["o"]),float(x["l"]),float(x["c"])) or float(x["l"]) > min(float(x["o"]),float(x["c"])) or int(x.get("v",0)) < 0)
+              rows.append({"symbol":symbol,"timeframe":tf,"sessions":len(sessions),"expected_regular_slots":expected,"observed_regular_bars":len(regular),"unique_timestamps":unique,"duplicate_timestamps":len(stamps)-unique,"invalid_ohlcv":invalid,"coverage_pct":round(100*len(regular)/expected,3) if expected else 0,"first_regular_bar":regular[0]["t"] if regular else "","last_regular_bar":regular[-1]["t"] if regular else ""})
+              print(f'{symbol} {tf}: regular={len(regular)}/{expected} duplicates={len(stamps)-unique} invalid={invalid}')
           with open("sip_probe_summary.csv","w",newline="") as f:
             w=csv.DictWriter(f,fieldnames=rows[0].keys());w.writeheader();w.writerows(rows)
-          total_expected=sum(x["expected_slots"] for x in rows); total_observed=sum(x["observed_bars"] for x in rows)
-          print(f"SIP_PROBE_SUCCESS symbols={len(SYMBOLS)} sessions={len(sessions)} bars={total_observed}/{total_expected} coverage={100*total_observed/total_expected:.3f}%")
+          total_expected=sum(x["expected_regular_slots"] for x in rows); total_observed=sum(x["observed_regular_bars"] for x in rows)
+          print(f"SIP_PROBE_SUCCESS symbols={len(SYMBOLS)} sessions={len(sessions)} regular_bars={total_observed}/{total_expected} coverage={100*total_observed/total_expected:.3f}%")
           PY
           python probe_sip.py
       - name: Upload SIP probe report
