@@ -66,8 +66,9 @@ jobs:
                 token=payload.get("next_page_token")
                 if not token: break
                 params["page_token"]=token
-              expected=sum((int((datetime.combine(date.fromisoformat(x["date"]),datetime.strptime(x["open"],"%H:%M").time(),NY).astimezone(timezone.utc).timestamp()) for _ in [0]) for x in []) # placeholder
-              expected=sum(len([1 for _ in range(int((datetime.strptime(x["close"],"%H:%M")-datetime.strptime(x["open"],"%H:%M")).total_seconds()//60//mins))]) for x in sessions)
+              def mins_of(t):
+                h,m=map(int,t.split(":")); return h*60+m
+              expected=sum((mins_of(x["close"])-mins_of(x["open"]))//mins for x in sessions)
               rows.append({"symbol":symbol,"timeframe":tf,"sessions":len(sessions),"expected_slots":expected,"observed_bars":len(bars),"coverage_pct":round(100*len(bars)/expected,3) if expected else 0,"first_bar":bars[0]["t"] if bars else "","last_bar":bars[-1]["t"] if bars else ""})
               print(f'{symbol} {tf}: {len(bars)}/{expected}')
           with open("sip_probe_summary.csv","w",newline="") as f:
