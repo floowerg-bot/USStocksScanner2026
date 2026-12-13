@@ -2,23 +2,35 @@ name: Isolated ODR IEX vs SIP Six-Month Replay
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/odr-iex-sip-comparison.yml"
 
 permissions:
   contents: read
 
 concurrency:
   group: isolated-odr-iex-sip-replay
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   replay:
+    name: ODR ${{ matrix.feed }} shard ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        feed: [iex, sip]
+        shard: [0, 1, 2, 3, 4, 5]
     env:
       ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
       ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
       ODR_BACKTEST_SLIPPAGE_BPS: "5"
       ODR_BACKTEST_FEE_BPS: "0"
+      ODR_FEED: ${{ matrix.feed }}
+      ODR_SHARD: ${{ matrix.shard }}
       PYTHONUNBUFFERED: "1"
     steps:
       - name: Check out research runner
@@ -26,7 +38,7 @@ jobs:
         with:
           ref: main
 
-      - name: Check out pinned ODR engine (read-only source)
+      - name: Check out pinned ODR engine
         uses: actions/checkout@v4
         with:
           ref: 35a6b801e33d28ad45be469db7c5c2155c8eecba
@@ -41,23 +53,70 @@ jobs:
       - name: Install replay dependencies
         run: python -m pip install --upgrade pip numpy pandas requests
 
-      - name: Validate read-only credentials and code
+      - name: Validate read-only shard
         run: |
           test -n "$ALPACA_API_KEY"
           test -n "$ALPACA_SECRET_KEY"
-          python -m py_compile scripts/run_odr_feed_comparison.py odr_engine/intraday_odr.py
-          if grep -nE 'submit_order|place_order|POST|PATCH|DELETE|intraday_state|_connect\(' scripts/run_odr_feed_comparison.py; then
+          python -m py_compile scripts/run_odr_feed_shard.py odr_engine/intraday_odr.py
+          if grep -nE 'submit_order|place_order|POST|PATCH|DELETE|intraday_state|_connect\(' scripts/run_odr_feed_shard.py; then
             echo "Unexpected write-capable code path found"
             exit 1
           fi
 
-      - name: Run matched-period IEX and SIP ODR replay
-        run: python scripts/run_odr_feed_comparison.py
+      - name: Run one-feed ODR shard
+        run: python scripts/run_odr_feed_shard.py
 
-      - name: Upload comparison reports
+      - name: Upload shard result
+        uses: actions/upload-artifact@v4
+        with:
+          name: odr-shard-${{ matrix.feed }}-${{ matrix.shard }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
+  aggregate:
+    name: Aggregate matched IEX/SIP results
+    needs: replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Check out aggregator
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Check out pinned ODR engine
+        uses: actions/checkout@v4
+        with:
+          ref: 35a6b801e33d28ad45be469db7c5c2155c8eecba
+          path: odr_engine
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install aggregation dependencies
+        run: python -m pip install --upgrade pip numpy pandas requests
+
+      - name: Download all 12 shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: odr-shard-*
+          path: artifacts/shards
+          merge-multiple: false
+
+      - name: Aggregate and validate results
+        run: |
+          python -m py_compile scripts/aggregate_odr_feed_shards.py odr_engine/intraday_odr.py
+          python scripts/aggregate_odr_feed_shards.py
+
+      - name: Upload final IEX/SIP comparison
         uses: actions/upload-artifact@v4
         with:
           name: odr-iex-sip-six-month-replay
-          path: artifacts/
+          path: artifacts/final/
           if-no-files-found: error
           retention-days: 30
