@@ -3699,7 +3699,7 @@ def run_swing_five_minute_closeout():
     if not SWING_CLOSEOUT_ENABLED:
         return
     now = datetime.now(NY)
-    if now.weekday() >= 5 or (now.hour, now.minute) < (9, 35) or (now.hour, now.minute) >= (16, 0):
+    if now.weekday() >= 5 or (now.hour, now.minute) < (9, 35) or (now.hour, now.minute) >= (16, 5):
         return
     if not closeout_scan_lock.acquire(blocking=False):
         logger.warning("Five-minute closeout scan skipped: previous scan still running")
