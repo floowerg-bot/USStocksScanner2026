@@ -11,14 +11,6 @@ on:
         description: "Inclusive end date (YYYY-MM-DD, New York)"
         required: true
         type: string
-  # One-time push trigger to start the archive; manual dispatch remains available.
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/intraday-sip-candle-archive.yml"
-  # One-time scheduled kick; remove this dated entry immediately after start.
-  schedule:
-    - cron: "20 12 13 12 *"
 
 permissions:
   contents: read
