@@ -1,0 +1,63 @@
+name: Isolated ODR IEX vs SIP Six-Month Replay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-odr-iex-sip-replay
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ODR_BACKTEST_SLIPPAGE_BPS: "5"
+      ODR_BACKTEST_FEE_BPS: "0"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Check out research runner
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Check out pinned ODR engine (read-only source)
+        uses: actions/checkout@v4
+        with:
+          ref: intraday-production
+          path: odr_engine
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install replay dependencies
+        run: python -m pip install --upgrade pip numpy pandas requests
+
+      - name: Validate read-only credentials and code
+        run: |
+          test -n "$ALPACA_API_KEY"
+          test -n "$ALPACA_SECRET_KEY"
+          python -m py_compile scripts/run_odr_feed_comparison.py odr_engine/intraday_odr.py
+          if grep -nE 'submit_order|place_order|POST|PATCH|DELETE|intraday_state|_connect\(' scripts/run_odr_feed_comparison.py; then
+            echo "Unexpected write-capable code path found"
+            exit 1
+          fi
+
+      - name: Run matched-period IEX and SIP ODR replay
+        run: python scripts/run_odr_feed_comparison.py
+
+      - name: Upload comparison reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: odr-iex-sip-six-month-replay
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
