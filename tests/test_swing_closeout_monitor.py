@@ -30,7 +30,7 @@ class SwingCloseoutMonitorTests(unittest.TestCase):
     def test_excludes_premarket_and_after_hours(self):
         idx = pd.DatetimeIndex([
             pd.Timestamp("2026-12-14 14:25:00", tz="UTC"),
-            pd.Timestamp("2026-12-14 20:00:00", tz="UTC"),
+            pd.Timestamp("2026-12-14 21:00:00", tz="UTC"),
         ])
         frame = pd.DataFrame(
             {"High": [101, 102], "Low": [99, 100], "Close": [100, 101]},
