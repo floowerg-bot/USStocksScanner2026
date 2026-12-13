@@ -1,12 +1,9 @@
-"""Five-minute closeout scanner for active Swing recommendations.
-
-This module is intentionally dependency-injected: callers provide market data,
-a Neon connection factory, and active recommendation records. It never sends
-Telegram messages and never changes recommendation status.
-"""
+"""Five-minute closeout monitor and at-most-once Telegram outbox dispatcher."""
 from __future__ import annotations
 
-import json\nfrom datetime import datetime, timedelta, timezone
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
@@ -20,20 +17,19 @@ BAR_INTERVAL = timedelta(minutes=5)
 def _utc(value: datetime) -> datetime:
     stamp = pd.Timestamp(value)
     if stamp.tzinfo is None:
-        raise ValueError("bar timestamps must be timezone-aware")
+        raise ValueError("timestamps must be timezone-aware")
     return stamp.to_pydatetime().astimezone(UTC)
 
 
 def completed_regular_session_bars(frame: pd.DataFrame, now: datetime) -> list[tuple[datetime, Any]]:
-    """Return only fully closed 5m bars inside the US regular session."""
+    """Return only fully closed 5m bars within 09:30-16:00 America/New_York."""
     current = _utc(now)
     if frame is None or frame.empty:
         return []
     if isinstance(frame.columns, pd.MultiIndex):
         frame = frame.copy()
         frame.columns = [c[0] if isinstance(c, tuple) else c for c in frame.columns]
-    required = {"High", "Low", "Close"}
-    if not required.issubset(set(frame.columns)):
+    if not {"High", "Low", "Close"}.issubset(set(frame.columns)):
         raise ValueError("5m data missing High/Low/Close columns")
 
     completed = []
@@ -55,9 +51,8 @@ def completed_regular_session_bars(frame: pd.DataFrame, now: datetime) -> list[t
 
 
 def classify_bar(row: Any, target: float, stop: float) -> str | None:
-    """Classify a closed bar; never invent intrabar ordering."""
-    high = float(row["High"])
-    low = float(row["Low"])
+    """Classify a closed bar without assuming the order of intrabar extremes."""
+    high, low = float(row["High"]), float(row["Low"])
     if high >= target and low <= stop:
         return "AMBIGUOUS"
     if high >= target:
@@ -67,21 +62,25 @@ def classify_bar(row: Any, target: float, stop: float) -> str | None:
     return None
 
 
+def _event_key(recommendation_id: str, symbol: str, event_type: str, bar_close: datetime) -> str:
+    stamp = _utc(bar_close).isoformat(timespec="seconds")
+    raw = "|".join((recommendation_id, symbol.upper(), event_type, stamp))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def scan_active_recommendations(
     *,
     records: list[dict[str, Any]],
     download_history: Callable[..., pd.DataFrame | None],
     connect: Callable[[], Any],
     now: datetime | None = None,
+    recipients: list[str] | None = None,
 ) -> dict[str, int]:
-    """Persist the first terminal event per ACTIVE recommendation.
-
-    The caller must pass records loaded from Neon. Only ACTIVE records are
-    queried. Unique recommendation/event constraints make repeated scheduler
-    passes idempotent.
-    """
+    """Persist only the first completed-bar terminal event for each ACTIVE recommendation."""
     current = _utc(now or datetime.now(UTC))
+    recipient_ids = sorted({str(value).strip() for value in (recipients or []) if str(value).strip()})
     counts = {"active": 0, "bars": 0, "inserted": 0, "ambiguous": 0, "errors": 0}
+
     for record in records:
         if str(record.get("status", "")).upper() != "ACTIVE":
             continue
@@ -91,6 +90,7 @@ def scan_active_recommendations(
         if not symbol or not rec_id:
             counts["errors"] += 1
             continue
+
         try:
             entry = float(record.get("entry_price") or 0)
             target = float(record.get("target_price") or 0)
@@ -105,6 +105,7 @@ def scan_active_recommendations(
             frame = download_history(symbol, period="5d", interval="5m", auto_adjust=True)
             bars = completed_regular_session_bars(frame, current)
             counts["bars"] += len(bars)
+
             with connect() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
@@ -116,12 +117,12 @@ def scan_active_recommendations(
                     continue
 
                 for opened, row in bars:
-                    if opened + BAR_INTERVAL <= created_utc:
+                    closed = opened + BAR_INTERVAL
+                    if closed <= created_utc:
                         continue
                     event_type = classify_bar(row, target, stop)
-                    if not event_type:
+                    if event_type is None:
                         continue
-                    closed = opened + BAR_INTERVAL
                     key = _event_key(rec_id, symbol, event_type, closed)
                     payload = {
                         "symbol": symbol,
@@ -143,10 +144,20 @@ def scan_active_recommendations(
                             VALUES (%s,%s,%s,%s,%s,%s,'PENDING',%s::jsonb,NOW(),NOW())
                             ON CONFLICT DO NOTHING RETURNING event_key
                             """,
-                            (key, rec_id, symbol, event_type, opened, closed,
-                             json.dumps(payload)),
+                            (key, rec_id, symbol, event_type, opened, closed, json.dumps(payload)),
                         )
                         inserted = cur.fetchone() is not None
+                    if inserted and recipient_ids:
+                        with conn.cursor() as cur:
+                            cur.executemany(
+                                """
+                                INSERT INTO public.swing_alert_deliveries
+                                  (event_key,chat_id,state,created_at,updated_at)
+                                VALUES (%s,%s,'PENDING',NOW(),NOW())
+                                ON CONFLICT (event_key,chat_id) DO NOTHING
+                                """,
+                                [(key, chat_id) for chat_id in recipient_ids],
+                            )
                     conn.commit()
                     if inserted:
                         counts["inserted"] += 1
@@ -158,33 +169,31 @@ def scan_active_recommendations(
     return counts
 
 
-def _event_key(recommendation_id: str, symbol: str, event_type: str, bar_close: datetime) -> str:
-    import hashlib
-    stamp = _utc(bar_close).isoformat(timespec="seconds")
-    raw = "|".join((recommendation_id, symbol, event_type, stamp))
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-
 def mark_orphaned_deliveries_unknown(connect: Callable[[], Any]) -> int:
     """Quarantine any in-flight recipient send after process restart."""
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """UPDATE public.swing_alert_deliveries
-                   SET state='UNKNOWN',
-                       last_error=COALESCE(last_error,'process restarted during Telegram send; reconcile manually'),
-                       updated_at=NOW()
-                   WHERE state='SENDING'"""
+                """
+                UPDATE public.swing_alert_deliveries
+                SET state='UNKNOWN',
+                    last_error=COALESCE(last_error,'process restarted during Telegram send; reconcile manually'),
+                    updated_at=NOW()
+                WHERE state='SENDING'
+                """
             )
             count = cur.rowcount
             cur.execute(
-                """UPDATE public.swing_alert_outbox o
-                   SET state='UNKNOWN', updated_at=NOW(),
-                       last_error=COALESCE(o.last_error,'one or more recipient sends require reconciliation')
-                   WHERE o.state='SENDING'
-                     AND EXISTS (SELECT 1 FROM public.swing_alert_deliveries d
-                                 WHERE d.event_key=o.event_key AND d.state='UNKNOWN')"""
+                """
+                UPDATE public.swing_alert_outbox o
+                SET state='UNKNOWN', updated_at=NOW(),
+                    last_error=COALESCE(o.last_error,'one or more recipient sends require reconciliation')
+                WHERE o.state='SENDING'
+                  AND EXISTS (
+                    SELECT 1 FROM public.swing_alert_deliveries d
+                    WHERE d.event_key=o.event_key AND d.state='UNKNOWN'
+                  )
+                """
             )
         conn.commit()
     return count
@@ -196,7 +205,7 @@ def dispatch_pending_deliveries(
     send_message: Callable[[str, str], Any],
     limit: int = 20,
 ) -> dict[str, int]:
-    """At-most-one automatic send attempt for each recipient/event pair."""
+    """One automatic send attempt per recipient/event; ambiguous results become UNKNOWN."""
     result = {"claimed": 0, "sent": 0, "unknown": 0, "failed": 0}
     for _ in range(max(0, int(limit))):
         with connect() as conn:
@@ -232,48 +241,54 @@ def dispatch_pending_deliveries(
                     (event_key,),
                 )
             conn.commit()
+
         result["claimed"] += 1
         if event is None:
             state, message_id, error = "FAILED", None, "outbox event missing"
         else:
             symbol, event_type, payload = event
             payload = payload if isinstance(payload, dict) else json.loads(payload)
-            message = _format_closeout_message(symbol, event_type, payload)
             try:
-                response = send_message(chat_id, message)
+                response = send_message(chat_id, _format_closeout_message(symbol, event_type, payload))
                 if response and response.get("ok") is True:
                     state = "SENT"
                     message_id = str(response.get("result", {}).get("message_id") or "")
                     error = None
                 else:
-                    # Network/API failure is ambiguous: never retry automatically.
                     state, message_id, error = "UNKNOWN", None, "Telegram acceptance could not be confirmed"
             except Exception as exc:
                 state, message_id, error = "UNKNOWN", None, str(exc)[:500]
+
         with connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    """UPDATE public.swing_alert_deliveries
-                       SET state=%s,telegram_message_id=%s,last_error=%s,updated_at=NOW(),
-                           sent_at=CASE WHEN %s='SENT' THEN NOW() ELSE sent_at END
-                       WHERE event_key=%s AND chat_id=%s""",
+                    """
+                    UPDATE public.swing_alert_deliveries
+                    SET state=%s,telegram_message_id=%s,last_error=%s,updated_at=NOW(),
+                        sent_at=CASE WHEN %s='SENT' THEN NOW() ELSE sent_at END
+                    WHERE event_key=%s AND chat_id=%s
+                    """,
                     (state, message_id, error, state, event_key, chat_id),
                 )
                 cur.execute(
-                    """SELECT COUNT(*),COUNT(*) FILTER (WHERE state='SENT'),
-                              COUNT(*) FILTER (WHERE state='UNKNOWN'),
-                              COUNT(*) FILTER (WHERE state='FAILED'),
-                              COUNT(*) FILTER (WHERE state IN ('PENDING','SENDING'))
-                       FROM public.swing_alert_deliveries WHERE event_key=%s""",
+                    """
+                    SELECT COUNT(*),COUNT(*) FILTER (WHERE state='SENT'),
+                           COUNT(*) FILTER (WHERE state='UNKNOWN'),
+                           COUNT(*) FILTER (WHERE state='FAILED'),
+                           COUNT(*) FILTER (WHERE state IN ('PENDING','SENDING'))
+                    FROM public.swing_alert_deliveries WHERE event_key=%s
+                    """,
                     (event_key,),
                 )
                 total, sent, unknown, failed, outstanding = cur.fetchone()
                 if total and outstanding == 0:
                     aggregate = "SENT" if sent == total else "UNKNOWN" if unknown else "FAILED"
                     cur.execute(
-                        """UPDATE public.swing_alert_outbox SET state=%s,updated_at=NOW(),
-                           sent_at=CASE WHEN %s='SENT' THEN NOW() ELSE sent_at END
-                           WHERE event_key=%s""",
+                        """
+                        UPDATE public.swing_alert_outbox SET state=%s,updated_at=NOW(),
+                            sent_at=CASE WHEN %s='SENT' THEN NOW() ELSE sent_at END
+                        WHERE event_key=%s
+                        """,
                         (aggregate, aggregate, event_key),
                     )
             conn.commit()
@@ -282,17 +297,16 @@ def dispatch_pending_deliveries(
 
 
 def _format_closeout_message(symbol: str, event_type: str, payload: dict[str, Any]) -> str:
-    if event_type == "TARGET":
-        title = "🎯 تحقق الهدف"
-    elif event_type == "STOP":
-        title = "🛑 تحقق وقف الخسارة"
-    else:
-        title = "⚠️ نتيجة ملتبسة"
+    title = {
+        "TARGET": "🎯 تحقق الهدف",
+        "STOP": "🛑 تحقق وقف الخسارة",
+        "AMBIGUOUS": "⚠️ نتيجة ملتبسة",
+    }.get(event_type, "تنبيه متابعة")
     return (
-        f"{title}: {symbol}\\n"
-        f"الدخول: ${float(payload.get('entry_price') or 0):.2f}\\n"
-        f"الهدف: ${float(payload.get('target_price') or 0):.2f}\\n"
-        f"الوقف: ${float(payload.get('stop_price') or 0):.2f}\\n"
-        f"إغلاق الشمعة: {payload.get('condition_at','غير متاح')}\\n"
+        f"{title}: {symbol}\n"
+        f"الدخول: ${float(payload.get('entry_price') or 0):.2f}\n"
+        f"الهدف: ${float(payload.get('target_price') or 0):.2f}\n"
+        f"الوقف: ${float(payload.get('stop_price') or 0):.2f}\n"
+        f"إغلاق الشمعة: {payload.get('condition_at','غير متاح')}\n"
         "متابعة افتراضية فقط — لم يتم إرسال أي أمر تداول."
     )
