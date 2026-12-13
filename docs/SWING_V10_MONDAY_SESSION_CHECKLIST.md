@@ -49,11 +49,11 @@ For every active recommendation, record:
 No item is marked **اجتاز** without a concrete evidence ID/link. All nine closeout tests must pass, including the live-session and restart checks, before Swing V10 is declared closed. Do not merge or deploy this isolated work until reviewed and explicitly approved.
 
 ## Latest isolated CI evidence — 2026-12-14
-Tested PR merge commit includes isolated head `0141510318d206c0ce975760c56ee06b6a45eeed` over production base `b46a5bf8facc99766d7195f3bb34ea53a36fbc3a`.
-- [Swing isolated closeout tests — run 49165157202](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165157202): **success**, 11 unit tests; the monitor-specific file contributes five pure-function tests (completed bars, session filter, timestamp validation, TARGET/STOP/AMBIGUOUS classification).
-- [Swing Scan Schedule Tests — run 49165157080](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165157080): **success**.
-- [Swing recommendations tests — run 49165157089](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165157089): **success**.
-- [Swing Security Maintenance Checks — run 49165157096](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165157096): **success**.
-- The closeout monitor now requests raw intraday OHLC with `auto_adjust=False`, matching the raw recommendation entry/target/stop levels. This was reviewed in the isolated branch.
-- **Coverage limitation:** the current closeout test suite does not exercise the database scan transaction, watermark replay, recipient outbox dispatcher, Telegram acceptance/UNKNOWN reconciliation, or process-restart recovery end-to-end. Passing the 11 tests is not evidence those paths work live.
+Current isolated branch head: `3ef64d1d722b2e3f8a44e34a1b983df867431310`; production base remains `b46a5bf8facc99766d7195f3bb34ea53a36fbc3a`.
+- [Swing isolated closeout tests — run 49165467807](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165467807): **success**, 14 unit tests. New tests cover confirmed Telegram acceptance being recorded once, ambiguous Telegram results becoming UNKNOWN without automatic retry, and in-flight SENDING deliveries being quarantined as UNKNOWN after restart.
+- [Swing Scan Schedule Tests — run 49165467863](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165467863): **success**.
+- [Swing recommendations tests — run 49165467897](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165467897): **success**.
+- [Swing Security Maintenance Checks — run 49165467799](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49165467799): **success**.
+- The closeout monitor requests raw intraday OHLC with `auto_adjust=False`, matching raw recommendation entry/target/stop levels.
+- **Remaining coverage limitation:** the new delivery/restart tests use a fake in-memory database. They validate dispatcher state transitions and at-most-once behavior in unit tests, but do not replace a real Neon transaction test, provider-bar replay test, actual Telegram delivery reconciliation, or a real process restart. Live latency and downtime recovery still require isolated operational evidence.
 - No test Telegram message was sent. No production flag was enabled, no production deploy or merge was performed, and no paid resource was created.
