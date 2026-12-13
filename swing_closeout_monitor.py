@@ -147,17 +147,59 @@ def scan_active_recommendations(
                             (key, rec_id, symbol, event_type, opened, closed, json.dumps(payload)),
                         )
                         inserted = cur.fetchone() is not None
-                    if inserted and recipient_ids:
+                    if inserted:
+                        # Close the recommendation in the same transaction as the durable event.
+                        # This prevents the legacy daily updater from sending a second alert.
+                        closed_record = dict(record)
+                        pnl = round(((target if event_type == "TARGET" else stop if event_type == "STOP" else float(row["Close"])) - entry) / entry * 100, 2)
+                        close_status = {
+                            "TARGET": ("TARGET_HIT", "WIN"),
+                            "STOP": ("STOP_HIT", "LOSS"),
+                            "AMBIGUOUS": ("AMBIGUOUS", "AMBIGUOUS"),
+                        }[event_type]
+                        closed_record.update({
+                            "status": close_status[0],
+                            "result": close_status[1],
+                            "closed_at": closed.isoformat(),
+                            "result_date": closed.astimezone(NY).date().isoformat(),
+                            "result_price": target if event_type == "TARGET" else stop if event_type == "STOP" else float(row["Close"]),
+                            "result_high": float(row["High"]),
+                            "result_low": float(row["Low"]),
+                            "current_price": float(row["Close"]),
+                            "price": float(row["Close"]),
+                            "profit_loss_pct": pnl,
+                            "days_remaining": 0,
+                            "closeout_event_key": key,
+                            "closeout_detected_at": current.isoformat(),
+                            "alert_flags": dict(closed_record.get("alert_flags") or {}),
+                        })
+                        closed_record["alert_flags"].update({
+                            "target": event_type == "TARGET",
+                            "stop": event_type == "STOP",
+                            "ambiguous": event_type == "AMBIGUOUS",
+                        })
                         with conn.cursor() as cur:
-                            cur.executemany(
+                            cur.execute(
                                 """
-                                INSERT INTO public.swing_alert_deliveries
-                                  (event_key,chat_id,state,created_at,updated_at)
-                                VALUES (%s,%s,'PENDING',NOW(),NOW())
-                                ON CONFLICT (event_key,chat_id) DO NOTHING
+                                UPDATE public.recommendations
+                                SET status=%s,record_data=%s::jsonb,updated_at=NOW()
+                                WHERE id=%s AND status='ACTIVE'
                                 """,
-                                [(key, chat_id) for chat_id in recipient_ids],
+                                (closed_record["status"], json.dumps(closed_record), rec_id),
                             )
+                            if cur.rowcount != 1:
+                                raise RuntimeError("active recommendation changed during closeout transaction")
+                        if recipient_ids:
+                            with conn.cursor() as cur:
+                                cur.executemany(
+                                    """
+                                    INSERT INTO public.swing_alert_deliveries
+                                      (event_key,chat_id,state,created_at,updated_at)
+                                    VALUES (%s,%s,'PENDING',NOW(),NOW())
+                                    ON CONFLICT (event_key,chat_id) DO NOTHING
+                                    """,
+                                    [(key, chat_id) for chat_id in recipient_ids],
+                                )
                     conn.commit()
                     if inserted:
                         counts["inserted"] += 1
