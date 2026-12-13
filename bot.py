@@ -3738,6 +3738,8 @@ def scheduler_loop():
             today = now.strftime("%Y-%m-%d")
 
             if is_nyse_trading_day(now.date()):
+                run_swing_five_minute_closeout()
+
                 if is_time_due(now, MARKET_SCAN_HOUR, MARKET_SCAN_MINUTE):
                     _run_scheduled_task(
                         "market_scan_date",
