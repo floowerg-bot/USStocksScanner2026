@@ -298,7 +298,8 @@ def create_recommendation(data):
     if not symbol:
         return None, "INVALID_SYMBOL"
 
-    if str(data.get("signal", "")).upper() != "STRONG BUY":
+    signal = str(data.get("signal", "")).upper()
+    if signal not in ("STRONG BUY", "EARLY OPPORTUNITY"):
         return None, "SIGNAL_NOT_ELIGIBLE"
 
     if str(data.get("sharia", "UNKNOWN")).upper() != "HALAL":
@@ -315,7 +316,8 @@ def create_recommendation(data):
     r = normalize_record({
         "id": str(uuid.uuid4()),
         "symbol": symbol,
-        "signal": "STRONG BUY",
+        "signal": signal,
+        "recommendation_type": "EARLY" if signal == "EARLY OPPORTUNITY" else "STANDARD",
         "markets": data.get("markets", []),
         "sharia": "HALAL",
         "score": data.get("score", 0),
@@ -323,8 +325,8 @@ def create_recommendation(data):
         "reference_close": data.get("reference_close"),
         "entry_quote_timestamp": data.get("entry_quote_timestamp"),
         "entry_price": price,
-        "target_price": round(price * 1.10, 2),
-        "stop_price": round(price * 0.95, 2),
+        "target_price": float(data.get("target_price") or round(price * 1.10, 2)),
+        "stop_price": float(data.get("stop_price") or round(price * 0.95, 2)),
         "price": price,
         "current_price": price,
         "status": "ACTIVE",
@@ -951,6 +953,13 @@ def get_market_universe():
     for symbol in get_dow_symbols():
         universe.setdefault(symbol, []).append("DOW JONES")
 
+    # Include user watchlists so newly listed symbols can use the early-history path.
+    for symbols in watchlists.values():
+        for symbol in symbols if isinstance(symbols, list) else []:
+            normalized = str(symbol).strip().upper().replace(".", "-")
+            if normalized:
+                universe.setdefault(normalized, []).append("WATCHLIST")
+
     return universe
 
 
@@ -1001,7 +1010,7 @@ def get_completed_data(df):
         if (
             in_session
             and last.date() == now.date()
-            and len(df) > 60
+            and len(df) > 1
         ):
             return df.iloc[:-1]
 
@@ -1073,13 +1082,17 @@ def analyze_stock(symbol):
 
         df = normalize_data(df)
 
-        if df is None or len(df) < 60:
+        if df is None or len(df) < 20:
             return None
 
         df = get_completed_data(df)
 
-        if df is None or len(df) < 60:
+        if df is None or len(df) < 20:
             return None
+
+        if len(df) < 60:
+            from swing_early_opportunity import analyze_early_opportunity
+            return analyze_early_opportunity(symbol, df, calculate_rsi)
 
         close = df["Close"].astype(float)
         high = df["High"].astype(float)
@@ -1841,6 +1854,8 @@ def get_recommendation_summary():
 
     weekly = recent(5)
     monthly = recent(22)
+    early_records = [r for r in records if r.get("recommendation_type") == "EARLY"]
+    standard_records = [r for r in records if r.get("recommendation_type") != "EARLY"]
 
     return {
         "total": len(records),
@@ -1871,6 +1886,10 @@ def get_recommendation_summary():
         ),
 
         "success_rate": success_rate(records),
+        "standard_success_rate": success_rate(standard_records),
+        "standard_closed": sum(r.get("status") in ("TARGET_HIT", "STOP_HIT") for r in standard_records),
+        "early_success_rate": success_rate(early_records),
+        "early_closed": sum(r.get("status") in ("TARGET_HIT", "STOP_HIT") for r in early_records),
 
         "weekly": {
             "total": len(weekly),
@@ -1936,16 +1955,25 @@ def send_recommendation_card(chat_id, item):
     price_label_ar = "الدخول" if item.get("entry_from_record") else "السعر"
 
     english = language_of(chat_id) == "en"
+    early_warning = (
+        "⚠️ Limited history; early opportunity, not a full Swing signal.\n"
+        if item["signal"] == "EARLY OPPORTUNITY" else ""
+    )
+    early_warning_ar = (
+        "⚠️ بيانات تاريخية محدودة؛ فرصة مبكرة وليست توصية Swing مكتملة.\n"
+        if item["signal"] == "EARLY OPPORTUNITY" else ""
+    )
 
     if english:
 
         message = (
-            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - WATCH'}</b>\n"
+            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟣 EARLY OPPORTUNITY' if item['signal'] == 'EARLY OPPORTUNITY' else '🟡 MEDIUM - WATCH'}</b>\n"
             f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
             "━━━━━━━━━━━━━━\n"
             f"💵 {price_label_en}: ${price:.2f}\n"
             f"🎯 Indicative target: ${target_price:.2f}\n"
             f"🛑 Indicative stop: ${stop_price:.2f}\n"
+            f"{early_warning}"
             "━━━━━━━━━━━━━━\n"
             f"📊 Score: {item['score']}/100\n"
             f"📈 RSI: {item['rsi']:.1f}\n"
@@ -1958,12 +1986,13 @@ def send_recommendation_card(chat_id, item):
     else:
 
         message = (
-            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - للمراقبة'}</b>\n"
+            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟣 فرصة مبكرة' if item['signal'] == 'EARLY OPPORTUNITY' else '🟡 MEDIUM - للمراقبة'}</b>\n"
             f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
             "━━━━━━━━━━━━━━\n"
             f"💵 {price_label_ar}: ${price:.2f}\n"
             f"🎯 الهدف النظري: ${target_price:.2f}\n"
             f"🛑 وقف الخسارة النظري: ${stop_price:.2f}\n"
+            f"{early_warning_ar}"
             "━━━━━━━━━━━━━━\n"
             f"📊 التقييم: {item['score']}/100\n"
             f"📈 RSI: {item['rsi']:.1f}\n"
@@ -2021,10 +2050,12 @@ def scan_market():
 
         # Fail closed on materially incomplete market data: do not create
         # fresh recommendations from a partial universe scan.
-        coverage = (
-            len(results) / len(universe)
-            if universe else 0.0
-        )
+        core_symbols = {
+            symbol for symbol, markets in universe.items()
+            if any(market in ("NASDAQ-100", "DOW JONES") for market in markets)
+        }
+        core_analyzed = sum(symbol in by_symbol for symbol in core_symbols)
+        coverage = core_analyzed / len(core_symbols) if core_symbols else 0.0
         if coverage < 0.80:
             report = (
                 "⚠️ فحص السوق غير مكتمل - لم يتم إصدار توصيات جديدة.\n\n"
@@ -2050,7 +2081,8 @@ def scan_market():
             if x["signal"] == "MEDIUM"
         ]
 
-        candidates = strong + medium
+        early = [x for x in results if x["signal"] == "EARLY OPPORTUNITY"]
+        candidates = strong + medium + early
 
         for item in candidates:
             item["sharia"] = check_sharia(item["symbol"])
@@ -2062,6 +2094,11 @@ def scan_market():
 
         halal_medium = [
             x for x in medium
+            if x["sharia"] == "HALAL"
+        ]
+
+        halal_early = [
+            x for x in early
             if x["sharia"] == "HALAL"
         ]
 
@@ -2086,7 +2123,7 @@ def scan_market():
         )
 
         ready = [
-            x for x in halal_strong
+            x for x in halal_strong + halal_early
             if x["entry_allowed"]
         ]
         validated_ready_count = 0
@@ -2129,6 +2166,18 @@ def scan_market():
                 )
                 continue
 
+            if item["signal"] == "EARLY OPPORTUNITY":
+                early_stop = float(item["stop_price"])
+                quote_risk = (quote_price - early_stop) / quote_price if quote_price > 0 else float("inf")
+                if not 0.01 <= quote_risk <= 0.06:
+                    item["entry_allowed"] = False
+                    item["entry_quote_blocked"] = True
+                    item["entry_block_reason"] = "EARLY_RISK_CHANGED_BY_QUOTE"
+                    logger.info("Early opportunity blocked for %s: quote changed structural risk to %.4f", item["symbol"], quote_risk)
+                    continue
+                item["stop_price"] = round(early_stop, 2)
+                item["target_price"] = round(quote_price + 2 * (quote_price - early_stop), 2)
+
             record, state = create_recommendation({
                 "symbol": item["symbol"],
                 "price": quote_price,
@@ -2148,8 +2197,11 @@ def scan_market():
                     "rebound_guard": item.get("rebound_guard"),
                     "reference_candle_date": item.get("candle_date"),
                     "entry_gap_pct": quote_gap,
+                    "recommendation_type": item.get("recommendation_type", "STANDARD"),
                 },
-                "signal": "STRONG BUY",
+                "signal": item["signal"],
+                "target_price": item.get("target_price"),
+                "stop_price": item.get("stop_price"),
                 "markets": item.get("markets", []),
                 "sharia": item.get("sharia"),
                 "score": item.get("score", 0)
@@ -2163,6 +2215,8 @@ def scan_market():
                 item["price"] = levels["entry_price"]
                 item["target_price"] = levels["target_price"]
                 item["stop_price"] = levels["stop_price"]
+                item["signal"] = record.get("signal", item["signal"])
+                item["recommendation_type"] = record.get("recommendation_type", item.get("recommendation_type", "STANDARD"))
                 item["entry_from_record"] = True
                 validated_ready_count += 1
             else:
@@ -2179,7 +2233,7 @@ def scan_market():
         sync_virtual_positions()
 
         waiting = [
-            x for x in halal_strong + halal_medium
+            x for x in halal_strong + halal_medium + halal_early
             if not x["entry_allowed"] or x.get("entry_quote_blocked")
         ]
 
@@ -2192,22 +2246,31 @@ def scan_market():
             "📊 Nasdaq-100 + Dow Jones Swing Scanner V10\n\n"
             f"🔵 Nasdaq-100: {sum('NASDAQ-100' in v for v in universe.values())}\n"
             f"🟣 Dow Jones: {sum('DOW JONES' in v for v in universe.values())}\n"
+            f"⭐ Watchlist symbols: {sum('WATCHLIST' in v for v in universe.values())}\n"
             f"🔍 Unique analyzed: {len(results)}\n"
             f"⚠️ Failed downloads: {failed}\n\n"
             f"🟢 Strong BUY (AAOIFI): {len(halal_strong)}\n"
             f"🟡 Medium (AAOIFI): {len(halal_medium)}\n"
+            f"🟣 Early Opportunity (AAOIFI): {len(halal_early)}\n"
             f"🎯 Entry Ready: {validated_ready_count}\n"
             f"🟡 RSI Caution: {len(caution)}\n"
             f"🟠 Waiting: {len(waiting)}\n\n"
-            f"🕌 AAOIFI eligible: {len(halal_strong) + len(halal_medium)}\n"
+            f"🕌 AAOIFI eligible: {len(halal_strong) + len(halal_medium) + len(halal_early)}\n"
             f"🔴 Excluded: {len(haram)}\n"
             f"🟡 Unknown: {len(unknown)}\n"
             f"📂 Open virtual positions: {len(positions)}\n\n"
             "ℹ️ التداول الفعلي غير مفعّل."
         )
 
+        # Early opportunities are user-facing only after both technical
+        # confirmation and fresh-quote validation. Unconfirmed early setups
+        # remain internal and are counted in the scan report.
+        confirmed_early = [
+            x for x in halal_early
+            if x["entry_allowed"] and not x.get("entry_quote_blocked")
+        ]
         eligible = sorted(
-            halal_strong + halal_medium,
+            halal_strong + halal_medium + confirmed_early,
             key=lambda x: (x["score"], x["entry_allowed"]),
             reverse=True
         )
@@ -2275,6 +2338,12 @@ def send_stock_details(chat_id, symbol):
 
     sharia = check_sharia(symbol)
 
+    ema50_text = (
+        f"${analysis['ema50']:.2f}"
+        if analysis.get("ema50") is not None
+        else "غير متاح بسبب قصر التاريخ"
+    )
+
     message = (
         f"📊 <b>تفاصيل {html.escape(symbol)}</b>\n"
         "━━━━━━━━━━━━━━\n"
@@ -2282,7 +2351,7 @@ def send_stock_details(chat_id, symbol):
         f"📊 التقييم: {analysis['score']}/100\n"
         f"📈 RSI: {analysis['rsi']:.1f}\n"
         f"📉 EMA20: ${analysis['ema20']:.2f}\n"
-        f"📉 EMA50: ${analysis['ema50']:.2f}\n"
+        f"📉 EMA50: {ema50_text}\n"
         f"📈 MACD: {analysis['macd']:.4f}\n"
         f"📦 Volume: {analysis['volume_ratio']:.2f}x\n"
         f"🟢 الدعم: ${analysis['support']:.2f}\n"
@@ -2321,13 +2390,21 @@ def send_individual_analysis(chat_id, symbol):
 
     if analysis["entry_allowed"] and sharia == "HALAL":
 
-        decision = "🟢 شراء | BUY"
-
-        levels = (
-            f"الدخول: ${price:.2f}\n"
-            f"الهدف النظري: ${price * 1.10:.2f} (+10%)\n"
-            f"وقف الخسارة النظري: ${price * 0.95:.2f} (-5%)"
-        )
+        if analysis.get("signal") == "EARLY OPPORTUNITY":
+            decision = "🟣 فرصة مبكرة | EARLY OPPORTUNITY"
+            levels = (
+                f"الدخول المرجعي: ${price:.2f}\n"
+                f"الهدف الهيكلي (2R): ${float(analysis['target_price']):.2f}\n"
+                f"وقف الخسارة الهيكلي: ${float(analysis['stop_price']):.2f}\n"
+                "⚠️ تاريخ التداول محدود؛ ليست توصية Swing مكتملة."
+            )
+        else:
+            decision = "🟢 شراء | BUY"
+            levels = (
+                f"الدخول: ${price:.2f}\n"
+                f"الهدف النظري: ${price * 1.10:.2f} (+10%)\n"
+                f"وقف الخسارة النظري: ${price * 0.95:.2f} (-5%)"
+            )
 
     elif (
         analysis["trend_down"]
@@ -2391,7 +2468,7 @@ def check_watchlist_alerts():
 
             eligible = (
                 analysis["sharia"] == "HALAL"
-                and analysis["signal"] in ("STRONG BUY", "MEDIUM")
+                and analysis["signal"] in ("STRONG BUY", "MEDIUM", "EARLY OPPORTUNITY")
                 and analysis["entry_allowed"]
             )
 
@@ -2476,7 +2553,11 @@ def _handle_recommendation_view(chat_id, view):
     for record in selected:
         symbol = str(record.get("symbol", "-")).upper()[:7]
         signal = str(record.get("signal", "BUY")).upper()
-        signal = "STRONG BUY" if signal == "STRONG BUY" else "BUY"
+        signal = (
+            "EARLY" if record.get("recommendation_type") == "EARLY"
+            else "STRONG BUY" if signal == "STRONG BUY"
+            else "BUY"
+        )
         status = str(record.get("status", "-")).upper()
         icon = (
             "🎯" if status == "TARGET_HIT"
@@ -2576,7 +2657,9 @@ def handle_performance(chat_id):
         f"🛑 وقف الخسارة: {summary['stop_hit']}\n"
         f"⏳ المنتهية: {summary['expired']}\n"
         f"⚠️ الملتبسة: {summary['ambiguous']}\n"
-        f"🏆 نسبة النجاح: {summary['success_rate']:.2f}%\n\n"
+        f"🏆 نسبة النجاح الإجمالية: {summary['success_rate']:.2f}%\n"
+        f"🟢 Swing التقليدي: {summary['standard_closed']} مغلقة | نجاح {summary['standard_success_rate']:.2f}%\n"
+        f"🟣 الفرص المبكرة: {summary['early_closed']} مغلقة | نجاح {summary['early_success_rate']:.2f}%\n\n"
         f"📅 آخر 5 جلسات: {weekly['total']} | "
         f"هدف {weekly['target_hit']} | "
         f"وقف {weekly['stop_hit']} | "
