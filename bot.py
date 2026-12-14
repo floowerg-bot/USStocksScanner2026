@@ -2262,8 +2262,15 @@ def scan_market():
             "ℹ️ التداول الفعلي غير مفعّل."
         )
 
+        # Early opportunities are user-facing only after both technical
+        # confirmation and fresh-quote validation. Unconfirmed early setups
+        # remain internal and are counted in the scan report.
+        confirmed_early = [
+            x for x in halal_early
+            if x["entry_allowed"] and not x.get("entry_quote_blocked")
+        ]
         eligible = sorted(
-            halal_strong + halal_medium + halal_early,
+            halal_strong + halal_medium + confirmed_early,
             key=lambda x: (x["score"], x["entry_allowed"]),
             reverse=True
         )
