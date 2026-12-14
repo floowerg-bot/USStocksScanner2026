@@ -2050,10 +2050,12 @@ def scan_market():
 
         # Fail closed on materially incomplete market data: do not create
         # fresh recommendations from a partial universe scan.
-        coverage = (
-            len(results) / len(universe)
-            if universe else 0.0
-        )
+        core_symbols = {
+            symbol for symbol, markets in universe.items()
+            if any(market in ("NASDAQ-100", "DOW JONES") for market in markets)
+        }
+        core_analyzed = sum(symbol in by_symbol for symbol in core_symbols)
+        coverage = core_analyzed / len(core_symbols) if core_symbols else 0.0
         if coverage < 0.80:
             report = (
                 "⚠️ فحص السوق غير مكتمل - لم يتم إصدار توصيات جديدة.\n\n"
@@ -2244,6 +2246,7 @@ def scan_market():
             "📊 Nasdaq-100 + Dow Jones Swing Scanner V10\n\n"
             f"🔵 Nasdaq-100: {sum('NASDAQ-100' in v for v in universe.values())}\n"
             f"🟣 Dow Jones: {sum('DOW JONES' in v for v in universe.values())}\n"
+            f"⭐ Watchlist symbols: {sum('WATCHLIST' in v for v in universe.values())}\n"
             f"🔍 Unique analyzed: {len(results)}\n"
             f"⚠️ Failed downloads: {failed}\n\n"
             f"🟢 Strong BUY (AAOIFI): {len(halal_strong)}\n"
