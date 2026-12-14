@@ -28,6 +28,7 @@ def run_test():
 
     session_date = datetime.now(NY).date()
     timestamp = datetime.now(NY)
+    test_chat_id = "__test_telegram_chat__:" + uuid.uuid4().hex
 
     table_ready = False
 
@@ -104,7 +105,7 @@ def run_test():
 
         delivery = recommendations.save_intraday_recommendation_deliveries(
             recommendation_ids,
-            chat_id="__test_telegram_chat__",
+            chat_id=test_chat_id,
             telegram_message_ids=[987654321],
             delivery_status="SENT",
             sent_at=timestamp,
@@ -120,7 +121,7 @@ def run_test():
                     FROM intraday_recommendation_deliveries
                     WHERE chat_id = %s
                     """,
-                    ("__test_telegram_chat__",),
+                    (test_chat_id,),
                 )
                 delivery_rows = cur.fetchall()
 
@@ -135,7 +136,7 @@ def run_test():
 
         print("PASS: Telegram message IDs linked to recommendation IDs")
 
-        # 3. A later alert for the same ticker and signal is a distinct event.
+        # 3. A later same-symbol alert in the same session must be suppressed.
         from datetime import timedelta
         later_timestamp = timestamp.replace(second=0, microsecond=0) + timedelta(minutes=1)
         later_event = make_item("AAPL", "BUY")
@@ -151,11 +152,13 @@ def run_test():
             [later_event],
             scan_timestamp=later_timestamp,
         )
-        if later_saved.get("inserted") != 1:
-            raise RuntimeError(f"Expected a new later AAPL event, got {later_saved}")
-        if len(later_saved.get("recommendation_ids", [])) != 1:
-            raise RuntimeError("Later alert did not return its own recommendation ID")
-        print("PASS: Later same-symbol/signal alert stored as a distinct event")
+        if later_saved.get("inserted") != 0:
+            raise RuntimeError(f"Later same-session AAPL event was unexpectedly inserted: {later_saved}")
+        if later_saved.get("duplicates") != 0:
+            raise RuntimeError(f"Later event was misclassified as an exact duplicate: {later_saved}")
+        if later_saved.get("suppressed_same_symbol_session") != 1:
+            raise RuntimeError(f"Expected same-symbol/session suppression, got {later_saved}")
+        print("PASS: Later same-symbol alert correctly suppressed for the session")
 
         # 4. Verify real database retrieval
         rows = recommendations.get_intraday_recommendations(
@@ -163,8 +166,8 @@ def run_test():
             limit=100,
         )
 
-        if len(rows) != 3:
-            raise RuntimeError(f"Expected 3 database rows, got {len(rows)}")
+        if len(rows) != 2:
+            raise RuntimeError(f"Expected 2 database rows, got {len(rows)}")
 
         retrieved = {
             (row["symbol"], row["signal"])
@@ -180,8 +183,8 @@ def run_test():
             raise RuntimeError(f"Retrieved records mismatch: {retrieved}")
 
         aapl_rows = [row for row in rows if row["symbol"] == "AAPL"]
-        if len(aapl_rows) != 2 or len({row["signal_at"] for row in aapl_rows}) != 2:
-            raise RuntimeError("Distinct AAPL alert event snapshots were not preserved")
+        if len(aapl_rows) != 1:
+            raise RuntimeError("Same-session AAPL re-entry was incorrectly persisted")
 
         print("PASS: Real recommendation event records retrieved")
 
@@ -190,13 +193,13 @@ def run_test():
             session_date=session_date,
         )
 
-        if summary["BUY"]["total"] != 0 or summary["BUY"]["blocked"] != 2:
+        if summary["BUY"]["total"] != 0 or summary["BUY"]["blocked"] != 1:
             raise RuntimeError(f"BUY blocked-summary mismatch: {summary}")
 
         if summary["STRONG BUY"]["total"] != 0 or summary["STRONG BUY"]["blocked"] != 1:
             raise RuntimeError(f"STRONG BUY blocked-summary mismatch: {summary}")
 
-        if summary["BUY"]["blocked_ACTIVE"] != 2:
+        if summary["BUY"]["blocked_ACTIVE"] != 1:
             raise RuntimeError(f"BUY blocked-active count mismatch: {summary}")
 
         if summary["STRONG BUY"]["blocked_ACTIVE"] != 1:
@@ -221,6 +224,14 @@ def run_test():
             if table_ready:
                 with state._connect() as conn:
                     with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            DELETE FROM intraday_recommendation_deliveries
+                            WHERE chat_id = %s
+                            """,
+                            (test_chat_id,),
+                        )
+
                         cur.execute(
                             """
                             DELETE FROM intraday_recommendations
