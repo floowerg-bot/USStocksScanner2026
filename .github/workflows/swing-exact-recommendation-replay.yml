@@ -1,0 +1,53 @@
+name: Swing Exact Recommendation Replay
+
+on:
+  push:
+    branches:
+      - "audit/swing-recommendation-quality-v1"
+    paths:
+      - "audit/data/swing_recommendations_2026-12-15.json"
+      - "audit/scripts/**"
+      - ".github/workflows/swing-exact-recommendation-replay.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swing-exact-recommendation-replay
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ALPACA_DATA_URL: https://data.alpaca.markets
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install replay dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pandas requests
+      - name: Validate credentials without printing them
+        run: |
+          test -n "$ALPACA_API_KEY" || (echo "Missing ALPACA_API_KEY secret"; exit 2)
+          test -n "$ALPACA_SECRET_KEY" || (echo "Missing ALPACA_SECRET_KEY secret"; exit 2)
+      - name: Compile and replay archived Swing recommendations
+        run: |
+          python -m py_compile audit/scripts/replay_swing_recommendations.py
+          python audit/scripts/replay_swing_recommendations.py --feed iex --slippage-bps 5 --commission-per-share 0.005
+      - name: Upload Swing exact replay ledger and summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swing-exact-recommendation-replay
+          path: audit/reports/swing_exact_replay/
+          if-no-files-found: warn
+          retention-days: 30
