@@ -46,6 +46,13 @@ def _odr_signal_start(signal_at):
     return parsed.tz_convert("UTC") + pd.Timedelta(minutes=1)
 
 
+def _odr_monitor_start(signal_at, now):
+    """Return the first eligible bar time, or None until that window has opened."""
+    start = _odr_signal_start(signal_at)
+    end = pd.Timestamp(_ny(now)).tz_convert("UTC")
+    return None if start >= end else start
+
+
 def _headers():
     key, secret = os.getenv("ALPACA_API_KEY"), os.getenv("ALPACA_SECRET_KEY")
     if not key or not secret:
@@ -516,7 +523,11 @@ def monitor_odr_outcomes(now=None):
             signal_at=outcome["signal_at"]
             high_seen=outcome["highest_price"]
             low_seen=outcome["lowest_price"]
-            start=_odr_signal_start(signal_at)
+            start=_odr_monitor_start(signal_at,now)
+            if start is None:
+                # A confirmation can occur before the next one-minute bar window opens.
+                # Wait for a later monitor cycle instead of issuing an invalid start>=end request.
+                continue
             frame,_=fetch_alpaca_bars(symbol,start,now,page_limit=1000,max_pages=2)
             if len(frame):
                 frame=frame.loc[frame.index+pd.Timedelta(minutes=1)<=pd.Timestamp(now).tz_convert("UTC")]
