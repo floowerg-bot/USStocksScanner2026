@@ -934,13 +934,17 @@ def update_intraday_recommendation_outcomes(
     bars_by_symbol,
     expire_symbols=None,
     session_date=None,
+    expire_current_session=True,
 ):
     """
     Update BUY recommendation outcomes from chronological 1-minute bars.
 
     If target and stop are both touched in the same candle, STOP_HIT
     wins conservatively because the intrabar sequence is unknowable.
-    Only symbols whose bars were successfully retrieved may be expired.
+    Active recommendations are loaded across all sessions so stale records
+    cannot become permanently invisible. Prior-session records are expired
+    after a successful bar check when no target/stop event was found; current
+    session records expire only when expire_current_session is True.
     """
     if not isinstance(bars_by_symbol, dict):
         raise ValueError("bars_by_symbol must be a dictionary")
@@ -953,7 +957,6 @@ def update_intraday_recommendation_outcomes(
 
     active_rows = get_intraday_recommendations(
         status="ACTIVE",
-        session_date=session_date,
         limit=1000,
     )
 
@@ -1060,7 +1063,22 @@ def update_intraday_recommendation_outcomes(
                         if cur.rowcount:
                             updated["observed"] += 1
 
-                    if symbol in expire_symbols:
+                    row_session_date = row.get("session_date")
+                    if isinstance(row_session_date, str):
+                        try:
+                            row_session_date = date.fromisoformat(row_session_date)
+                        except ValueError:
+                            row_session_date = None
+                    prior_session = (
+                        isinstance(row_session_date, date)
+                        and isinstance(session_date, date)
+                        and row_session_date < session_date
+                    )
+                    should_expire = (
+                        symbol in expire_symbols
+                        and (prior_session or expire_current_session)
+                    )
+                    if should_expire:
                         cur.execute(
                             """
                             UPDATE intraday_recommendations
