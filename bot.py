@@ -1955,6 +1955,14 @@ def send_recommendation_card(chat_id, item):
     price_label_ar = "الدخول" if item.get("entry_from_record") else "السعر"
 
     english = language_of(chat_id) == "en"
+    early_warning = (
+        "⚠️ Limited history; early opportunity, not a full Swing signal.\n"
+        if item["signal"] == "EARLY OPPORTUNITY" else ""
+    )
+    early_warning_ar = (
+        "⚠️ بيانات تاريخية محدودة؛ فرصة مبكرة وليست توصية Swing مكتملة.\n"
+        if item["signal"] == "EARLY OPPORTUNITY" else ""
+    )
 
     if english:
 
@@ -1965,7 +1973,7 @@ def send_recommendation_card(chat_id, item):
             f"💵 {price_label_en}: ${price:.2f}\n"
             f"🎯 Indicative target: ${target_price:.2f}\n"
             f"🛑 Indicative stop: ${stop_price:.2f}\n"
-            f"{'⚠️ Limited history; early opportunity, not a full Swing signal.\\n' if item['signal'] == 'EARLY OPPORTUNITY' else ''}"
+            early_warning
             "━━━━━━━━━━━━━━\n"
             f"📊 Score: {item['score']}/100\n"
             f"📈 RSI: {item['rsi']:.1f}\n"
@@ -1984,7 +1992,7 @@ def send_recommendation_card(chat_id, item):
             f"💵 {price_label_ar}: ${price:.2f}\n"
             f"🎯 الهدف النظري: ${target_price:.2f}\n"
             f"🛑 وقف الخسارة النظري: ${stop_price:.2f}\n"
-            f"{'⚠️ بيانات تاريخية محدودة؛ فرصة مبكرة وليست توصية Swing مكتملة.\\n' if item['signal'] == 'EARLY OPPORTUNITY' else ''}"
+            early_warning_ar
             "━━━━━━━━━━━━━━\n"
             f"📊 التقييم: {item['score']}/100\n"
             f"📈 RSI: {item['rsi']:.1f}\n"
