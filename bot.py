@@ -953,6 +953,13 @@ def get_market_universe():
     for symbol in get_dow_symbols():
         universe.setdefault(symbol, []).append("DOW JONES")
 
+    # Include user watchlists so newly listed symbols can use the early-history path.
+    for symbols in watchlists.values():
+        for symbol in symbols if isinstance(symbols, list) else []:
+            normalized = str(symbol).strip().upper().replace(".", "-")
+            if normalized:
+                universe.setdefault(normalized, []).append("WATCHLIST")
+
     return universe
 
 
@@ -1952,6 +1959,7 @@ def send_recommendation_card(chat_id, item):
             f"💵 {price_label_en}: ${price:.2f}\n"
             f"🎯 Indicative target: ${target_price:.2f}\n"
             f"🛑 Indicative stop: ${stop_price:.2f}\n"
+            f"{'⚠️ Limited history; early opportunity, not a full Swing signal.\\n' if item['signal'] == 'EARLY OPPORTUNITY' else ''}"
             "━━━━━━━━━━━━━━\n"
             f"📊 Score: {item['score']}/100\n"
             f"📈 RSI: {item['rsi']:.1f}\n"
@@ -1970,7 +1978,7 @@ def send_recommendation_card(chat_id, item):
             f"💵 {price_label_ar}: ${price:.2f}\n"
             f"🎯 الهدف النظري: ${target_price:.2f}\n"
             f"🛑 وقف الخسارة النظري: ${stop_price:.2f}\n"
-            + ("⚠️ بيانات تاريخية محدودة؛ فرصة مبكرة وليست توصية Swing مكتملة.\\n" if item["signal"] == "EARLY OPPORTUNITY" else "")
+            f"{'⚠️ بيانات تاريخية محدودة؛ فرصة مبكرة وليست توصية Swing مكتملة.\\n' if item['signal'] == 'EARLY OPPORTUNITY' else ''}"
             "━━━━━━━━━━━━━━\n"
             f"📊 التقييم: {item['score']}/100\n"
             f"📈 RSI: {item['rsi']:.1f}\n"
@@ -2216,7 +2224,7 @@ def scan_market():
             f"🎯 Entry Ready: {validated_ready_count}\n"
             f"🟡 RSI Caution: {len(caution)}\n"
             f"🟠 Waiting: {len(waiting)}\n\n"
-            f"🕌 AAOIFI eligible: {len(halal_strong) + len(halal_medium)}\n"
+            f"🕌 AAOIFI eligible: {len(halal_strong) + len(halal_medium) + len(halal_early)}\n"
             f"🔴 Excluded: {len(haram)}\n"
             f"🟡 Unknown: {len(unknown)}\n"
             f"📂 Open virtual positions: {len(positions)}\n\n"
