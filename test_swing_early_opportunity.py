@@ -29,8 +29,13 @@ def sample_bars(count):
 
 
 class EarlyOpportunityTests(unittest.TestCase):
-    def test_rejects_fewer_than_twenty_completed_bars(self):
-        self.assertIsNone(analyze_early_opportunity("TEST", sample_bars(19), calculate_rsi))
+    def test_rejects_fewer_than_fifteen_completed_bars(self):
+        self.assertIsNone(analyze_early_opportunity("TEST", sample_bars(14), calculate_rsi))
+
+    def test_accepts_fifteen_bars_for_early_assessment(self):
+        result = analyze_early_opportunity("TEST", sample_bars(15), calculate_rsi)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["signal"], "NO SIGNAL")
 
     def test_flat_price_history_never_becomes_early_opportunity(self):
         result = analyze_early_opportunity("TEST", sample_bars(30), calculate_rsi)
