@@ -3791,15 +3791,21 @@ def scheduler_loop():
                 if in_regular_session:
                     slot = f"{today}:{now.hour:02d}:{(now.minute // 5) * 5:02d}"
                     if watch_schedule.get("intraday_monitor_slot") != slot:
-                        if monitor_active_recommendations_intraday():
-                            previous_slot = watch_schedule.get("intraday_monitor_slot")
-                            watch_schedule["intraday_monitor_slot"] = slot
-                            if not save_json(WATCH_SCHEDULE_FILE, watch_schedule):
-                                if previous_slot is None:
-                                    watch_schedule.pop("intraday_monitor_slot", None)
-                                else:
-                                    watch_schedule["intraday_monitor_slot"] = previous_slot
-                                logger.error("Could not persist intraday monitor slot: %s", slot)
+                        monitor_ok = monitor_active_recommendations_intraday()
+                        previous_slot = watch_schedule.get("intraday_monitor_slot")
+                        watch_schedule["intraday_monitor_slot"] = slot
+                        if not save_json(WATCH_SCHEDULE_FILE, watch_schedule):
+                            if previous_slot is None:
+                                watch_schedule.pop("intraday_monitor_slot", None)
+                            else:
+                                watch_schedule["intraday_monitor_slot"] = previous_slot
+                            logger.error("Could not persist intraday monitor slot: %s", slot)
+                        if not monitor_ok:
+                            logger.warning(
+                                "Swing intraday monitor had partial failures in slot %s; "
+                                "the next scheduled retry is the next five-minute slot.",
+                                slot
+                            )
 
                 if is_time_due(now, MARKET_SCAN_HOUR, MARKET_SCAN_MINUTE):
                     _run_scheduled_task(
