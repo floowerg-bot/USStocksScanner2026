@@ -1315,11 +1315,39 @@ def get_stock_bars(
     if end is not None:
         params["end"] = end
 
-    payload = _get(url, params=params)
-    bars = payload.get("bars") or []
+    # Alpaca caps each page at 1,000 bars. Follow every page so an older
+    # ACTIVE recommendation is not evaluated only against the newest minutes.
+    bars = []
+    page_token = None
+    previous_page_token = None
+    page_count = 0
 
-    if not isinstance(bars, list):
-        raise ValueError("Unexpected Alpaca bars response")
+    while True:
+        request_params = dict(params)
+        if page_token:
+            request_params["page_token"] = page_token
+
+        payload = _get(url, params=request_params)
+        page_bars = payload.get("bars") or []
+
+        if not isinstance(page_bars, list):
+            raise ValueError("Unexpected Alpaca bars response")
+
+        bars.extend(page_bars)
+        next_page_token = payload.get("next_page_token")
+
+        if not next_page_token:
+            break
+
+        if next_page_token == previous_page_token:
+            raise ValueError("Alpaca bars pagination token did not advance")
+
+        page_count += 1
+        if page_count >= 50:
+            raise ValueError("Alpaca bars history exceeded the safe page limit")
+
+        previous_page_token = next_page_token
+        page_token = next_page_token
 
     if not bars:
         return pd.DataFrame()
