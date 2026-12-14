@@ -298,7 +298,8 @@ def create_recommendation(data):
     if not symbol:
         return None, "INVALID_SYMBOL"
 
-    if str(data.get("signal", "")).upper() != "STRONG BUY":
+    signal = str(data.get("signal", "")).upper()
+    if signal not in ("STRONG BUY", "EARLY OPPORTUNITY"):
         return None, "SIGNAL_NOT_ELIGIBLE"
 
     if str(data.get("sharia", "UNKNOWN")).upper() != "HALAL":
@@ -315,7 +316,8 @@ def create_recommendation(data):
     r = normalize_record({
         "id": str(uuid.uuid4()),
         "symbol": symbol,
-        "signal": "STRONG BUY",
+        "signal": signal,
+        "recommendation_type": "EARLY" if signal == "EARLY OPPORTUNITY" else "STANDARD",
         "markets": data.get("markets", []),
         "sharia": "HALAL",
         "score": data.get("score", 0),
@@ -323,8 +325,8 @@ def create_recommendation(data):
         "reference_close": data.get("reference_close"),
         "entry_quote_timestamp": data.get("entry_quote_timestamp"),
         "entry_price": price,
-        "target_price": round(price * 1.10, 2),
-        "stop_price": round(price * 0.95, 2),
+        "target_price": float(data.get("target_price") or round(price * 1.10, 2)),
+        "stop_price": float(data.get("stop_price") or round(price * 0.95, 2)),
         "price": price,
         "current_price": price,
         "status": "ACTIVE",
@@ -1001,7 +1003,7 @@ def get_completed_data(df):
         if (
             in_session
             and last.date() == now.date()
-            and len(df) > 60
+            and len(df) > 1
         ):
             return df.iloc[:-1]
 
@@ -1073,13 +1075,17 @@ def analyze_stock(symbol):
 
         df = normalize_data(df)
 
-        if df is None or len(df) < 60:
+        if df is None or len(df) < 20:
             return None
 
         df = get_completed_data(df)
 
-        if df is None or len(df) < 60:
+        if df is None or len(df) < 20:
             return None
+
+        if len(df) < 60:
+            from swing_early_opportunity import analyze_early_opportunity
+            return analyze_early_opportunity(symbol, df, calculate_rsi)
 
         close = df["Close"].astype(float)
         high = df["High"].astype(float)
@@ -1940,7 +1946,7 @@ def send_recommendation_card(chat_id, item):
     if english:
 
         message = (
-            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - WATCH'}</b>\n"
+            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟣 EARLY OPPORTUNITY' if item['signal'] == 'EARLY OPPORTUNITY' else '🟡 MEDIUM - WATCH'}</b>\n"
             f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
             "━━━━━━━━━━━━━━\n"
             f"💵 {price_label_en}: ${price:.2f}\n"
@@ -1958,12 +1964,13 @@ def send_recommendation_card(chat_id, item):
     else:
 
         message = (
-            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟡 MEDIUM - للمراقبة'}</b>\n"
+            f"<b>{'🟢 STRONG BUY' if item['signal'] == 'STRONG BUY' else '🟣 فرصة مبكرة' if item['signal'] == 'EARLY OPPORTUNITY' else '🟡 MEDIUM - للمراقبة'}</b>\n"
             f"<b>{html.escape(symbol)}</b> | {html.escape(market_label(item))}\n"
             "━━━━━━━━━━━━━━\n"
             f"💵 {price_label_ar}: ${price:.2f}\n"
             f"🎯 الهدف النظري: ${target_price:.2f}\n"
             f"🛑 وقف الخسارة النظري: ${stop_price:.2f}\n"
+            + ("⚠️ بيانات تاريخية محدودة؛ فرصة مبكرة وليست توصية Swing مكتملة.\\n" if item["signal"] == "EARLY OPPORTUNITY" else "")
             "━━━━━━━━━━━━━━\n"
             f"📊 التقييم: {item['score']}/100\n"
             f"📈 RSI: {item['rsi']:.1f}\n"
@@ -2050,7 +2057,8 @@ def scan_market():
             if x["signal"] == "MEDIUM"
         ]
 
-        candidates = strong + medium
+        early = [x for x in results if x["signal"] == "EARLY OPPORTUNITY"]
+        candidates = strong + medium + early
 
         for item in candidates:
             item["sharia"] = check_sharia(item["symbol"])
@@ -2062,6 +2070,11 @@ def scan_market():
 
         halal_medium = [
             x for x in medium
+            if x["sharia"] == "HALAL"
+        ]
+
+        halal_early = [
+            x for x in early
             if x["sharia"] == "HALAL"
         ]
 
@@ -2086,7 +2099,7 @@ def scan_market():
         )
 
         ready = [
-            x for x in halal_strong
+            x for x in halal_strong + halal_early
             if x["entry_allowed"]
         ]
         validated_ready_count = 0
@@ -2148,8 +2161,11 @@ def scan_market():
                     "rebound_guard": item.get("rebound_guard"),
                     "reference_candle_date": item.get("candle_date"),
                     "entry_gap_pct": quote_gap,
+                    "recommendation_type": item.get("recommendation_type", "STANDARD"),
                 },
-                "signal": "STRONG BUY",
+                "signal": item["signal"],
+                "target_price": item.get("target_price"),
+                "stop_price": item.get("stop_price"),
                 "markets": item.get("markets", []),
                 "sharia": item.get("sharia"),
                 "score": item.get("score", 0)
@@ -2196,6 +2212,7 @@ def scan_market():
             f"⚠️ Failed downloads: {failed}\n\n"
             f"🟢 Strong BUY (AAOIFI): {len(halal_strong)}\n"
             f"🟡 Medium (AAOIFI): {len(halal_medium)}\n"
+            f"🟣 Early Opportunity (AAOIFI): {len(halal_early)}\n"
             f"🎯 Entry Ready: {validated_ready_count}\n"
             f"🟡 RSI Caution: {len(caution)}\n"
             f"🟠 Waiting: {len(waiting)}\n\n"
@@ -2207,7 +2224,7 @@ def scan_market():
         )
 
         eligible = sorted(
-            halal_strong + halal_medium,
+            halal_strong + halal_medium + halal_early,
             key=lambda x: (x["score"], x["entry_allowed"]),
             reverse=True
         )
