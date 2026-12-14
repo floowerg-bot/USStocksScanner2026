@@ -13,6 +13,7 @@
 - The production code marks a session AMBIGUOUS if both target and stop are touched in the same daily candle; the replay preserves that rule.
 - Cost sensitivity: 5 bps slippage per side and $0.005/share commission per side. This is a simplified sensitivity, not a Sahm fee quote; regulatory fees are excluded.
 - Recorded entry is not independently verified as an executable fill.
+- The $0.005/share/side commission is only a sensitivity input, not Sahm's published fee schedule. Sahm's U.S. schedule lists $0.015/share with a $1.99 minimum per trade for stocks priced above $5, plus settlement and regulatory charges. The exact minimum-fee calculation was not applied because the archived recommendations do not contain verified order share quantities; see [Sahm U.S. stock fees schedule](https://www.sahmcapital.com/support/detail/us-stock-fees-schedule).
 
 ## Results
 
