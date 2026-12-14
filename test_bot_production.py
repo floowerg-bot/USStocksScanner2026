@@ -989,13 +989,13 @@ class ProductionScannerTests(unittest.TestCase):
 
         def mutating_evaluator(item, bars, scan_now):
             item["last_intraday_bar_at"] = bars[-1][0].isoformat()
-            return item, None
+            return item, None, True
 
         with (
             patch.object(bot, "load_recommendations", return_value=[record]),
             patch.object(bot, "download_history", return_value=frame),
             patch.object(bot, "normalize_data", side_effect=lambda value: value),
-            patch.object(bot, "evaluate_intraday_bars", side_effect=mutating_evaluator),
+            patch.object(bot, "evaluate_intraday_bars_with_change", side_effect=mutating_evaluator),
             patch.object(bot, "save_recommendation", return_value=record) as save,
             patch.object(bot, "sync_virtual_positions"),
         ):
