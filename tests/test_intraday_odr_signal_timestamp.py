@@ -1,6 +1,7 @@
 import unittest
 from collections import UserDict
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -8,6 +9,7 @@ from intraday_odr import (
     _odr_backtest_record,
     _odr_row_to_dict,
     _odr_signal_start,
+    _odr_monitor_start,
     _previous_odr_status,
 )
 
@@ -29,6 +31,19 @@ class ODRSignalTimestampTests(unittest.TestCase):
     def test_rejects_naive_datetime(self):
         with self.assertRaises(ValueError):
             _odr_signal_start(datetime(2026, 12, 8, 19, 10))
+
+    def test_monitor_waits_until_next_bar_window_opens(self):
+        signal_at = datetime(2026, 12, 14, 9, 50, tzinfo=ZoneInfo("America/New_York"))
+        now = datetime(2026, 12, 14, 9, 50, 37, tzinfo=ZoneInfo("America/New_York"))
+        self.assertIsNone(_odr_monitor_start(signal_at, now))
+
+    def test_monitor_returns_start_after_window_opens(self):
+        signal_at = datetime(2026, 12, 14, 9, 50, tzinfo=ZoneInfo("America/New_York"))
+        now = datetime(2026, 12, 14, 9, 51, 1, tzinfo=ZoneInfo("America/New_York"))
+        self.assertEqual(
+            _odr_monitor_start(signal_at, now),
+            pd.Timestamp("2026-12-14T14:51:00Z"),
+        )
 
 
 class ODRDatabaseRowMappingTests(unittest.TestCase):
