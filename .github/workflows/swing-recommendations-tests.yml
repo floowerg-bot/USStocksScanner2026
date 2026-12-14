@@ -32,3 +32,6 @@ jobs:
 
       - name: Run Swing signal quality regression tests
         run: python -m unittest -v test_swing_signal_quality
+
+      - name: Run early opportunity regression tests
+        run: python -m unittest -v test_swing_early_opportunity
