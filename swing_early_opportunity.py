@@ -1,4 +1,4 @@
-"""Conservative early-listing Swing path for stocks with 15-59 completed daily bars."""
+"""Conservative early-listing Swing path for stocks with 20-59 completed daily bars."""
 import math
 import pandas as pd
 from swing_signal_quality import price_action_confirmation, reject_sharp_selloff_rebound
@@ -6,14 +6,14 @@ from swing_signal_quality import price_action_confirmation, reject_sharp_selloff
 
 def analyze_early_opportunity(symbol, df, calculate_rsi):
     """Strict short-history gates; standard 60-bar strategy remains unchanged."""
-    if df is None or len(df) < 15:
+    if df is None or len(df) < 20:
         return None
     try:
         data = df.copy()
         for column in ("Close", "High", "Low", "Volume"):
             data[column] = pd.to_numeric(data[column], errors="coerce")
         data = data.dropna(subset=["Close", "High", "Low", "Volume"])
-        if len(data) < 15:
+        if len(data) < 20:
             return None
         close, high, low, volume = (data[c].astype(float) for c in ("Close", "High", "Low", "Volume"))
         price = float(close.iloc[-1])
