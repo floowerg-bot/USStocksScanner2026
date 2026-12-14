@@ -224,6 +224,36 @@ class RecommendationTests(unittest.TestCase):
         self.assertEqual(record["max_validity_days"], 10)
         self.assertFalse(record["extended"])
 
+    def test_create_early_opportunity_preserves_structural_levels(self):
+        item = dict(self.item)
+        item.update({
+            "signal": "EARLY OPPORTUNITY",
+            "recommendation_type": "EARLY",
+            "target_price": 110,
+            "stop_price": 95,
+        })
+        record, result = rec.create_recommendation(item)
+        self.assertEqual(result, "CREATED")
+        self.assertEqual(record["signal"], "EARLY OPPORTUNITY")
+        self.assertEqual(record["recommendation_type"], "EARLY")
+        self.assertEqual(record["entry_price"], 100)
+        self.assertEqual(record["target_price"], 110)
+        self.assertEqual(record["stop_price"], 95)
+        self.assertEqual(record["target_pct"], 0.1)
+        self.assertEqual(record["stop_pct"], 0.05)
+
+    def test_reject_early_opportunity_with_invalid_structural_levels(self):
+        item = dict(self.item)
+        item.update({
+            "signal": "EARLY OPPORTUNITY",
+            "recommendation_type": "EARLY",
+            "target_price": 105,
+            "stop_price": 95,
+        })
+        record, result = rec.create_recommendation(item)
+        self.assertIsNone(record)
+        self.assertEqual(result, "EARLY_RR_BELOW_2")
+
     def test_duplicate_active_recommendation(self):
         self.create()
 
