@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
@@ -8,7 +8,9 @@ from swing_closeout_monitor import (
     classify_bar,
     completed_regular_session_bars,
     dispatch_pending_deliveries,
+    is_five_minute_slot,
     mark_orphaned_deliveries_unknown,
+    should_replay_bar,
 )
 
 
@@ -131,6 +133,21 @@ class FakeCursor:
 
 
 class SwingCloseoutMonitorTests(unittest.TestCase):
+    def test_five_minute_scheduler_runs_only_on_five_minute_boundaries(self):
+        for minute in range(60):
+            now = datetime(2026, 12, 14, 14, minute, tzinfo=timezone.utc)
+            self.assertEqual(is_five_minute_slot(now), minute % 5 == 0)
+
+    def test_five_minute_scheduler_rejects_naive_timestamp(self):
+        with self.assertRaises(ValueError):
+            is_five_minute_slot(datetime(2026, 12, 14, 14, 35))
+
+    def test_replay_window_includes_only_last_processed_bar(self):
+        last_processed = datetime(2026, 12, 14, 14, 40, tzinfo=timezone.utc)
+        self.assertFalse(should_replay_bar(last_processed - timedelta(minutes=5), last_processed))
+        self.assertTrue(should_replay_bar(last_processed, last_processed))
+        self.assertTrue(should_replay_bar(last_processed + timedelta(minutes=5), last_processed))
+        self.assertTrue(should_replay_bar(last_processed - timedelta(minutes=5), None))
     def test_excludes_forming_bar(self):
         idx = pd.DatetimeIndex([
             pd.Timestamp("2026-12-14 14:30:00", tz="UTC"),
