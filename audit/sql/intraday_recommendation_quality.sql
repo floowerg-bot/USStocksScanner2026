@@ -85,9 +85,9 @@ LEFT JOIN intraday_recommendation_deliveries d ON d.recommendation_id=r.id;
 
 -- 5) ODR is a separate strategy. Inspect immutable confirmation snapshot and alert leakage.
 SELECT status, COUNT(*) AS observations,
-       COUNT(*) FILTER (WHERE execution_candidate IS TRUE) AS execution_candidates,
+       COUNT(*) FILTER (WHERE (metrics->>'execution_candidate')::boolean IS TRUE) AS execution_candidates,
        COUNT(*) FILTER (WHERE alert_sent_at IS NOT NULL) AS alerted,
-       COUNT(*) FILTER (WHERE alert_sent_at IS NOT NULL AND execution_candidate IS NOT TRUE) AS alerted_without_execution_candidate,
+       COUNT(*) FILTER (WHERE alert_sent_at IS NOT NULL AND COALESCE((signal_metrics->>'execution_candidate')::boolean,(metrics->>'execution_candidate')::boolean,false) IS NOT TRUE) AS alerted_without_execution_candidate,
        COUNT(*) FILTER (WHERE signal_metrics IS NULL) AS missing_signal_snapshot
 FROM intraday_odr_observations
 GROUP BY status ORDER BY status;
