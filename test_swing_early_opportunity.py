@@ -28,11 +28,11 @@ def sample_bars(count):
 
 
 class EarlyOpportunityTests(unittest.TestCase):
-    def test_rejects_fewer_than_fifteen_completed_bars(self):
-        self.assertIsNone(analyze_early_opportunity("TEST", sample_bars(14), calculate_rsi))
+    def test_rejects_fewer_than_twenty_completed_bars(self):
+        self.assertIsNone(analyze_early_opportunity("TEST", sample_bars(19), calculate_rsi))
 
-    def test_accepts_fifteen_bars_for_early_assessment(self):
-        result = analyze_early_opportunity("TEST", sample_bars(15), calculate_rsi)
+    def test_accepts_twenty_bars_for_early_assessment(self):
+        result = analyze_early_opportunity("TEST", sample_bars(20), calculate_rsi)
         self.assertIsNotNone(result)
         self.assertEqual(result["signal"], "NO SIGNAL")
 
@@ -58,7 +58,7 @@ class EarlyOpportunityTests(unittest.TestCase):
             96.0324, 96.4966, 96.598, 97.9278, 100.9538, 102.6394, 102.9142,
             103.4565, 104.3297, 103.6691, 102.4628, 102.6298, 101.5714,
             101.5981, 101.8171, 104.8227, 103.8615, 103.8136, 103.7127,
-            104.3627, 105.7876,
+            104.3627, 107.0,
         ]
         high = [
             100.2127, 99.7212, 100.0232, 99.6087, 100.4507, 99.9076, 97.5908,
@@ -66,7 +66,7 @@ class EarlyOpportunityTests(unittest.TestCase):
             96.1849, 97.074, 96.8928, 98.6428, 101.6863, 103.4148, 103.2016,
             103.5605, 104.7171, 104.4713, 103.113, 102.7753, 102.1725,
             102.3519, 102.6086, 105.4529, 104.5928, 104.529, 104.0766,
-            104.5395, 106.4321,
+            104.5395, 107.3,
         ]
         low = [
             99.8042, 98.9238, 98.7871, 98.3393, 99.8229, 98.6932, 96.5844,
@@ -82,7 +82,7 @@ class EarlyOpportunityTests(unittest.TestCase):
         })
         approved = analyze_early_opportunity("TEST", frame, calculate_rsi)
         self.assertIsNotNone(approved)
-        self.assertEqual(approved["signal"], "EARLY OPPORTUNITY")
+        self.assertEqual(approved["signal"], "EARLY OPPORTUNITY", msg=repr(approved))
         self.assertTrue(approved["entry_allowed"])
         self.assertGreater(approved["target_price"], approved["price"])
         self.assertGreater(approved["price"], approved["stop_price"])
