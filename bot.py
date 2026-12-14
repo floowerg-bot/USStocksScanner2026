@@ -20,6 +20,7 @@ from market_data import download_history
 from swing_closeout_monitor import (
     scan_active_recommendations,
     dispatch_pending_deliveries,
+    is_five_minute_slot,
     mark_orphaned_deliveries_unknown,
 )
 import psycopg
@@ -3699,6 +3700,8 @@ def run_swing_five_minute_closeout():
     if not SWING_CLOSEOUT_ENABLED:
         return
     now = datetime.now(NY)
+    if not is_five_minute_slot(now):
+        return
     if now.weekday() >= 5 or (now.hour, now.minute) < (9, 35) or (now.hour, now.minute) >= (16, 5):
         return
     if not closeout_scan_lock.acquire(blocking=False):
