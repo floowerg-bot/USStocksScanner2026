@@ -55,6 +55,18 @@ def bar_starts_after_recommendation(bar_open: datetime, created_at: datetime) ->
     return _utc(bar_open) >= _utc(created_at)
 
 
+def is_five_minute_slot(now: datetime) -> bool:
+    """Return true only at five-minute scheduler boundaries."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("Scheduler timestamp must be timezone-aware")
+    return now.minute % 5 == 0
+
+
+def should_replay_bar(bar_close: datetime, last_processed: datetime | None) -> bool:
+    """Replay only the most recently processed completed bar for late provider updates."""
+    return last_processed is None or _utc(bar_close) >= _utc(last_processed)
+
+
 def classify_bar(row: Any, target: float, stop: float) -> str | None:
     """Classify a closed bar without assuming the order of intrabar extremes."""
     high, low = float(row["High"]), float(row["Low"])
@@ -144,8 +156,8 @@ def scan_active_recommendations(
                     # its high/low may have occurred before the entry was available.
                     if not bar_starts_after_recommendation(opened, created_utc):
                         continue
-                    # Replay one bar of overlap to tolerate delayed provider candles.
-                    if last_processed and closed < last_processed - BAR_INTERVAL:
+                    # Replay exactly the last processed bar to tolerate delayed provider updates.
+                    if not should_replay_bar(closed, last_processed):
                         continue
                     latest_processed = max(latest_processed, closed) if latest_processed else closed
                     event_type = classify_bar(row, target, stop)
