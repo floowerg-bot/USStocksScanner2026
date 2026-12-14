@@ -91,3 +91,55 @@ Current isolated branch head: `3ef64d1d722b2e3f8a44e34a1b983df867431310`; produc
   - The three Swing closeout tables still contain zero rows; this audit performed no writes.
 - **Important limit:** passing 16 unit tests plus a read-only schema audit is not a real Neon transaction/replay test, not a Render process restart, and not proof of actual Telegram delivery or market-session latency.
 - Production remains unchanged. PR #94 remains open and draft; no merge/deploy, no test Telegram message, and no paid resource.
+
+
+## Operational audit — 2026-12-15 (read-only; supersedes earlier production snapshot)
+
+### Current production deployment and live scheduler
+- Render service `us-stocks-scanner` remains on the **Free** plan, Oregon, branch `swing-production`; no service/configuration changes were made.
+- Current live deploy: `dep-dcg3s10n74is73ag2m40`, commit `1c08e057527944beba0196222892d6d52f0a911e`, completed 2026-12-14 19:07:05 UTC.
+- Render logs on 2026-12-14 contain 78 `Swing intraday lifecycle monitor` invocations from 14:30:30 to 20:55:21 UTC, approximately every five minutes. The first invocation reported `failed=2`; the remaining 77 reported `failed=0`. The monitor polls completed **1-minute** Yahoo bars; it is not a 5-minute-bar monitor.
+- `GET /status` returned HTTP 200 at 21:00:29, 21:05:11, 21:10:16, and 21:15:17 UTC. No Render app warning/error records were returned for the 14:30–21:00 UTC market window or after 21:05 UTC.
+- **Critical production finding:** the two active Neon recommendations (ADP, IBM) were created on Dec 10/11, but both still had `record_data.last_intraday_bar_at = NULL` at the Dec 14 close. Their `updated_at` timestamps were refreshed by the after-close daily updater, not by intraday-bar persistence. The live monitor's normal-bar path was therefore not persisting its watermark.
+- Root cause: `evaluate_intraday_bars(record, ...)` mutates `record` in place. The caller compared the returned record's watermark with the same already-mutated input object, so the comparison was always equal and `save_recommendation` was skipped when no target/stop event occurred.
+- Isolated fix opened as draft PR [#106](https://github.com/floowerg-bot/USStocksScanner2026/pull/106), branch `swing-intraday-watermark-fix-v1`, based directly on current production commit `1c08e057...`. It snapshots the old watermark before evaluation and adds a regression test. The intraday-monitor-specific CI job passed; the other CI jobs were still running at this audit. **No merge or deployment.**
+
+### Production Telegram and delivery behavior observed in code
+- Production `telegram_request` uses a 25-second request timeout, not the closeout target of 10 seconds.
+- Production lifecycle alerts are sent before the updated recommendation is saved to Neon. A process failure after Telegram acceptance but before the Neon save can cause a duplicate after restart.
+- `send_once` sets one recommendation-level boolean if **any** recipient accepted the message; it does not persist a message ID or independent state per recipient. A failed recipient can therefore be omitted after another recipient succeeds.
+- The isolated outbox design in PR #94 addresses these architectural gaps, but is not deployed.
+- Production Watchlist state is stored in Neon `bot_state`; add/read paths exist. No watchlist-delete operation was found in the production `bot.py`/menu path. The existing state-cache reload tests are simulated tests, not a real Render restart.
+- Render logs show `POST /webhook` HTTP 200 on Dec 10 and Dec 11. This confirms HTTP responses only; it does not prove a particular update was processed and persisted across a real process restart.
+
+### End-of-day report reconciliation — 2026-12-14
+- Render logged `V10 recommendation updates completed: 2 updated, 0 failed` at 21:15:26 UTC, followed by `Swing Analytics daily Telegram report sent to 1/1 chats; chunks=2` at 21:15:33 UTC.
+- Production Neon `recommendations` snapshot: 21 total, 2 ACTIVE, 1 TARGET_HIT, 7 STOP_HIT, 11 EXPIRED, 0 AMBIGUOUS; zero recommendations were created on Dec 14.
+- Neon `bot_state` contains the Dec 14 report delivery marker for one chat and reference `SW-20261214-4E2128`. Latest recommendation update was 21:15:26 UTC; no recommendation rows changed after that timestamp. The report function builds its totals/details from `load_recommendations()` (Neon) before sending.
+- This is sufficient evidence that the Dec 14 report was generated from the same Neon snapshot and its delivery marker was persisted. It does not provide a retained copy of the full Telegram message body.
+
+### Nine-row operational closeout register
+
+| # | Check | Status | Verified evidence / remaining gap |
+|---|---|---|---|
+| 1 | Render scheduler + completed-bar reference | **فشل** | Five-minute scheduler cadence is visible (78 invocations), and code filters incomplete 1-minute bars. However, both active production records had a NULL `last_intraday_bar_at`; the normal-bar watermark was not persisted. PR #106 contains the isolated fix, not yet merged/deployed. |
+| 2 | TARGET/STOP detection; condition time vs detection time | **يحتاج دليلاً** | Evaluator and TARGET/STOP/AMBIGUOUS logic exist in code; PR #94 has pure unit coverage. No real production target/stop event was observed in the Dec 14 monitor logs, so live condition/detection timestamp behavior remains unverified. |
+| 3 | Detection latency, DB-first persistence, Telegram ≤10s | **فشل** | Production uses a 25s Telegram timeout and sends before saving the recommendation. No production outbox event proves the required DB-first/≤10s path. |
+| 4 | Neon recommendation log vs Telegram, no missing/duplicates | **فشل** | Production records no per-recipient Telegram message IDs or independent delivery states; one boolean is set if any recipient succeeds. Exact reconciliation cannot be established. |
+| 5 | Watchlist add/read/delete + persistence after restart | **فشل** | Add/read and Neon `bot_state` persistence exist; no delete operation was found. No real Render restart test has been performed. |
+| 6 | Webhook receive/update/response + persistence after restart | **يحتاج دليلاً** | HTTP 200 POST logs exist for Dec 10/11 and valid-secret handler tests exist. No real post-restart update/persistence evidence is available. |
+| 7 | Prevent duplicate alerts after restart | **فشل** | Production sends before persisting the alert flag; a crash between acceptance and save can resend. PR #94's durable outbox is not deployed. |
+| 8 | Recover events during downtime without loss/duplicates | **يحتاج دليلاً** | Production stores a last-bar field in the recommendation, but it was NULL for both active records. No controlled downtime/recovery drill has been performed; recovery is not proven. |
+| 9 | End-of-day report reconciliation with Neon | **اجتاز** | Dec 14 report logged as sent 1/1; Neon delivery marker/reference persisted; report code reads Neon; current counts and timestamps reconcile to the snapshot used at send time. |
+
+**Current register: 1 اجتاز, 5 فشل, 3 يحتاج دليلاً. Swing is not closed.** Do not relabel missing live evidence as passed.
+
+### Current PR / CI / data isolation state
+- PR #94 remains open and draft: [Isolated Swing V10 five-minute monitoring and alert outbox](https://github.com/floowerg-bot/USStocksScanner2026/pull/94).
+- Current PR #94 branch head after price-basis correction/test: `3b31514814e9de804dc4792df45f0fc9d6c9d1b6`. No GitHub Actions runs were returned for this head at audit time. The prior verified 16-test run is historical and does not cover the current head.
+- PR #94 is diverged from current production: 43 commits ahead and 4 behind; merge base is `b46a5bf8facc99766d7195f3bb34ea53a36fbc3a`, while production is now `1c08e057527944beba0196222892d6d52f0a911e`. Reconcile/rebase against current production before any merge review.
+- Price-basis correction: recommendation creation uses adjusted Yahoo prices (`auto_adjust=True)); PR #94 now uses `auto_adjust=True) for its 5-minute candles and has a regression assertion for that argument. This correction is in current head `3b315148...` and is **awaiting CI**.
+- PR #94's regular-session filter currently handles weekdays and 09:30–16:00 but does not yet use an NYSE early-close calendar. Review this before enabling it.
+- Read-only audit of isolated Neon branch `br-falling-queen-argxwouu` confirmed the three closeout tables, unique event/recipient/watermark indexes, state/event CHECK constraints, and zero rows. No writes were made.
+- Production Neon was queried read-only for report reconciliation only. No Intraday database, tables, logs, reports, or service were queried or changed.
+- No test Telegram messages, paid Render resources, production feature-flag changes, merges, or production deployments were performed.
