@@ -42,10 +42,10 @@ jobs:
         run: |
           test -n "$ALPACA_API_KEY" || (echo "Missing GitHub Actions secret: ALPACA_API_KEY"; exit 2)
           test -n "$ALPACA_SECRET_KEY" || (echo "Missing GitHub Actions secret: ALPACA_SECRET_KEY"; exit 2)
-      - name: Run 1-month IEX smoke backtest on five liquid symbols
+      - name: Run 3-month IEX expanded backtest on the 30-symbol Intraday universe
         run: |
           python -m py_compile intraday_backtest.py
-          python intraday_backtest.py --symbols AAPL,MSFT,NVDA,AMZN,PEP --months 1 --feed iex --slippage-bps 5 --commission-per-share 0
+          python intraday_backtest.py --symbols AAPL,MSFT,NVDA,AMZN,GOOGL,META,AVGO,TSLA,COST,NFLX,AMD,ADBE,PEP,CSCO,QCOM,INTC,AMGN,TXN,INTU,HON,AMAT,BKNG,SBUX,GILD,ISRG,MU,LRCX,ADI,PANW,VRTX --months 3 --feed iex --slippage-bps 5 --commission-per-share 0
       - name: Upload smoke report and trade ledger
         if: always()
         uses: actions/upload-artifact@v4
