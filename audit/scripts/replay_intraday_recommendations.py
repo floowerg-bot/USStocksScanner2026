@@ -180,8 +180,9 @@ def replay_one(rec: dict, bars: pd.DataFrame, now: datetime,
         "TARGET_HIT": "TARGET_HIT",
         "STOP_HIT": "STOP_HIT",
         "EXPIRED": "EXPIRED_MARK_TO_MARKET",
+        "ACTIVE": "UNRESOLVED_AT_CUTOFF",
     }.get(status)
-    match = (replay_class == expected) if expected else (replay_class in ("TARGET_HIT", "STOP_HIT"))
+    match = (event == expected) if expected else None
     if target_at and event in ("TARGET_HIT", "TARGET_GAP") and event_at:
         # Bar timestamps are minute starts; stored event time may be the next minute.
         time_delta_seconds = abs((event_at - target_at).total_seconds())
@@ -231,7 +232,10 @@ def summarize(rows: list[dict]) -> dict:
         "average_loss_net_pct": round(avg_loss, 5) if avg_loss is not None else None,
         "expectancy_net_pct": round(sum(net)/len(net), 5) if net else None,
         "same_bar_both_touched": sum(r.get("same_bar_both_touched", False) for r in rows),
-        "db_status_matches_replay": sum(r.get("status_match", False) for r in rows),
+        "db_status_matches_replay": sum(r.get("status_match") is True for r in rows),
+        "db_status_mismatches": sum(r.get("status_match") is False for r in rows),
+        "db_active_but_replay_found_exit": sum(r.get("db_status") == "ACTIVE" and str(r.get("replay_status", "")).startswith(("TARGET", "STOP")) for r in rows),
+        "expired_mark_to_market": sum(r.get("replay_status") == "EXPIRED_MARK_TO_MARKET" for r in rows),
     }
 
 
