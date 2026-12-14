@@ -17,6 +17,7 @@ import requests
 import pandas as pd
 import yfinance as yf
 from market_data import download_history
+from swing_intraday_monitor import evaluate_intraday_bars
 import psycopg
 
 from psycopg.types.json import Jsonb
@@ -3528,6 +3529,113 @@ def send_daily_performance_report():
     return complete
 
 
+def monitor_active_recommendations_intraday():
+    """Check active Swing targets/stops from completed 1-minute bars."""
+    now = datetime.now(NY)
+    records = [
+        r for r in load_recommendations()
+        if r.get("status") == "ACTIVE"
+    ]
+    failed = 0
+    updated = 0
+
+    for record in records:
+        symbol = str(record.get("symbol", "")).upper()
+        try:
+            df = download_history(
+                symbol, period="1d", interval="1m", auto_adjust=True
+            )
+            df = normalize_data(df)
+            if df is None or df.empty:
+                failed += 1
+                logger.warning("Intraday lifecycle data unavailable for %s", symbol)
+                continue
+
+            bars = []
+            latest_timestamp = None
+            cutoff = now - timedelta(minutes=1)
+            for index, row in df.iterrows():
+                stamp = pd.Timestamp(index)
+                if stamp.tzinfo is None:
+                    stamp = stamp.tz_localize(NY)
+                else:
+                    stamp = stamp.tz_convert(NY)
+                bar_time = stamp.to_pydatetime()
+                if bar_time > cutoff:
+                    continue
+                latest_timestamp = bar_time
+                bars.append((
+                    bar_time,
+                    float(row["High"]),
+                    float(row["Low"]),
+                    float(row["Close"]),
+                ))
+
+            if latest_timestamp is None or now - latest_timestamp > timedelta(minutes=10):
+                failed += 1
+                logger.warning(
+                    "Intraday lifecycle data stale for %s; latest_bar=%s",
+                    symbol, latest_timestamp
+                )
+                continue
+
+            updated_record, event = evaluate_intraday_bars(record, bars, now)
+            if event:
+                messages = {
+                    "TARGET_HIT": (
+                        f"🎯 تحقق الهدف: {symbol}\n"
+                        f"الدخول: ${float(record['entry_price']):.2f}\n"
+                        f"الهدف: ${float(record['target_price']):.2f}\n"
+                        f"النتيجة الافتراضية: {updated_record['profit_loss_pct']:+.2f}%\n"
+                        "تم إغلاق متابعة التوصية. لا يوجد أمر تداول حقيقي."
+                    ),
+                    "STOP_HIT": (
+                        f"🛑 تحقق وقف الخسارة: {symbol}\n"
+                        f"الدخول: ${float(record['entry_price']):.2f}\n"
+                        f"الوقف: ${float(record['stop_price']):.2f}\n"
+                        f"النتيجة الافتراضية: {updated_record['profit_loss_pct']:+.2f}%\n"
+                        "تم إغلاق متابعة التوصية. لا يوجد أمر تداول حقيقي."
+                    ),
+                    "AMBIGUOUS": (
+                        f"⚠️ نتيجة ملتبسة: {symbol}\n"
+                        "شمعة الدقيقة نفسها لامست الهدف والوقف؛ لا يمكن تحديد الترتيب.\n"
+                        "أغلقت المتابعة الافتراضية كملتبسة دون افتراض نتيجة."
+                    ),
+                }
+                flag = {
+                    "TARGET_HIT": "target",
+                    "STOP_HIT": "stop",
+                    "AMBIGUOUS": "ambiguous",
+                }[event]
+                already_sent = bool(updated_record.get("alert_flags", {}).get(flag))
+                if not already_sent and not send_once(updated_record, flag, messages[event]):
+                    failed += 1
+                    logger.error("Intraday lifecycle alert delivery failed for %s", symbol)
+                    continue
+
+                save_recommendation(updated_record)
+                close_virtual_position(symbol)
+                updated += 1
+                logger.info("Intraday lifecycle closed %s as %s", symbol, event)
+            else:
+                if updated_record.get("last_intraday_bar_at") != record.get("last_intraday_bar_at"):
+                    if not save_recommendation(updated_record):
+                        failed += 1
+                        continue
+                    updated += 1
+
+        except Exception:
+            failed += 1
+            logger.exception("Intraday lifecycle monitoring failed for %s", symbol)
+
+    logger.info(
+        "Swing intraday lifecycle monitor: active=%s updated=%s failed=%s",
+        len(records), updated, failed
+    )
+    sync_virtual_positions()
+    return failed == 0
+
+
 # ==========================================================
 # SCHEDULER
 # ==========================================================
@@ -3674,6 +3782,25 @@ def scheduler_loop():
             today = now.strftime("%Y-%m-%d")
 
             if is_nyse_trading_day(now.date()):
+                # Intraday price-level lifecycle checks run every five minutes.
+                # Daily technical analysis remains a separate once-daily task.
+                in_regular_session = (
+                    (now.hour > 9 or (now.hour == 9 and now.minute >= 30))
+                    and now.hour < 16
+                )
+                if in_regular_session and now.minute % 5 == 0:
+                    slot = f"{today}:{now.hour:02d}:{(now.minute // 5) * 5:02d}"
+                    if watch_schedule.get("intraday_monitor_slot") != slot:
+                        if monitor_active_recommendations_intraday():
+                            previous_slot = watch_schedule.get("intraday_monitor_slot")
+                            watch_schedule["intraday_monitor_slot"] = slot
+                            if not save_json(WATCH_SCHEDULE_FILE, watch_schedule):
+                                if previous_slot is None:
+                                    watch_schedule.pop("intraday_monitor_slot", None)
+                                else:
+                                    watch_schedule["intraday_monitor_slot"] = previous_slot
+                                logger.error("Could not persist intraday monitor slot: %s", slot)
+
                 if is_time_due(now, MARKET_SCAN_HOUR, MARKET_SCAN_MINUTE):
                     _run_scheduled_task(
                         "market_scan_date",
