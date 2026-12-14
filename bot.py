@@ -3664,6 +3664,10 @@ def monitor_active_recommendations_intraday():
                 )
                 continue
 
+            # evaluate_intraday_bars mutates the supplied record in place.
+            # Capture the prior watermark before evaluation so a new completed
+            # bar is still detected as a change and persisted to Neon.
+            previous_bar_timestamp = record.get("last_intraday_bar_at")
             updated_record, event = evaluate_intraday_bars(record, bars, now)
             if event:
                 messages = {
@@ -3703,7 +3707,7 @@ def monitor_active_recommendations_intraday():
                 updated += 1
                 logger.info("Intraday lifecycle closed %s as %s", symbol, event)
             else:
-                if updated_record.get("last_intraday_bar_at") != record.get("last_intraday_bar_at"):
+                if updated_record.get("last_intraday_bar_at") != previous_bar_timestamp:
                     if not save_recommendation(updated_record):
                         failed += 1
                         continue
