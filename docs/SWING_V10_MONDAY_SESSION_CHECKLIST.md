@@ -143,3 +143,38 @@ Current isolated branch head: `3ef64d1d722b2e3f8a44e34a1b983df867431310`; produc
 - Read-only audit of isolated Neon branch `br-falling-queen-argxwouu` confirmed the three closeout tables, unique event/recipient/watermark indexes, state/event CHECK constraints, and zero rows. No writes were made.
 - Production Neon was queried read-only for report reconciliation only. No Intraday database, tables, logs, reports, or service were queried or changed.
 - No test Telegram messages, paid Render resources, production feature-flag changes, merges, or production deployments were performed.
+
+
+## Recheck — 2026-12-15 00:37 Asia/Riyadh
+
+### PR #94 and CI
+- PR #94 remains **open / draft / not mergeable**. Current head: \`4f9f5beeb2e4b9b1552184ed7549f9526dde4b53\`; base: \`swing-production\`.
+- Compared with current production \`1c08e057527944beba0196222892d6d52f0a911e\`, the PR is **52 commits ahead and 4 behind**, with merge base \`b46a5bf8facc99766d7195f3bb34ea53a36fbc3a\`. Reconcile the branch before any merge review.
+- No Actions runs and no combined commit statuses were returned for current head \`4f9f5be...\`. The latest historical closeout run [49166037775](https://github.com/floowerg-bot/USStocksScanner2026/actions/runs/49166037775) passed **16 tests** on older head \`8c08e730...\`; the historical recommendations, schedule, and security workflows also passed on that older head. These passes do not verify the current head.
+- A separate production-watermark fix remains in draft [PR #106](https://github.com/floowerg-bot/USStocksScanner2026/pull/106). Its five workflows passed on head \`594ebbdd...\`, including **82 production tests** and **7 lifecycle tests**. It is not merged or deployed.
+
+### New isolated-branch review fixes (CI pending)
+- Commits \`83c6ba905dc4a4d4954b90412798441d4d3f4255\`, \`ca6d3a37432e76dc745d157c7670f841abef1296\`, and \`4f9f5beeb2e4b9b1552184ed7549f9526dde4b53\`:
+  - Gate the isolated closeout worker to five-minute scheduler boundaries instead of running on every scheduler-loop pass.
+  - Correct the replay cutoff so exactly the last processed completed bar is replayed, rather than the last two bars.
+  - Add unit coverage for five-minute boundaries, naive timestamps, and the one-bar replay window.
+- **These new changes have no verified CI run yet.** Do not mark them passed.
+- Price basis: the current PR branch uses \`auto_adjust=True\` and its regression test asserts that value, matching the adjusted Yahoo price basis used by recommendation creation. The intermediate raw-price experiment in commit \`0141510318d206c0ce975760c56ee06b6a45eeed\` was followed by later branch commits; it is **not** the current behavior.
+
+### Fresh Render production evidence
+- Render control plane confirms \`us-stocks-scanner\` is on the **Free** plan in Oregon, branch \`swing-production\`, and \`not_suspended\`. Latest live deploy is \`dep-dcg3s10n74is73ag2m40\`, commit \`1c08e057...\`, completed at 2026-12-14 19:07:05 UTC.
+- Dec 14 logs contain **78** existing production monitor invocations from 14:30:30.536 to 20:55:21.163 UTC. The first reported \`active=2 updated=0 failed=2\`; the remaining 77 reported \`active=2 updated=0 failed=0\`. This is the existing production monitor over completed **1-minute** bars, not PR #94's 5-minute outbox monitor.
+- Four \`GET /status\` requests returned HTTP 200 at 21:00:29, 21:05:11, 21:10:16, and 21:15:17 UTC. Six historical \`POST /webhook\` requests returned HTTP 200 on Dec 10–11. These are endpoint-response records only; they do not prove post-restart state persistence or that a specific webhook update was processed.
+- No Render restart/failure/suspend/resume event was returned for Dec 14. No controlled production restart or downtime drill was performed. The production source does not contain \`SWING_CLOSEOUT_ENABLED\` or the PR #94 outbox import; no production flag/configuration was changed.
+
+### Fresh read-only Neon reconciliation
+- Production Swing \`recommendations\`: **21 total** — 2 ACTIVE, 11 EXPIRED, 7 STOP_HIT, 1 TARGET_HIT, 0 AMBIGUOUS. No recommendation was created on Dec 14 (New York date).
+- The two active records are **ADP** and **IBM**; both still have \`record_data.last_intraday_bar_at = NULL\`. Latest recommendation update was 2026-12-14 21:15:26.591 UTC. This confirms the production watermark persistence defect remains in the deployed code.
+- \`watch_schedule.json\` contains the Dec 14 report-delivery marker for one recipient and reference \`SW-20261214-4E2128\`. This matches the 21:15:33 UTC report log and the 21:15:26.591 UTC latest recommendation update.
+- Isolated Neon branch \`br-falling-queen-argxwouu\` still has the three Swing closeout tables and expected constraints/indexes; all three tables contain **zero rows**. The audit was read-only.
+
+### Nine-row register
+No status was upgraded: **1 اجتاز, 5 فشل, 3 يحتاج دليلاً**. In particular, live target/stop timing, actual Telegram message-ID reconciliation, a real process restart, and controlled downtime recovery remain unproven. The Dec 14 report reconciliation remains the sole operational item marked اجتاز.
+
+### Safety and separation
+No Telegram test message, paid resource, production flag change, merge, or production deployment was made. The read-only Neon checks used Swing's \`recommendations\`, \`bot_state\`, and isolated Swing closeout tables only; no Intraday table data, service, logs, reports, or statistics were queried or changed.
