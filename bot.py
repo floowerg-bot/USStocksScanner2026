@@ -17,7 +17,7 @@ import requests
 import pandas as pd
 import yfinance as yf
 from market_data import download_history
-from swing_intraday_monitor import evaluate_intraday_bars
+from swing_intraday_monitor import evaluate_intraday_bars_with_change
 import psycopg
 
 from psycopg.types.json import Jsonb
@@ -3664,11 +3664,9 @@ def monitor_active_recommendations_intraday():
                 )
                 continue
 
-            # evaluate_intraday_bars mutates the supplied record in place.
-            # Capture the prior watermark before evaluation so a new completed
-            # bar is still detected as a change and persisted to Neon.
-            previous_bar_timestamp = record.get("last_intraday_bar_at")
-            updated_record, event = evaluate_intraday_bars(record, bars, now)
+            updated_record, event, watermark_changed = evaluate_intraday_bars_with_change(
+                record, bars, now
+            )
             if event:
                 messages = {
                     "TARGET_HIT": (
@@ -3707,7 +3705,7 @@ def monitor_active_recommendations_intraday():
                 updated += 1
                 logger.info("Intraday lifecycle closed %s as %s", symbol, event)
             else:
-                if updated_record.get("last_intraday_bar_at") != previous_bar_timestamp:
+                if watermark_changed:
                     if not save_recommendation(updated_record):
                         failed += 1
                         continue
