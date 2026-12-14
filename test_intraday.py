@@ -1659,5 +1659,42 @@ class TestVerifiedCashFlows(unittest.TestCase):
             )
 
 
+class TestStockBarsPagination(unittest.TestCase):
+
+    @patch("intraday_engine._get")
+    def test_get_stock_bars_follows_all_pages(self, mock_get):
+        first_page = {
+            "bars": [{
+                "t": "2026-12-04T14:30:00Z",
+                "o": 100.0, "h": 101.0, "l": 99.0, "c": 100.5, "v": 1000,
+            }],
+            "next_page_token": "next-page",
+        }
+        second_page = {
+            "bars": [{
+                "t": "2026-12-04T14:31:00Z",
+                "o": 100.5, "h": 102.0, "l": 100.0, "c": 101.5, "v": 1200,
+            }],
+            "next_page_token": None,
+        }
+        mock_get.side_effect = [first_page, second_page]
+
+        result = intraday_engine.get_stock_bars(
+            "AAPL",
+            timeframe="1Min",
+            limit=1000,
+            start="2026-12-04T14:30:00Z",
+            end="2026-12-04T14:32:00Z",
+        )
+
+        self.assertEqual(len(result), 2)
+        self.assertEqual(float(result.iloc[0]["Close"]), 100.5)
+        self.assertEqual(float(result.iloc[1]["Close"]), 101.5)
+        self.assertEqual(
+            mock_get.call_args_list[1].kwargs["params"]["page_token"],
+            "next-page",
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

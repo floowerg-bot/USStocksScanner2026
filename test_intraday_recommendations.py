@@ -687,6 +687,57 @@ class TestIntradayRecommendationOutcomes(unittest.TestCase):
 
         self.assertEqual(result["EXPIRED"], 1)
 
+    @patch.object(recommendations, "get_intraday_recommendations")
+    def test_outcome_loader_includes_active_rows_from_prior_sessions(self, mock_get):
+        old_row = {**self.row, "session_date": date(2026, 12, 3)}
+        mock_get.return_value = [old_row]
+
+        result = recommendations.update_intraday_recommendation_outcomes(
+            {"AAPL": [{
+                "timestamp": datetime.fromisoformat("2026-12-04T14:31:00+00:00"),
+                "open": 250.0, "high": 256.0, "low": 249.0, "close": 255.5,
+            }]},
+            session_date=date(2026, 12, 4),
+            expire_current_session=False,
+        )
+
+        self.assertNotIn("session_date", mock_get.call_args.kwargs)
+        self.assertEqual(result["TARGET_HIT"], 1)
+
+    @patch.object(recommendations, "get_intraday_recommendations")
+    def test_prior_session_unresolved_row_expires_after_successful_check(self, mock_get):
+        old_row = {**self.row, "session_date": date(2026, 12, 3)}
+        mock_get.return_value = [old_row]
+
+        result = recommendations.update_intraday_recommendation_outcomes(
+            {"AAPL": [{
+                "timestamp": datetime.fromisoformat("2026-12-04T14:31:00+00:00"),
+                "open": 250.0, "high": 251.0, "low": 249.0, "close": 250.5,
+            }]},
+            expire_symbols=["AAPL"],
+            session_date=date(2026, 12, 4),
+            expire_current_session=False,
+        )
+
+        self.assertEqual(result["EXPIRED"], 1)
+
+    @patch.object(recommendations, "get_intraday_recommendations")
+    def test_current_session_unresolved_row_waits_until_close(self, mock_get):
+        current_row = {**self.row, "session_date": date(2026, 12, 4)}
+        mock_get.return_value = [current_row]
+
+        result = recommendations.update_intraday_recommendation_outcomes(
+            {"AAPL": [{
+                "timestamp": datetime.fromisoformat("2026-12-04T14:31:00+00:00"),
+                "open": 250.0, "high": 251.0, "low": 249.0, "close": 250.5,
+            }]},
+            expire_symbols=["AAPL"],
+            session_date=date(2026, 12, 4),
+            expire_current_session=False,
+        )
+
+        self.assertEqual(result["EXPIRED"], 0)
+
 
 
 class TestIntradayRollingSummary(unittest.TestCase):
