@@ -577,12 +577,16 @@ def create_recommendation(item):
     signal = str(
         item.get("signal", "")
     ).upper().strip()
+    recommendation_type = str(
+        item.get("recommendation_type", "EARLY" if signal == "EARLY OPPORTUNITY" else "STANDARD")
+    ).upper().strip()
 
     sharia = str(
         item.get("sharia", "")
     ).upper().strip()
 
-    if signal != "STRONG BUY":
+    is_early = signal == "EARLY OPPORTUNITY" and recommendation_type == "EARLY"
+    if signal != "STRONG BUY" and not is_early:
         return None, "NOT_STRONG_BUY"
 
     halal_values = {
@@ -603,18 +607,31 @@ def create_recommendation(item):
     created_at = _now().isoformat()
     record_id = _record_id()
 
-    target_price = round(
-        entry_price * (1 + TARGET_PCT), 4
-    )
-
-    stop_price = round(
-        entry_price * (1 - STOP_PCT), 4
-    )
+    if is_early:
+        if not _finite_positive(item.get("target_price")) or not _finite_positive(item.get("stop_price")):
+            return None, "INVALID_EARLY_LEVELS"
+        target_price = round(float(item["target_price"]), 4)
+        stop_price = round(float(item["stop_price"]), 4)
+        if not (target_price > entry_price > stop_price):
+            return None, "INVALID_EARLY_LEVELS"
+        modeled_reward = target_price - entry_price
+        modeled_risk = entry_price - stop_price
+        if modeled_risk <= 0 or modeled_reward / modeled_risk < 2.0:
+            return None, "EARLY_RR_BELOW_2"
+        target_pct = round((target_price - entry_price) / entry_price, 6)
+        stop_pct = round((entry_price - stop_price) / entry_price, 6)
+    else:
+        target_price = round(entry_price * (1 + TARGET_PCT), 4)
+        stop_price = round(entry_price * (1 - STOP_PCT), 4)
+        target_pct = TARGET_PCT
+        stop_pct = STOP_PCT
+        recommendation_type = "STANDARD"
 
     record = {
         "id": record_id,
         "symbol": symbol,
         "signal": signal,
+        "recommendation_type": recommendation_type,
         "markets": item.get("markets", []),
         "sharia": item.get("sharia"),
         "score": item.get("score"),
@@ -623,8 +640,8 @@ def create_recommendation(item):
         "current_price": entry_price,
         "target_price": target_price,
         "stop_price": stop_price,
-        "target_pct": TARGET_PCT,
-        "stop_pct": STOP_PCT,
+        "target_pct": target_pct,
+        "stop_pct": stop_pct,
         "status": "ACTIVE",
         "created_at": created_at,
         "updated_at": created_at,
