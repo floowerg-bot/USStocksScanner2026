@@ -1939,7 +1939,6 @@ def monitor_intraday_recommendation_outcomes(expire_at_close=False):
 
     active = get_intraday_recommendations(
         status="ACTIVE",
-        session_date=now.date(),
         limit=1000,
     )
     if not active:
@@ -2008,8 +2007,9 @@ def monitor_intraday_recommendation_outcomes(expire_at_close=False):
 
     outcomes = update_intraday_recommendation_outcomes(
         bars_by_symbol,
-        expire_symbols=(checked_symbols if expire_at_close else []),
+        expire_symbols=checked_symbols,
         session_date=now.date(),
+        expire_current_session=expire_at_close,
     )
 
     logger.info(
