@@ -23,6 +23,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Compile Swing modules
-        run: python -m py_compile bot.py recommendations.py market_data.py test_bot_production.py
+        run: python -m py_compile bot.py recommendations.py market_data.py swing_early_opportunity.py test_swing_early_opportunity.py test_bot_production.py
       - name: Run Swing tests
-        run: python -m unittest -v test_recommendations.py test_market_data.py test_bot_production.py
+        run: python -m unittest -v test_recommendations.py test_market_data.py test_swing_early_opportunity.py test_bot_production.py
