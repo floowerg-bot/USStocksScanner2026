@@ -131,3 +131,28 @@ def recommendation_card_levels(record, fallback_price):
     target = float(record.get("target_price") or record.get("target") or entry * 1.10)
     stop = float(record.get("stop_price") or record.get("stop") or entry * 0.95)
     return {"entry_price": entry, "target_price": target, "stop_price": stop}
+
+
+
+def standard_entry_allowed(score, trend, bullish, rsi, volume_ratio,
+                           near_resistance, extended, rebound_blocked,
+                           price_action):
+    """Fail closed unless standard Swing momentum and price-action gates agree."""
+    try:
+        score = float(score)
+        rsi = float(rsi)
+        volume_ratio = float(volume_ratio)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return bool(
+        score >= 75
+        and trend is True
+        and bullish is True
+        and 50 <= rsi <= 68
+        and volume_ratio >= 0.80
+        and near_resistance is False
+        and extended is False
+        and rebound_blocked is False
+        and isinstance(price_action, dict)
+        and price_action.get("confirmed") is True
+    )
