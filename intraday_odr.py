@@ -195,13 +195,16 @@ def _rsi(s, n=14):
     return out.mask((dn==0)&(up>0),100).mask((up==0)&(dn>0),0)
 
 
-def _is_vwap_reclaim(previous_close, close, vwap):
-    """True only when the prior close was at/below VWAP and the latest is above."""
+def _is_vwap_reclaim(previous_close, close, previous_vwap, current_vwap):
+    """True only when each close is compared with its own cumulative session VWAP."""
     try:
-        previous_close, close, vwap = map(float, (previous_close, close, vwap))
+        previous_close, close, previous_vwap, current_vwap = map(
+            float, (previous_close, close, previous_vwap, current_vwap)
+        )
     except (TypeError, ValueError, OverflowError):
         return False
-    return all(math.isfinite(x) for x in (previous_close, close, vwap)) and previous_close <= vwap < close
+    values = (previous_close, close, previous_vwap, current_vwap)
+    return all(math.isfinite(value) for value in values) and previous_close <= previous_vwap and close > current_vwap
 
 
 def _higher_low(df, from_idx):
@@ -241,9 +244,12 @@ def analyze_odr(data, now=None):
     no_new_low=float(df.Low.tail(3).min())>opening_low
     higher, pivot=_higher_low(df,li)
     typical=(df.High+df.Low+df.Close)/3
-    vol=float(df.Volume.sum())
-    vwap=float((typical*df.Volume).sum()/vol) if vol>0 else None
-    vwap_reclaim=_is_vwap_reclaim(float(df.Close.iloc[-2]), close, vwap)
+    cumulative_volume=df.Volume.cumsum()
+    vwap_series=(typical*df.Volume).cumsum()/cumulative_volume.replace(0,float("nan"))
+    vwap=float(vwap_series.iloc[-1]) if pd.notna(vwap_series.iloc[-1]) else None
+    previous_vwap=float(vwap_series.iloc[-2]) if len(vwap_series)>1 and pd.notna(vwap_series.iloc[-2]) else None
+    previous_close=float(df.Close.iloc[-2])
+    vwap_reclaim=_is_vwap_reclaim(previous_close, close, previous_vwap, vwap)
     swing=float(df.High.iloc[-6:-1].max())
     breakout=close>swing
     rnow=float(rsis.iloc[-1]) if pd.notna(rsis.iloc[-1]) else None
@@ -259,7 +265,7 @@ def analyze_odr(data, now=None):
     total=float(recent.Volume.sum())
     absorption_proxy=bool(total>0 and down/total>=.55 and no_new_low and recovery)
     watch=bars_after>=3 and recovery and no_new_low
-    score=(15 if dip>=.005 else 10)+(20 if higher else 0)+(20 if vwap and close>vwap else 0)+(20 if breakout else 0)+(10 if momentum else 0)+(10 if trend else 0)+(5 if ifvg else 0)
+    score=(15 if dip>=.005 else 10)+(20 if higher else 0)+(20 if vwap_reclaim else 0)+(20 if breakout else 0)+(10 if momentum else 0)+(10 if trend else 0)+(5 if ifvg else 0)
     status="WATCH" if watch else "NO_SETUP"
     reason="Opening dip stabilised; waiting for confirmed reversal"
     entry=stop=target=rr=None
