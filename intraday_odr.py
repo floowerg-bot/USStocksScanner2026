@@ -195,6 +195,15 @@ def _rsi(s, n=14):
     return out.mask((dn==0)&(up>0),100).mask((up==0)&(dn>0),0)
 
 
+def _is_vwap_reclaim(previous_close, close, vwap):
+    """True only when the prior close was at/below VWAP and the latest is above."""
+    try:
+        previous_close, close, vwap = map(float, (previous_close, close, vwap))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return all(math.isfinite(x) for x in (previous_close, close, vwap)) and previous_close <= vwap < close
+
+
 def _higher_low(df, from_idx):
     pivots=[]
     for i in range(max(1,from_idx+1),len(df)-1):
@@ -234,7 +243,7 @@ def analyze_odr(data, now=None):
     typical=(df.High+df.Low+df.Close)/3
     vol=float(df.Volume.sum())
     vwap=float((typical*df.Volume).sum()/vol) if vol>0 else None
-    vwap_reclaim=bool(vwap and close>vwap and float(df.Close.iloc[-2])<=vwap)
+    vwap_reclaim=_is_vwap_reclaim(float(df.Close.iloc[-2]), close, vwap)
     swing=float(df.High.iloc[-6:-1].max())
     breakout=close>swing
     rnow=float(rsis.iloc[-1]) if pd.notna(rsis.iloc[-1]) else None
@@ -254,7 +263,7 @@ def analyze_odr(data, now=None):
     status="WATCH" if watch else "NO_SETUP"
     reason="Opening dip stabilised; waiting for confirmed reversal"
     entry=stop=target=rr=None
-    if watch and higher and vwap and close>vwap and breakout and momentum and score>=70:
+    if watch and higher and vwap_reclaim and breakout and momentum and score>=70:
         entry=close
         reversal_low=min(pivot if pivot is not None else opening_low,float(df.Low.tail(3).min()))
         stop=reversal_low-.25*atr
@@ -271,7 +280,7 @@ def analyze_odr(data, now=None):
         "opening_price":round(op,6),"opening_low":round(opening_low,6),"dip_pct":round(dip*100,4),
         "bars_after_low":bars_after,"higher_low":bool(higher),"latest_pivot_low":pivot,
         "last_price":round(close,6),"vwap":round(vwap,6) if vwap else None,
-        "vwap_reclaimed":bool(vwap and close>vwap),"swing_high":round(swing,6),"breakout":bool(breakout),
+        "vwap_reclaimed":vwap_reclaim,"swing_high":round(swing,6),"breakout":bool(breakout),
         "rsi":round(rnow,3) if rnow is not None else None,"momentum_up":momentum,
         "trend_bullish_5m":trend,"atr":round(atr,6),"ifvg_reclaimed":ifvg,"ifvg_zone":zone,
         "seller_absorption_estimate":absorption_proxy,
