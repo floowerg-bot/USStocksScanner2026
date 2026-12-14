@@ -1990,6 +1990,7 @@ def monitor_intraday_recommendation_outcomes(expire_at_close=False):
                 for stamp, bar in frame.iterrows():
                     bars.append({
                         "timestamp": stamp.to_pydatetime(),
+                        "open": float(bar["Open"]),
                         "high": float(bar["High"]),
                         "low": float(bar["Low"]),
                         "close": float(bar["Close"]),
