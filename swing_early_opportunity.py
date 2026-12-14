@@ -58,8 +58,8 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
         }
         score = int(sum(details.values()))
         allowed = (
-            score >= 85 and trend_ok and momentum_ok and 50 <= rv <= 68
-            and volume_ratio >= 1.20 and breakout and price_action.get("confirmed")
+            score >= 85 and trend_ok and momentum_ok and 50 <= rv <= 72
+            and volume_ratio >= 1.50 and breakout and price_action.get("confirmed")
             and not rebound_guard.get("blocked") and 0.01 <= risk_pct <= 0.08
             and 0 < distance_ema <= 0.08
         )
@@ -67,7 +67,7 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
             "symbol": symbol, "price": price, "score": score,
             "signal": "EARLY OPPORTUNITY" if allowed else "NO SIGNAL",
             "recommendation_type": "EARLY", "entry_allowed": bool(allowed),
-            "rsi": rv, "rsi_status": "READY" if 50 <= rv <= 68 else "WEAK",
+            "rsi": rv, "rsi_status": "READY" if 50 <= rv <= 72 else "WEAK",
             "rsi_label": "فرصة مبكرة بشروط صارمة وتاريخ محدود" if allowed else "تقييم مبكر غير مكتمل",
             "ema20": e20, "ema50": ema50_value, "macd": mv, "macd_signal": sv,
             "volume_ratio": volume_ratio, "resistance": resistance, "support": support,
