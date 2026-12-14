@@ -1,0 +1,32 @@
+name: Swing intraday monitor tests
+
+on:
+  pull_request:
+    branches:
+      - swing-production
+    paths:
+      - "bot.py"
+      - "swing_intraday_monitor.py"
+      - "tests/test_swing_intraday_monitor.py"
+      - ".github/workflows/swing-monitor-tests.yml"
+  push:
+    branches:
+      - fix/swing-intraday-monitor-v1
+    paths:
+      - "bot.py"
+      - "swing_intraday_monitor.py"
+      - "tests/test_swing_intraday_monitor.py"
+      - ".github/workflows/swing-monitor-tests.yml"
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile changed Python modules
+        run: python -m py_compile bot.py swing_intraday_monitor.py tests/test_swing_intraday_monitor.py
+      - name: Run Swing lifecycle unit tests
+        run: python -m unittest discover -s tests -p "test_swing_intraday_monitor.py" -v
