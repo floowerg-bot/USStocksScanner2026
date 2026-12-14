@@ -182,7 +182,7 @@ def replay_one(rec: dict, bars: pd.DataFrame, now: datetime,
         "EXPIRED": "EXPIRED_MARK_TO_MARKET",
         "ACTIVE": "UNRESOLVED_AT_CUTOFF",
     }.get(status)
-    match = (event == expected) if expected else None
+    match = (replay_class == expected) if status in ("TARGET_HIT", "STOP_HIT") else (event == expected) if status in ("EXPIRED", "ACTIVE") else None
     if target_at and event in ("TARGET_HIT", "TARGET_GAP") and event_at:
         # Bar timestamps are minute starts; stored event time may be the next minute.
         time_delta_seconds = abs((event_at - target_at).total_seconds())
@@ -227,7 +227,7 @@ def summarize(rows: list[dict]) -> dict:
         "targets": len(wins), "stops": len(losses),
         "win_rate_pct": round(100*len(wins)/len(resolved), 3) if resolved else None,
         "win_rate_wilson_95_ci_pct": [round(lo, 3), round(hi, 3)] if lo is not None else None,
-        "profit_factor": round(gross_profit/gross_loss, 4) if gross_loss else None,
+        "equal_weight_profit_factor": round(gross_profit/gross_loss, 4) if gross_loss else None,
         "average_win_net_pct": round(avg_win, 5) if avg_win is not None else None,
         "average_loss_net_pct": round(avg_loss, 5) if avg_loss is not None else None,
         "expectancy_net_pct": round(sum(net)/len(net), 5) if net else None,
@@ -236,6 +236,7 @@ def summarize(rows: list[dict]) -> dict:
         "db_status_mismatches": sum(r.get("status_match") is False for r in rows),
         "db_active_but_replay_found_exit": sum(r.get("db_status") == "ACTIVE" and str(r.get("replay_status", "")).startswith(("TARGET", "STOP")) for r in rows),
         "expired_mark_to_market": sum(r.get("replay_status") == "EXPIRED_MARK_TO_MARKET" for r in rows),
+        "expired_average_net_return_pct": round(sum(float(r["net_return_pct"]) for r in rows if r.get("replay_status") == "EXPIRED_MARK_TO_MARKET" and r.get("net_return_pct") is not None) / max(1, sum(r.get("replay_status") == "EXPIRED_MARK_TO_MARKET" for r in rows)), 5),
     }
 
 
