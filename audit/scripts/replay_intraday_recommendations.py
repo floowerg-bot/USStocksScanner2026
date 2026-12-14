@@ -175,12 +175,13 @@ def replay_one(rec: dict, bars: pd.DataFrame, now: datetime,
     gross = (float(raw_exit) - entry) / entry * 100
     net_dollars_per_share = exit_fill - entry_fill - (2 * commission_per_share)
     net_pct = net_dollars_per_share / entry_fill * 100
+    replay_class = "TARGET_HIT" if event.startswith("TARGET") else "STOP_HIT" if event.startswith("STOP") else event
     expected = {
         "TARGET_HIT": "TARGET_HIT",
         "STOP_HIT": "STOP_HIT",
         "EXPIRED": "EXPIRED_MARK_TO_MARKET",
     }.get(status)
-    match = (event == expected) if expected else (event in ("TARGET_HIT", "STOP_HIT"))
+    match = (replay_class == expected) if expected else (replay_class in ("TARGET_HIT", "STOP_HIT"))
     if target_at and event in ("TARGET_HIT", "TARGET_GAP") and event_at:
         # Bar timestamps are minute starts; stored event time may be the next minute.
         time_delta_seconds = abs((event_at - target_at).total_seconds())
