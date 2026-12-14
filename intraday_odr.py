@@ -504,11 +504,11 @@ def recover_stale_odr_alert_claims(now=None):
 def get_odr_observations(session_date=None, limit=100):
     import intraday_state as state
     columns=["session_date","symbol","status","observed_at","opening_price","opening_low","last_price","dip_pct",
-             "entry_price","target_price","stop_loss","exit_price","realized_return_pct","metrics"]
+             "entry_price","target_price","stop_loss","exit_price","realized_return_pct","metrics","signal_metrics"]
     with state._connect() as conn:
         with conn.cursor() as cur:
             if session_date is None:
-                cur.execute("SELECT session_date,symbol,status,observed_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,exit_price,realized_return_pct,metrics FROM intraday_odr_observations WHERE account_scope=%s ORDER BY observed_at DESC LIMIT %s",(state._account_scope(),int(limit)))
+                cur.execute("SELECT session_date,symbol,status,observed_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,exit_price,realized_return_pct,metrics,signal_metrics FROM intraday_odr_observations WHERE account_scope=%s ORDER BY observed_at DESC LIMIT %s",(state._account_scope(),int(limit)))
             else:
                 cur.execute("SELECT session_date,symbol,status,observed_at,opening_price,opening_low,last_price,dip_pct,entry_price,target_price,stop_loss,exit_price,realized_return_pct,metrics FROM intraday_odr_observations WHERE account_scope=%s AND session_date=%s ORDER BY observed_at DESC LIMIT %s",(state._account_scope(),session_date,int(limit)))
             rows=cur.fetchall()
