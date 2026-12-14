@@ -1854,6 +1854,8 @@ def get_recommendation_summary():
 
     weekly = recent(5)
     monthly = recent(22)
+    early_records = [r for r in records if r.get("recommendation_type") == "EARLY"]
+    standard_records = [r for r in records if r.get("recommendation_type") != "EARLY"]
 
     return {
         "total": len(records),
@@ -1884,6 +1886,10 @@ def get_recommendation_summary():
         ),
 
         "success_rate": success_rate(records),
+        "standard_success_rate": success_rate(standard_records),
+        "standard_closed": sum(r.get("status") in ("TARGET_HIT", "STOP_HIT") for r in standard_records),
+        "early_success_rate": success_rate(early_records),
+        "early_closed": sum(r.get("status") in ("TARGET_HIT", "STOP_HIT") for r in early_records),
 
         "weekly": {
             "total": len(weekly),
@@ -2521,7 +2527,11 @@ def _handle_recommendation_view(chat_id, view):
     for record in selected:
         symbol = str(record.get("symbol", "-")).upper()[:7]
         signal = str(record.get("signal", "BUY")).upper()
-        signal = "STRONG BUY" if signal == "STRONG BUY" else "BUY"
+        signal = (
+            "EARLY" if record.get("recommendation_type") == "EARLY"
+            else "STRONG BUY" if signal == "STRONG BUY"
+            else "BUY"
+        )
         status = str(record.get("status", "-")).upper()
         icon = (
             "🎯" if status == "TARGET_HIT"
@@ -2621,7 +2631,9 @@ def handle_performance(chat_id):
         f"🛑 وقف الخسارة: {summary['stop_hit']}\n"
         f"⏳ المنتهية: {summary['expired']}\n"
         f"⚠️ الملتبسة: {summary['ambiguous']}\n"
-        f"🏆 نسبة النجاح: {summary['success_rate']:.2f}%\n\n"
+        f"🏆 نسبة النجاح الإجمالية: {summary['success_rate']:.2f}%\n"
+        f"🟢 Swing التقليدي: {summary['standard_closed']} مغلقة | نجاح {summary['standard_success_rate']:.2f}%\n"
+        f"🟣 الفرص المبكرة: {summary['early_closed']} مغلقة | نجاح {summary['early_success_rate']:.2f}%\n\n"
         f"📅 آخر 5 جلسات: {weekly['total']} | "
         f"هدف {weekly['target_hit']} | "
         f"وقف {weekly['stop_hit']} | "
