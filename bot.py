@@ -1973,7 +1973,7 @@ def send_recommendation_card(chat_id, item):
             f"💵 {price_label_en}: ${price:.2f}\n"
             f"🎯 Indicative target: ${target_price:.2f}\n"
             f"🛑 Indicative stop: ${stop_price:.2f}\n"
-            early_warning
+            early_warning +
             "━━━━━━━━━━━━━━\n"
             f"📊 Score: {item['score']}/100\n"
             f"📈 RSI: {item['rsi']:.1f}\n"
@@ -1992,7 +1992,7 @@ def send_recommendation_card(chat_id, item):
             f"💵 {price_label_ar}: ${price:.2f}\n"
             f"🎯 الهدف النظري: ${target_price:.2f}\n"
             f"🛑 وقف الخسارة النظري: ${stop_price:.2f}\n"
-            early_warning_ar
+            early_warning_ar +
             "━━━━━━━━━━━━━━\n"
             f"📊 التقييم: {item['score']}/100\n"
             f"📈 RSI: {item['rsi']:.1f}\n"
