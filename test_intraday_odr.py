@@ -283,4 +283,73 @@ class ODRTests(unittest.TestCase):
         self.assertEqual(result["checked"], 1)
         self.assertEqual(result["resolved"], [])
 
+
+    def test_confirmed_signal_metrics_are_saved_as_immutable_snapshot(self):
+        from types import SimpleNamespace
+        import sys
+        from datetime import datetime
+
+        captured = {"sql": None, "params": None}
+        class Cursor:
+            rowcount = 1
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None):
+                captured["sql"], captured["params"] = sql, params
+            def fetchone(self): return None
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor()
+        fake_state = SimpleNamespace(
+            _connect=lambda: Connection(), _account_scope=lambda: "test"
+        )
+        obs = {
+            "status": "CONFIRMED", "higher_low": True, "vwap_reclaimed": True,
+            "breakout": True, "momentum_up": True, "score": 85,
+            "entry_price": 100.0, "target_price": 105.0, "stop_loss": 97.5,
+            "risk_reward": 2.0,
+        }
+        now = datetime(2026, 12, 14, 11, 0, tzinfo=NY)
+        with patch.dict(sys.modules, {"intraday_state": fake_state}):
+            result = odr.save_odr_observation("TEST", obs, now=now)
+
+        self.assertTrue(result["saved"])
+        self.assertTrue(result["alert_required"])
+        self.assertIn("signal_metrics", captured["sql"])
+        self.assertIn(
+            "signal_metrics=COALESCE(intraday_odr_observations.signal_metrics,EXCLUDED.signal_metrics)",
+            captured["sql"],
+        )
+        self.assertEqual(captured["params"][-1], captured["params"][-2])
+        self.assertIn('"breakout": true', captured["params"][-1])
+
+    def test_watch_observation_does_not_create_signal_snapshot(self):
+        from types import SimpleNamespace
+        import sys
+        from datetime import datetime
+
+        captured = {"params": None}
+        class Cursor:
+            rowcount = 1
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None): captured["params"] = params
+            def fetchone(self): return None
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor()
+        fake_state = SimpleNamespace(
+            _connect=lambda: Connection(), _account_scope=lambda: "test"
+        )
+        obs = {"status": "WATCH", "score": 45, "breakout": False}
+        now = datetime(2026, 12, 14, 11, 0, tzinfo=NY)
+        with patch.dict(sys.modules, {"intraday_state": fake_state}):
+            result = odr.save_odr_observation("TEST", obs, now=now)
+
+        self.assertTrue(result["saved"])
+        self.assertFalse(result["alert_required"])
+        self.assertIsNone(captured["params"][-1])
+
 if __name__=="__main__": unittest.main()
