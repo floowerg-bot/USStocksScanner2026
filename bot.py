@@ -2150,6 +2150,18 @@ def scan_market():
                 )
                 continue
 
+            if item["signal"] == "EARLY OPPORTUNITY":
+                early_stop = float(item["stop_price"])
+                quote_risk = (quote_price - early_stop) / quote_price if quote_price > 0 else float("inf")
+                if not 0.01 <= quote_risk <= 0.06:
+                    item["entry_allowed"] = False
+                    item["entry_quote_blocked"] = True
+                    item["entry_block_reason"] = "EARLY_RISK_CHANGED_BY_QUOTE"
+                    logger.info("Early opportunity blocked for %s: quote changed structural risk to %.4f", item["symbol"], quote_risk)
+                    continue
+                item["stop_price"] = round(early_stop, 2)
+                item["target_price"] = round(quote_price + 2 * (quote_price - early_stop), 2)
+
             record, state = create_recommendation({
                 "symbol": item["symbol"],
                 "price": quote_price,
@@ -2187,6 +2199,8 @@ def scan_market():
                 item["price"] = levels["entry_price"]
                 item["target_price"] = levels["target_price"]
                 item["stop_price"] = levels["stop_price"]
+                item["signal"] = record.get("signal", item["signal"])
+                item["recommendation_type"] = record.get("recommendation_type", item.get("recommendation_type", "STANDARD"))
                 item["entry_from_record"] = True
                 validated_ready_count += 1
             else:
@@ -2203,7 +2217,7 @@ def scan_market():
         sync_virtual_positions()
 
         waiting = [
-            x for x in halal_strong + halal_medium
+            x for x in halal_strong + halal_medium + halal_early
             if not x["entry_allowed"] or x.get("entry_quote_blocked")
         ]
 
@@ -2300,6 +2314,12 @@ def send_stock_details(chat_id, symbol):
 
     sharia = check_sharia(symbol)
 
+    ema50_text = (
+        f"${analysis['ema50']:.2f}"
+        if analysis.get("ema50") is not None
+        else "غير متاح بسبب قصر التاريخ"
+    )
+
     message = (
         f"📊 <b>تفاصيل {html.escape(symbol)}</b>\n"
         "━━━━━━━━━━━━━━\n"
@@ -2307,7 +2327,7 @@ def send_stock_details(chat_id, symbol):
         f"📊 التقييم: {analysis['score']}/100\n"
         f"📈 RSI: {analysis['rsi']:.1f}\n"
         f"📉 EMA20: ${analysis['ema20']:.2f}\n"
-        f"📉 EMA50: ${analysis['ema50']:.2f}\n"
+        f"📉 EMA50: {ema50_text}\n"
         f"📈 MACD: {analysis['macd']:.4f}\n"
         f"📦 Volume: {analysis['volume_ratio']:.2f}x\n"
         f"🟢 الدعم: ${analysis['support']:.2f}\n"
