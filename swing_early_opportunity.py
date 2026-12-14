@@ -1,4 +1,4 @@
-"""Conservative early-listing Swing path for stocks with 20-59 completed daily bars."""
+"""Conservative early-listing Swing path for stocks with 15-59 completed daily bars."""
 import math
 import pandas as pd
 from swing_signal_quality import price_action_confirmation, reject_sharp_selloff_rebound
@@ -6,14 +6,14 @@ from swing_signal_quality import price_action_confirmation, reject_sharp_selloff
 
 def analyze_early_opportunity(symbol, df, calculate_rsi):
     """Strict short-history gates; standard 60-bar strategy remains unchanged."""
-    if df is None or len(df) < 20:
+    if df is None or len(df) < 15:
         return None
     try:
         data = df.copy()
         for column in ("Close", "High", "Low", "Volume"):
             data[column] = pd.to_numeric(data[column], errors="coerce")
         data = data.dropna(subset=["Close", "High", "Low", "Volume"])
-        if len(data) < 20:
+        if len(data) < 15:
             return None
         close, high, low, volume = (data[c].astype(float) for c in ("Close", "High", "Low", "Volume"))
         price = float(close.iloc[-1])
@@ -30,7 +30,7 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
         volume_ratio = float(volume.iloc[-1]) / typical_volume if typical_volume > 0 else 0.0
         lookback = min(10, len(data) - 1)
         resistance = float(high.iloc[-(lookback + 1):-1].max())
-        support_window = min(6, len(data) - 1)
+        support_window = min(5, len(data) - 1)
         support = float(low.iloc[-(support_window + 1):-1].min())
         price_action = price_action_confirmation(close, high, low)
         rebound_guard = reject_sharp_selloff_rebound(close)
@@ -64,7 +64,7 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
             and 0 < distance_ema <= 0.08
         )
         result = {
-            "symbol": symbol, "price": price, "score": score,
+            "symbol": symbol, "price": price, "candle_date": str(pd.Timestamp(data.index[-1]).date()), "score": score,
             "signal": "EARLY OPPORTUNITY" if allowed else "NO SIGNAL",
             "recommendation_type": "EARLY", "entry_allowed": bool(allowed),
             "rsi": rv, "rsi_status": "READY" if 50 <= rv <= 72 else "WEAK",
