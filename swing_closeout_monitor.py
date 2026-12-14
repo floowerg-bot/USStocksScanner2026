@@ -107,8 +107,8 @@ def scan_active_recommendations(
                 created = created.tz_localize("UTC")
             created_utc = created.to_pydatetime().astimezone(UTC)
 
-            # Recommendation levels are stored as executable/raw prices; do not dividend-adjust intraday OHLC.
-            frame = download_history(symbol, period="5d", interval="5m", auto_adjust=False)
+            # Match the adjusted-price basis used when Swing entry quotes and levels are created.
+            frame = download_history(symbol, period="5d", interval="5m", auto_adjust=True)
             data_received_at = datetime.now(UTC)
             if frame is None or frame.empty:
                 # Do not advance the watermark when the provider has no usable bars.
