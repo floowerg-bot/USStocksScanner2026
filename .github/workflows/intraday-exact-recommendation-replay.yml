@@ -6,7 +6,7 @@ on:
       - "audit/intraday-recommendation-quality-v1"
     paths:
       - "audit/data/intraday_recommendations_2026-12-15.json"
-      - "audit/scripts/replay_intraday_recommendations.py"
+      - "audit/scripts/**"
       - ".github/workflows/intraday-exact-recommendation-replay.yml"
   workflow_dispatch:
 
