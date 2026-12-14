@@ -3788,7 +3788,7 @@ def scheduler_loop():
                     (now.hour > 9 or (now.hour == 9 and now.minute >= 30))
                     and now.hour < 16
                 )
-                if in_regular_session and now.minute % 5 == 0:
+                if in_regular_session:
                     slot = f"{today}:{now.hour:02d}:{(now.minute // 5) * 5:02d}"
                     if watch_schedule.get("intraday_monitor_slot") != slot:
                         if monitor_active_recommendations_intraday():
