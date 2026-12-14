@@ -1,0 +1,56 @@
+name: Intraday Historical Data Smoke Backtest
+
+on:
+  push:
+    branches:
+      - "audit/intraday-recommendation-quality-v1"
+    paths:
+      - "audit/sql/intraday_recommendation_quality.sql"
+      - ".github/workflows/intraday-historical-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intraday-historical-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ALPACA_DATA_FEED: iex
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Checkout audit branch
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-test.txt
+          pip install numpy pandas requests
+      - name: Validate credentials are configured (without displaying them)
+        run: |
+          test -n "$ALPACA_API_KEY" || (echo "Missing GitHub Actions secret: ALPACA_API_KEY"; exit 2)
+          test -n "$ALPACA_SECRET_KEY" || (echo "Missing GitHub Actions secret: ALPACA_SECRET_KEY"; exit 2)
+      - name: Run 1-month IEX smoke backtest on five liquid symbols
+        run: |
+          python -m py_compile intraday_backtest.py
+          python intraday_backtest.py --symbols AAPL,MSFT,NVDA,AMZN,PEP --months 1 --feed iex --slippage-bps 5 --commission-per-share 0
+      - name: Upload smoke report and trade ledger
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: intraday-iex-smoke-backtest
+          path: intraday_backtest_output/
+          if-no-files-found: warn
+          retention-days: 14
