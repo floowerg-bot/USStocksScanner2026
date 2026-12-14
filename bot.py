@@ -29,6 +29,7 @@ from swing_signal_quality import (
     location_score,
     validate_entry_quote,
     recommendation_card_levels,
+    standard_entry_allowed,
 )
 
 
@@ -1186,15 +1187,16 @@ def analyze_stock(symbol):
 
         extended = distance_ema > 0.12
 
-        allowed = (
-            score >= 75
-            and trend
-            and bullish
-            and 50 <= rv <= 68
-            and volume_ratio >= 0.80
-            and not near_resistance
-            and not extended
-            and not rebound_guard["blocked"]
+        allowed = standard_entry_allowed(
+            score=score,
+            trend=trend,
+            bullish=bullish,
+            rsi=rv,
+            volume_ratio=volume_ratio,
+            near_resistance=near_resistance,
+            extended=extended,
+            rebound_blocked=rebound_guard["blocked"],
+            price_action=price_action,
         )
 
         signal = (
