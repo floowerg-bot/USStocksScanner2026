@@ -1,0 +1,32 @@
+name: Intraday Audit Backtest Unit Tests
+
+on:
+  push:
+    branches:
+      - "audit/intraday-recommendation-quality-v1"
+    paths:
+      - "intraday_backtest.py"
+      - "test_intraday_backtest.py"
+      - ".github/workflows/intraday-audit-unit-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-test.txt
+          pip install numpy pandas requests
+      - name: Compile and run backtest unit tests
+        run: |
+          python -m py_compile intraday_backtest.py
+          python -m unittest test_intraday_backtest -v
