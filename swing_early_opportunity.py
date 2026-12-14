@@ -60,7 +60,7 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
         allowed = (
             score >= 85 and trend_ok and momentum_ok and 50 <= rv <= 72
             and volume_ratio >= 1.50 and breakout and price_action.get("confirmed")
-            and not rebound_guard.get("blocked") and 0.01 <= risk_pct <= 0.08
+            and not rebound_guard.get("blocked") and 0.01 <= risk_pct <= 0.06
             and 0 < distance_ema <= 0.08
         )
         result = {
