@@ -2372,13 +2372,21 @@ def send_individual_analysis(chat_id, symbol):
 
     if analysis["entry_allowed"] and sharia == "HALAL":
 
-        decision = "🟢 شراء | BUY"
-
-        levels = (
-            f"الدخول: ${price:.2f}\n"
-            f"الهدف النظري: ${price * 1.10:.2f} (+10%)\n"
-            f"وقف الخسارة النظري: ${price * 0.95:.2f} (-5%)"
-        )
+        if analysis.get("signal") == "EARLY OPPORTUNITY":
+            decision = "🟣 فرصة مبكرة | EARLY OPPORTUNITY"
+            levels = (
+                f"الدخول المرجعي: ${price:.2f}\n"
+                f"الهدف الهيكلي (2R): ${float(analysis['target_price']):.2f}\n"
+                f"وقف الخسارة الهيكلي: ${float(analysis['stop_price']):.2f}\n"
+                "⚠️ تاريخ التداول محدود؛ ليست توصية Swing مكتملة."
+            )
+        else:
+            decision = "🟢 شراء | BUY"
+            levels = (
+                f"الدخول: ${price:.2f}\n"
+                f"الهدف النظري: ${price * 1.10:.2f} (+10%)\n"
+                f"وقف الخسارة النظري: ${price * 0.95:.2f} (-5%)"
+            )
 
     elif (
         analysis["trend_down"]
@@ -2442,7 +2450,7 @@ def check_watchlist_alerts():
 
             eligible = (
                 analysis["sharia"] == "HALAL"
-                and analysis["signal"] in ("STRONG BUY", "MEDIUM")
+                and analysis["signal"] in ("STRONG BUY", "MEDIUM", "EARLY OPPORTUNITY")
                 and analysis["entry_allowed"]
             )
 
