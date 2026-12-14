@@ -1082,12 +1082,12 @@ def analyze_stock(symbol):
 
         df = normalize_data(df)
 
-        if df is None or len(df) < 20:
+        if df is None or len(df) < 15:
             return None
 
         df = get_completed_data(df)
 
-        if df is None or len(df) < 20:
+        if df is None or len(df) < 15:
             return None
 
         if len(df) < 60:
