@@ -136,9 +136,9 @@ Current isolated branch head: `3ef64d1d722b2e3f8a44e34a1b983df867431310`; produc
 
 ### Current PR / CI / data isolation state
 - PR #94 remains open and draft: [Isolated Swing V10 five-minute monitoring and alert outbox](https://github.com/floowerg-bot/USStocksScanner2026/pull/94).
-- Current PR #94 branch head after price-basis correction/test: `3b31514814e9de804dc4792df45f0fc9d6c9d1b6`. No GitHub Actions runs were returned for this head at audit time. The prior verified 16-test run is historical and does not cover the current head.
-- PR #94 is diverged from current production: 43 commits ahead and 4 behind; merge base is `b46a5bf8facc99766d7195f3bb34ea53a36fbc3a`, while production is now `1c08e057527944beba0196222892d6d52f0a911e`. Reconcile/rebase against current production before any merge review.
-- Price-basis correction: recommendation creation uses adjusted Yahoo prices (`auto_adjust=True`); PR #94 now also requests `auto_adjust=True` for its 5-minute candles and asserts that argument in a regression test. This is in current PR #94 head `cf6cd9619e28d94b9ba2dc0d0227c92c7b161726`; no Actions run has been returned for that head yet.
+- Current PR #94 branch contains the price-basis correction and its regression assertion. No GitHub Actions runs were returned for the latest branch head at audit time; see PR #94 for the exact current commit. Do not treat historical CI passes as verification of the latest head.
+- PR #94 is diverged from current production; merge base is `b46a5bf8facc99766d7195f3bb34ea53a36fbc3a`, while production is now `1c08e057527944beba0196222892d6d52f0a911e`. Reconcile/rebase against current production before any merge review; use PR metadata for the live ahead/behind count.
+- Price-basis correction: recommendation creation uses adjusted Yahoo prices (`auto_adjust=True`); PR #94 now also requests `auto_adjust=True` for its 5-minute candles and asserts that argument in a regression test. This correction is in the PR branch and awaits CI on its latest head.
 - PR #94's regular-session filter currently handles weekdays and 09:30–16:00 but does not yet use an NYSE early-close calendar. Review this before enabling it.
 - Read-only audit of isolated Neon branch `br-falling-queen-argxwouu` confirmed the three closeout tables, unique event/recipient/watermark indexes, state/event CHECK constraints, and zero rows. No writes were made.
 - Production Neon was queried read-only for report reconciliation only. No Intraday database, tables, logs, reports, or service were queried or changed.
