@@ -9,6 +9,7 @@ from swing_signal_quality import (
     location_score,
     validate_entry_quote,
     recommendation_card_levels,
+    standard_entry_allowed,
 )
 
 NY = ZoneInfo("America/New_York")
@@ -143,6 +144,39 @@ class SwingSignalQualityTests(unittest.TestCase):
         )
         self.assertFalse(ok)
         self.assertEqual(reason, "OUTSIDE_REGULAR_SESSION")
+
+
+
+    def test_standard_entry_requires_confirmed_higher_low_and_breakout(self):
+        common = dict(
+            score=85, trend=True, bullish=True, rsi=58, volume_ratio=1.1,
+            near_resistance=False, extended=False, rebound_blocked=False,
+        )
+        self.assertFalse(standard_entry_allowed(
+            **common, price_action={"confirmed": False, "higher_low": True, "breakout": False}
+        ))
+        self.assertFalse(standard_entry_allowed(
+            **common, price_action={"confirmed": False, "higher_low": False, "breakout": True}
+        ))
+        self.assertTrue(standard_entry_allowed(
+            **common, price_action={"confirmed": True, "higher_low": True, "breakout": True}
+        ))
+
+    def test_standard_entry_still_enforces_existing_core_gates(self):
+        common = dict(
+            score=85, trend=True, bullish=True, rsi=58, volume_ratio=1.1,
+            near_resistance=False, extended=False, rebound_blocked=False,
+            price_action={"confirmed": True},
+        )
+        for key, value in (
+            ("score", 74), ("trend", False), ("bullish", False),
+            ("rsi", 72), ("volume_ratio", 0.79),
+            ("near_resistance", True), ("extended", True),
+            ("rebound_blocked", True),
+        ):
+            candidate = dict(common)
+            candidate[key] = value
+            self.assertFalse(standard_entry_allowed(**candidate), msg=key)
 
 
 if __name__ == "__main__":
