@@ -98,7 +98,7 @@ class FakeCursor:
         elif normalized.startswith("SELECT pg_advisory_xact_lock"):
             self.database.current_row = None
 
-        elif normalized.startswith("SELECT id, signal, status FROM intraday_recommendations"):
+        elif normalized.startswith("SELECT id, signal, status, signal_at FROM intraday_recommendations"):
             account_scope, session_date, symbol = self.last_params
             matches = [
                 row for row in self.database.rows

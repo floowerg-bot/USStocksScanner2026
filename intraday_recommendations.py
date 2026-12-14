@@ -558,7 +558,7 @@ def save_intraday_recommendations(
                 )
                 cur.execute(
                     """
-                    SELECT id, signal, status
+                    SELECT id, signal, status, signal_at
                     FROM intraday_recommendations
                     WHERE account_scope = %s
                       AND session_date = %s
