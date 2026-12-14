@@ -1,4 +1,4 @@
-"""Conservative early-listing Swing path for stocks with 20-59 completed daily bars."""
+"""Conservative early-listing Swing path for stocks with 15-59 completed daily bars."""
 import math
 import pandas as pd
 from swing_signal_quality import price_action_confirmation, reject_sharp_selloff_rebound
@@ -6,14 +6,14 @@ from swing_signal_quality import price_action_confirmation, reject_sharp_selloff
 
 def analyze_early_opportunity(symbol, df, calculate_rsi):
     """Strict short-history gates; standard 60-bar strategy remains unchanged."""
-    if df is None or len(df) < 20:
+    if df is None or len(df) < 15:
         return None
     try:
         data = df.copy()
         for column in ("Close", "High", "Low", "Volume"):
             data[column] = pd.to_numeric(data[column], errors="coerce")
         data = data.dropna(subset=["Close", "High", "Low", "Volume"])
-        if len(data) < 20:
+        if len(data) < 15:
             return None
         close, high, low, volume = (data[c].astype(float) for c in ("Close", "High", "Low", "Volume"))
         price = float(close.iloc[-1])
@@ -25,11 +25,13 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
         mv, sv = float(macd_line.iloc[-1]), float(macd_signal.iloc[-1])
         momentum_ok = (mv > sv) if len(data) >= 26 else (price > float(close.iloc[-6]) and e20 > e20_prior)
         volume_window = min(10, len(data) - 1)
-        average_volume = float(volume.iloc[-(volume_window + 1):-1].mean())
-        volume_ratio = float(volume.iloc[-1]) / average_volume if average_volume > 0 else 0.0
+        baseline_volume = volume.iloc[-(volume_window + 1):-1]
+        typical_volume = float(baseline_volume.median())
+        volume_ratio = float(volume.iloc[-1]) / typical_volume if typical_volume > 0 else 0.0
         lookback = min(10, len(data) - 1)
         resistance = float(high.iloc[-(lookback + 1):-1].max())
-        support = float(low.iloc[-(lookback + 1):-1].min())
+        support_window = min(6, len(data) - 1)
+        support = float(low.iloc[-(support_window + 1):-1].min())
         price_action = price_action_confirmation(close, high, low)
         rebound_guard = reject_sharp_selloff_rebound(close)
         if not all(math.isfinite(v) and v > 0 for v in (price, e20, resistance, support)):
@@ -42,15 +44,15 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
             ema50_value = float(close.ewm(span=50, adjust=False).mean().iloc[-1])
             trend_ok = trend_ok and e20 > ema50_value
         distance_ema = (price - e20) / e20 if e20 else float("inf")
-        breakout = price > resistance
+        breakout = price > resistance * 1.005
         stop = round(support * 0.99, 2)
         risk_pct = (price - stop) / price if price else float("inf")
         target = round(price + 2 * (price - stop), 2)
         details = {
             "trend": 20 if trend_ok else 0,
             "momentum": 20 if momentum_ok else 0,
-            "rsi": 15 if 50 <= rv <= 68 else 0,
-            "volume": 15 if volume_ratio >= 1.20 else 0,
+            "rsi": 15 if 50 <= rv <= 72 else 0,
+            "volume": 15 if volume_ratio >= 1.50 else 0,
             "breakout": 20 if breakout else 0,
             "price_action": 10 if price_action.get("confirmed") else 0,
         }
@@ -58,7 +60,7 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
         allowed = (
             score >= 85 and trend_ok and momentum_ok and 50 <= rv <= 68
             and volume_ratio >= 1.20 and breakout and price_action.get("confirmed")
-            and not rebound_guard.get("blocked") and 0.01 <= risk_pct <= 0.06
+            and not rebound_guard.get("blocked") and 0.01 <= risk_pct <= 0.08
             and 0 < distance_ema <= 0.08
         )
         result = {
