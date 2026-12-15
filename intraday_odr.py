@@ -516,10 +516,11 @@ def get_odr_observations(session_date=None, limit=100):
 
 
 
-def get_pending_odr_alerts(session_date=None, limit=100):
+def get_pending_odr_alerts(session_date=None, now=None, max_age_minutes=10, limit=100):
     """Return confirmed, unsent ODR alerts from immutable snapshots."""
     import intraday_state as state
-    session_date = session_date or _ny().date()
+    now = _ny(now)
+    session_date = session_date or now.date()
     columns = ("symbol", "signal_metrics")
     with state._connect() as conn:
         with conn.cursor() as cur:
@@ -529,6 +530,7 @@ def get_pending_odr_alerts(session_date=None, limit=100):
                    WHERE o.account_scope=%s AND o.session_date=%s
                      AND o.status='CONFIRMED' AND o.alert_sent_at IS NULL
                      AND o.signal_metrics IS NOT NULL
+                     AND o.signal_at >= %s - (%s * INTERVAL '1 minute')
                      AND NOT EXISTS (
                          SELECT 1 FROM intraday_odr_alert_deliveries d
                          WHERE d.account_scope=o.account_scope
@@ -536,7 +538,7 @@ def get_pending_odr_alerts(session_date=None, limit=100):
                            AND d.symbol=o.symbol
                      )
                    ORDER BY o.signal_at NULLS LAST, o.symbol LIMIT %s""",
-                (state._account_scope(), session_date, int(limit)),
+                (state._account_scope(), session_date, now, int(max_age_minutes), int(limit)),
             )
             rows = cur.fetchall()
     pending = []
