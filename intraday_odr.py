@@ -801,6 +801,16 @@ def backtest_odr_symbol(symbol, frame, progress_callback=None):
             "time_to_target_minutes":(exit_i-entry_i+1) if status=="TARGET_HIT" else None,
             "score":signal.get("score"),
             "confidence_bucket":("70-79" if signal.get("score",0)<80 else "80-89" if signal.get("score",0)<90 else "90-100"),
+            # Immutable entry-time features enable valid post-hoc filter studies.
+            "rsi_at_signal":signal.get("rsi"),
+            "trend_bullish_5m_at_signal":signal.get("trend_bullish_5m"),
+            "ifvg_reclaimed_at_signal":signal.get("ifvg_reclaimed"),
+            "higher_low_at_signal":signal.get("higher_low"),
+            "vwap_reclaimed_at_signal":signal.get("vwap_reclaimed"),
+            "breakout_at_signal":signal.get("breakout"),
+            "momentum_up_at_signal":signal.get("momentum_up"),
+            "dip_pct_at_signal":signal.get("dip_pct"),
+            "risk_reward_at_signal":signal.get("risk_reward"),
         })
         risk = entry_fill - stop
         variant_specs = {
