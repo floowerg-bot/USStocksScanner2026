@@ -26,7 +26,7 @@ SECURITY:
 - Technical analysis continues when Neon is unavailable.
 - Analytical trade levels are calculated before risk approval.
 - Session baseline is captured only by the dedicated
-  function during 09:25-09:30 New York time.
+  function during the five minutes before the official market open.
 - No automatic order submission.
 """
 
