@@ -24,3 +24,69 @@ def odr_user_alert_signal(obs):
     if score >= 90 and obs.get("trend_bullish_5m") is True and obs.get("ifvg_reclaimed") is True:
         return "STRONG BUY"
     return "BUY"
+
+
+def process_odr_alert_delivery(
+    alert, session_date, *, format_message, send_message,
+    claim_delivery, finish_delivery, record_sent, logger,
+):
+    """Run one fail-closed ODR alert delivery with correlated stage telemetry."""
+    from datetime import date as _date
+    symbol = str(alert.get("symbol") or "").strip().upper()
+    signal_at = alert.get("signal_at") or alert.get("observed_at") or "unknown"
+    session = session_date.isoformat() if hasattr(session_date, "isoformat") else str(session_date)
+    correlation_id = f"{session}:{symbol}:{signal_at}"
+    signal = odr_user_alert_signal(alert)
+    if signal is None:
+        logger.info(
+            "ODR alert decision correlation_id=%s eligible=false status=%s reason=policy_suppressed",
+            correlation_id, alert.get("status"),
+        )
+        return {"state": "SUPPRESSED", "correlation_id": correlation_id}
+    logger.info(
+        "ODR alert decision correlation_id=%s eligible=true signal=%s score=%s",
+        correlation_id, signal, alert.get("score"),
+    )
+    message = format_message(alert, signal=signal)
+    if not symbol or not message:
+        logger.warning("ODR alert suppressed correlation_id=%s reason=missing_symbol_or_message", correlation_id)
+        return {"state": "SUPPRESSED", "correlation_id": correlation_id}
+    try:
+        claimed = claim_delivery(symbol)
+    except Exception:
+        logger.exception("ODR alert claim failed correlation_id=%s; Telegram delivery suppressed", correlation_id)
+        return {"state": "CLAIM_ERROR", "correlation_id": correlation_id}
+    if not claimed:
+        logger.info("ODR alert claim rejected correlation_id=%s reason=already_claimed_or_duplicate", correlation_id)
+        return {"state": "DUPLICATE", "correlation_id": correlation_id}
+    logger.info("ODR alert claim acquired correlation_id=%s", correlation_id)
+    try:
+        sent = bool(send_message(message))
+        logger.info("ODR Telegram send result correlation_id=%s sent=%s", correlation_id, sent)
+    except Exception:
+        sent = False
+        logger.exception("ODR Telegram send raised correlation_id=%s", correlation_id)
+    if sent:
+        try:
+            finalized = bool(finish_delivery(symbol, "SENT"))
+            logger.info("ODR delivery finalization correlation_id=%s state=SENT finalized=%s", correlation_id, finalized)
+            if not finalized:
+                logger.error("ODR alert sent but delivery claim could not be finalized correlation_id=%s", correlation_id)
+            recorded = record_sent(symbol)
+            saved = bool(recorded.get("saved"))
+            logger.info("ODR observation marker correlation_id=%s saved=%s", correlation_id, saved)
+            if not saved:
+                logger.error("ODR alert sent but observation delivery marker was not updated correlation_id=%s result=%s", correlation_id, recorded)
+            return {"state": "SENT" if finalized and saved else "SENT_UNRECORDED", "correlation_id": correlation_id}
+        except Exception:
+            logger.exception("ODR Telegram delivery state could not be persisted correlation_id=%s", correlation_id)
+            return {"state": "SENT_UNRECORDED", "correlation_id": correlation_id}
+    try:
+        finalized = bool(finish_delivery(
+            symbol, "UNKNOWN",
+            error="Telegram did not confirm delivery; automatic retry suppressed",
+        ))
+        logger.warning("ODR delivery finalization correlation_id=%s state=UNKNOWN finalized=%s", correlation_id, finalized)
+    except Exception:
+        logger.exception("ODR failed-delivery claim could not be finalized correlation_id=%s", correlation_id)
+    return {"state": "UNKNOWN", "correlation_id": correlation_id}
