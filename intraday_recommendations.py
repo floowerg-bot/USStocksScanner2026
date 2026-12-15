@@ -177,6 +177,8 @@ def initialize_intraday_recommendations():
         ALTER TABLE intraday_recommendations
         ADD COLUMN IF NOT EXISTS signal_context JSONB NOT NULL DEFAULT '{}'::jsonb
         """,
+        """ALTER TABLE intraday_recommendations ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT 'ENTRY'""",
+        """ALTER TABLE intraday_recommendations ADD COLUMN IF NOT EXISTS parent_recommendation_id BIGINT REFERENCES intraday_recommendations(id)""",
 
         """
         CREATE UNIQUE INDEX IF NOT EXISTS
@@ -520,14 +522,16 @@ def save_intraday_recommendations(
             lowest_price,
             last_price,
             signal_reasons,
-            signal_context
+            signal_context,
+            event_type,
+            parent_recommendation_id
         )
         VALUES (
             %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s,
             %s, %s, %s, %s,
             %s, %s, %s,
-            %s, %s::jsonb
+            %s, %s::jsonb, %s, %s
         )
         ON CONFLICT (
             account_scope,
@@ -558,7 +562,7 @@ def save_intraday_recommendations(
                 )
                 cur.execute(
                     """
-                    SELECT id, signal, status, signal_at
+                    SELECT id, signal, status, signal_at, event_type
                     FROM intraday_recommendations
                     WHERE account_scope = %s
                       AND session_date = %s
@@ -569,18 +573,19 @@ def save_intraday_recommendations(
                     (account_scope, item["session_date"], item["symbol"]),
                 )
                 prior = cur.fetchone()
+                event_type = "ENTRY"
+                parent_recommendation_id = None
                 if prior:
-                    if (
-                        prior.get("signal") == item["signal"]
-                        and prior.get("signal_at") == item["signal_at"]
-                    ):
+                    if prior.get("signal") == item["signal"] and prior.get("signal_at") == item["signal_at"]:
                         duplicates += 1
                         recommendation_ids.append(int(prior["id"]))
+                        continue
+                    if prior.get("signal") == "BUY" and item["signal"] == "STRONG BUY" and prior.get("event_type", "ENTRY") == "ENTRY":
+                        event_type = "PROMOTION"
+                        parent_recommendation_id = int(prior["id"])
                     else:
-                        # Do not return the prior ID: downstream delivery
-                        # must not resend a card for a suppressed re-entry.
                         suppressed += 1
-                    continue
+                        continue
 
                 cur.execute(
                     sql,
@@ -604,6 +609,8 @@ def save_intraday_recommendations(
                         observed_price,
                         item["signal_reasons"],
                         item["signal_context"],
+                        event_type,
+                        parent_recommendation_id,
                     ),
                 )
 
