@@ -36,18 +36,18 @@ except ImportError:
         "apscheduler.schedulers.blocking"
     )
     triggers_module = types.ModuleType("apscheduler.triggers")
-    cron_module = types.ModuleType(
-        "apscheduler.triggers.cron"
+    interval_module = types.ModuleType(
+        "apscheduler.triggers.interval"
     )
 
     class BlockingSchedulerStub:
         pass
 
-    class CronTriggerStub:
+    class IntervalTriggerStub:
         pass
 
     blocking_module.BlockingScheduler = BlockingSchedulerStub
-    cron_module.CronTrigger = CronTriggerStub
+    interval_module.IntervalTrigger = IntervalTriggerStub
 
     sys.modules["apscheduler"] = apscheduler_module
     sys.modules["apscheduler.schedulers"] = schedulers_module
@@ -56,8 +56,8 @@ except ImportError:
     ] = blocking_module
     sys.modules["apscheduler.triggers"] = triggers_module
     sys.modules[
-        "apscheduler.triggers.cron"
-    ] = cron_module
+        "apscheduler.triggers.interval"
+    ] = interval_module
 
 
 import intraday_runner as runner
@@ -343,7 +343,7 @@ class TestIntradayScan(unittest.TestCase):
 
 class TestSchedulerConfiguration(unittest.TestCase):
 
-    @patch("intraday_runner.CronTrigger")
+    @patch("intraday_runner.IntervalTrigger")
     @patch("intraday_runner.BlockingScheduler")
     def test_scheduler_uses_new_york_timezone(
         self,
@@ -361,7 +361,7 @@ class TestSchedulerConfiguration(unittest.TestCase):
 
     @patch("intraday_runner.CronTrigger")
     @patch("intraday_runner.BlockingScheduler")
-    def test_scheduler_registers_three_jobs(
+    def test_scheduler_registers_one_dynamic_dispatcher_job(
         self,
         scheduler_class,
         trigger_class,
@@ -373,7 +373,7 @@ class TestSchedulerConfiguration(unittest.TestCase):
 
         self.assertEqual(
             scheduler_instance.add_job.call_count,
-            3,
+            1,
         )
 
     @patch("intraday_runner.CronTrigger")
@@ -396,9 +396,7 @@ class TestSchedulerConfiguration(unittest.TestCase):
         self.assertEqual(
             job_ids,
             [
-                "daily_baseline",
-                "opening_scans",
-                "regular_scans",
+                "dynamic_market_session_dispatcher",
             ],
         )
 
