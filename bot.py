@@ -3977,6 +3977,8 @@ def health_status():
         return {
             "ok": True,
             "version": "V10",
+            "market_calendar_source": "NYSE exchange calendar",
+            "dynamic_market_schedule": True,
             "database": (
                 "configured"
                 if os.getenv("DATABASE_URL")
