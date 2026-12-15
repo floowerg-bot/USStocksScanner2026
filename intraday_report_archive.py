@@ -35,6 +35,16 @@ def initialize_report_archive():
         CREATE INDEX IF NOT EXISTS idx_intraday_report_archive_latest
         ON intraday_report_archive (account_scope, report_type, session_date DESC)
         """,
+        """
+        CREATE TABLE IF NOT EXISTS intraday_report_delivery (
+            account_scope TEXT NOT NULL,
+            report_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('SENDING', 'SENT', 'FAILED')),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            completed_at TIMESTAMPTZ,
+            PRIMARY KEY (account_scope, report_id)
+        )
+        """,
     ]
     with state._connect() as conn:
         with conn.cursor() as cur:
@@ -88,6 +98,47 @@ def save_report_archive(report_id, report_type, session_date, access_token, imag
             )
     return {"success": True, "report_id": report_id, "report_type": report_type}
 
+
+
+def claim_report_delivery(report_id):
+    """Atomically claim one report delivery; SENT/SENDING reports are never resent."""
+    if not isinstance(report_id, str) or not report_id.strip():
+        raise ValueError("report_id is required")
+    sql = """
+        INSERT INTO intraday_report_delivery (
+            account_scope, report_id, status
+        )
+        VALUES (%s, %s, 'SENDING')
+        ON CONFLICT (account_scope, report_id)
+        DO UPDATE SET
+            status = 'SENDING',
+            updated_at = NOW(),
+            completed_at = NULL
+        WHERE intraday_report_delivery.status = 'FAILED'
+        RETURNING report_id
+    """
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, (state._account_scope(), report_id))
+            row = cur.fetchone()
+    return bool(row)
+
+
+def complete_report_delivery(report_id, status):
+    """Persist the terminal result for a claimed report delivery."""
+    if status not in ("SENT", "FAILED"):
+        raise ValueError("status must be SENT or FAILED")
+    sql = """
+        UPDATE intraday_report_delivery
+        SET status = %s, updated_at = NOW(), completed_at = NOW()
+        WHERE account_scope = %s AND report_id = %s AND status = 'SENDING'
+        RETURNING report_id
+    """
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, (status, state._account_scope(), report_id))
+            row = cur.fetchone()
+    return bool(row)
 
 def get_report_archive(report_id, access_token):
     if not isinstance(report_id, str) or not isinstance(access_token, str):
