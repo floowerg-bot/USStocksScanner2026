@@ -1,12 +1,20 @@
 """
 Gunicorn process model for the Intraday production service.
 
-The application starts APScheduler during module initialization. Keep app
-loading in the worker process (after fork) so the scheduler, startup migration
-flag, Telegram handlers, and health endpoint share one process state.
-A preloaded app would start the scheduler in the master and leave the worker
-with a stale copy of EVENT_MIGRATION_READY.
+Start APScheduler from post_worker_init, after the worker has forked and
+loaded the WSGI application. This keeps the scheduler, startup migration
+flag, Telegram handlers, and health endpoint in the same process even if
+an upstream setting enables app preloading.
 """
 
 preload_app = False
 workers = 1
+
+
+def post_worker_init(worker):
+    import intraday_app
+
+    if intraday_app.ENABLE_SCHEDULER:
+        intraday_app.start_scheduler()
+    else:
+        intraday_app.schedule_startup_rollout()
