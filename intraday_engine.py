@@ -759,6 +759,7 @@ CASH_FLOW_ACTIVITY_TYPES = {
     "CSD",   # Cash deposit (+)
     "CSW",   # Cash withdrawal (-)
     "ACATC", # ACATS cash transfer
+    "JNLC",  # Only the confirmed simulated $100,000 entry is excluded below
 }
 
 # Alpaca Support ticket 412251 (2026-12-15) confirmed that the
