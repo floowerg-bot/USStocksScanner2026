@@ -941,13 +941,27 @@ class ProductionScannerTests(unittest.TestCase):
 
 
 
-    def test_market_scan_is_scheduled_during_session_and_after_open_buffer(self):
-        before_scan = pd.Timestamp("2026-12-10 09:59", tz=bot.NY).to_pydatetime()
-        scan_time = pd.Timestamp("2026-12-10 10:00", tz=bot.NY).to_pydatetime()
-        after_close_maintenance = pd.Timestamp("2026-12-10 16:15", tz=bot.NY).to_pydatetime()
-        self.assertFalse(bot.is_time_due(before_scan, bot.MARKET_SCAN_HOUR, bot.MARKET_SCAN_MINUTE))
-        self.assertTrue(bot.is_time_due(scan_time, bot.MARKET_SCAN_HOUR, bot.MARKET_SCAN_MINUTE))
-        self.assertTrue(bot.is_time_due(after_close_maintenance, bot.WATCH_SCAN_HOUR, bot.WATCH_SCAN_MINUTE))
+    def test_nyse_calendar_handles_early_close_and_holidays(self):
+        bot._NYSE_SESSION_CACHE.clear()
+        try:
+            early_close = bot.get_nyse_market_session("2026-11-27")
+            thanksgiving = bot.get_nyse_market_session("2026-11-26")
+            self.assertIsNotNone(early_close)
+            self.assertEqual(early_close["open"].strftime("%H:%M"), "09:30")
+            self.assertEqual(early_close["close"].strftime("%H:%M"), "13:00")
+            self.assertIsNone(thanksgiving)
+        finally:
+            bot._NYSE_SESSION_CACHE.clear()
+
+    def test_scheduler_uses_relative_session_offsets(self):
+        import inspect
+        source = inspect.getsource(bot.scheduler_loop)
+        self.assertIn("get_nyse_market_session", source)
+        self.assertIn("timedelta(minutes=30)", source)
+        self.assertIn("timedelta(minutes=15)", source)
+        self.assertIn("market_close", source)
+        self.assertNotIn("WATCH_SCAN_HOUR", source)
+        self.assertNotIn("MARKET_SCAN_HOUR", source)
 
     def test_after_close_maintenance_does_not_repeat_market_scan(self):
         original = bot.watch_schedule.copy()

@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 import pandas as pd
+import pandas_market_calendars as mcal
 import yfinance as yf
 from market_data import download_history
 from swing_intraday_monitor import evaluate_intraday_bars
@@ -67,16 +68,52 @@ MAX_ALERTS = 10
 SHARIA_CACHE_HOURS = 24
 SHARIA_UNKNOWN_CACHE_HOURS = 1
 
-# Deliver Swing recommendations after the opening 30-minute stabilization window.
-# The daily-bar analyzer deliberately excludes the still-forming current session candle.
-MARKET_SCAN_HOUR = 10
-MARKET_SCAN_MINUTE = 0
-
-# Run lifecycle updates, watchlist checks, and the daily report after market close.
-WATCH_SCAN_HOUR = 16
-WATCH_SCAN_MINUTE = 15
-
 NY = ZoneInfo("America/New_York")
+
+_NYSE_CALENDAR = mcal.get_calendar("NYSE")
+_NYSE_SESSION_CACHE = {}
+
+
+def get_nyse_market_session(day=None):
+    """Return the official NYSE regular session, including early closes."""
+    if day is None:
+        day = datetime.now(NY).date()
+    elif isinstance(day, str):
+        day = pd.Timestamp(day).date()
+    elif isinstance(day, pd.Timestamp):
+        day = day.date()
+
+    key = day.isoformat()
+    if key in _NYSE_SESSION_CACHE:
+        return _NYSE_SESSION_CACHE[key]
+
+    schedule = _NYSE_CALENDAR.schedule(
+        start_date=day.isoformat(),
+        end_date=day.isoformat(),
+    )
+    if schedule is None or schedule.empty:
+        _NYSE_SESSION_CACHE[key] = None
+        return None
+
+    row = schedule.iloc[0]
+    market_open = pd.Timestamp(row["market_open"])
+    market_close = pd.Timestamp(row["market_close"])
+    if market_open.tzinfo is None:
+        market_open = market_open.tz_localize("UTC")
+    if market_close.tzinfo is None:
+        market_close = market_close.tz_localize("UTC")
+
+    session = {
+        "date": key,
+        "open": market_open.tz_convert(NY).to_pydatetime(),
+        "close": market_close.tz_convert(NY).to_pydatetime(),
+        "source": "pandas_market_calendars:NYSE",
+    }
+    if session["close"] <= session["open"]:
+        raise ValueError("NYSE calendar returned invalid session boundaries")
+
+    _NYSE_SESSION_CACHE[key] = session
+    return session
 
 scan_lock = threading.Lock()
 database_lock = threading.RLock()
@@ -448,14 +485,12 @@ def nyse_market_holidays(year):
 
 
 def is_nyse_trading_day(day):
-    if isinstance(day, str):
-        day = pd.Timestamp(day).date()
-    if day.weekday() >= 5:
+    """Use the exchange calendar rather than weekday/holiday approximations."""
+    try:
+        return get_nyse_market_session(day) is not None
+    except Exception:
+        logger.exception("NYSE market calendar lookup failed")
         return False
-    holidays = set()
-    for year in (day.year - 1, day.year, day.year + 1):
-        holidays.update(nyse_market_holidays(year))
-    return day not in holidays
 
 
 def trading_days_between(start_value, end_value):
@@ -3853,46 +3888,47 @@ def run_scheduled_tasks(today, include_market_scan=True):
     return all_complete
 
 
-def is_time_due(now, hour, minute):
-    """Return whether a local timezone-aware clock has reached a daily time."""
-    return now.hour > hour or (now.hour == hour and now.minute >= minute)
-
-
 def scheduler_loop():
-    logger.info("V10 scheduler started")
+    logger.info("Swing calendar-driven scheduler started")
 
     while True:
         try:
             now = datetime.now(NY)
             today = now.strftime("%Y-%m-%d")
+            session = get_nyse_market_session(now.date())
 
-            if is_nyse_trading_day(now.date()):
-                # Intraday price-level lifecycle checks run every five minutes.
-                # Daily technical analysis remains a separate once-daily task.
-                in_regular_session = (
-                    (now.hour > 9 or (now.hour == 9 and now.minute >= 30))
-                    and now.hour < 16
-                )
-                if in_regular_session:
-                    slot = f"{today}:{now.hour:02d}:{(now.minute // 5) * 5:02d}"
-                    if watch_schedule.get("intraday_monitor_slot") != slot:
-                        monitor_ok = monitor_active_recommendations_intraday()
-                        previous_slot = watch_schedule.get("intraday_monitor_slot")
-                        watch_schedule["intraday_monitor_slot"] = slot
-                        if not save_json(WATCH_SCHEDULE_FILE, watch_schedule):
-                            if previous_slot is None:
-                                watch_schedule.pop("intraday_monitor_slot", None)
-                            else:
-                                watch_schedule["intraday_monitor_slot"] = previous_slot
-                            logger.error("Could not persist intraday monitor slot: %s", slot)
-                        if not monitor_ok:
-                            logger.warning(
-                                "Swing intraday monitor had partial failures in slot %s; "
-                                "the next scheduled retry is the next five-minute slot.",
-                                slot
-                            )
+            if session:
+                market_open = session["open"]
+                market_close = session["close"]
 
-                if is_time_due(now, MARKET_SCAN_HOUR, MARKET_SCAN_MINUTE):
+                # Monitor active recommendation levels every five minutes,
+                # anchored to the actual exchange open and bounded by close.
+                elapsed_seconds = (now - market_open).total_seconds()
+                if 0 <= elapsed_seconds and now < market_close:
+                    elapsed_minutes = int(elapsed_seconds // 60)
+                    if elapsed_minutes % 5 == 0:
+                        slot = f"{today}:session-{elapsed_minutes}"
+                        if watch_schedule.get("intraday_monitor_slot") != slot:
+                            monitor_ok = monitor_active_recommendations_intraday()
+                            previous_slot = watch_schedule.get("intraday_monitor_slot")
+                            watch_schedule["intraday_monitor_slot"] = slot
+                            if not save_json(WATCH_SCHEDULE_FILE, watch_schedule):
+                                if previous_slot is None:
+                                    watch_schedule.pop("intraday_monitor_slot", None)
+                                else:
+                                    watch_schedule["intraday_monitor_slot"] = previous_slot
+                                logger.error("Could not persist intraday monitor slot: %s", slot)
+                            if not monitor_ok:
+                                logger.warning(
+                                    "Swing intraday monitor had partial failures in slot %s.",
+                                    slot,
+                                )
+
+                # Daily technical scan after the 30-minute stabilization window,
+                # but never after the actual regular-session close.
+                if (
+                    market_open + timedelta(minutes=30) <= now < market_close
+                ):
                     _run_scheduled_task(
                         "market_scan_date",
                         today,
@@ -3900,11 +3936,13 @@ def scheduler_loop():
                         lambda result: result is True,
                     )
 
-                if is_time_due(now, WATCH_SCAN_HOUR, WATCH_SCAN_MINUTE):
+                # Maintenance and daily report are scheduled relative to
+                # the official close, including early-close sessions.
+                if now >= market_close + timedelta(minutes=15):
                     run_scheduled_tasks(today, include_market_scan=False)
 
         except Exception:
-            logger.exception("Scheduler loop error")
+            logger.exception("Swing scheduler loop error")
 
         time.sleep(60)
 
@@ -3939,6 +3977,8 @@ def health_status():
         return {
             "ok": True,
             "version": "V10",
+            "market_calendar_source": "NYSE exchange calendar",
+            "dynamic_market_schedule": True,
             "database": (
                 "configured"
                 if os.getenv("DATABASE_URL")
