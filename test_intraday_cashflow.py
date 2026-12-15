@@ -41,6 +41,41 @@ class TestVerifiedNetCashFlows(unittest.TestCase):
             {"DIV": 1, "CSD": 1, "FEE": 1},
         )
 
+    def test_confirmed_jnlc_paper_starting_balance_is_excluded(self):
+        payload = [
+            {"id": "jnlc-start", "activity_type": "JNLC", "net_amount": "100000.00"},
+            {"id": "a2", "activity_type": "DIV", "net_amount": "2.50"},
+        ]
+
+        with patch.object(engine, "_get", return_value=payload):
+            result = engine.get_verified_net_cash_flows(
+                self.baseline,
+                now=self.now,
+            )
+
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["net_cash_flows"], 0.0)
+        self.assertEqual(result["excluded_simulated_adjustment_count"], 1)
+        self.assertIn("$100,000 JNLC simulated paper-balance adjustment", result["reason"])
+        self.assertEqual(result["activity_type_counts"]["JNLC"], 1)
+
+    def test_unrecognized_jnlc_amount_fails_closed(self):
+        payload = [
+            {"id": "jnlc-other", "activity_type": "JNLC", "net_amount": "250.00"},
+        ]
+
+        with patch.object(engine, "_get", return_value=payload):
+            with self.assertRaises(engine.CashFlowVerificationError) as caught:
+                engine.get_verified_net_cash_flows(
+                    self.baseline,
+                    now=self.now,
+                )
+
+        self.assertEqual(
+            caught.exception.error_type,
+            "UnclassifiedCashJournal",
+        )
+
     def test_unknown_activity_returns_partial_diagnostics(self):
         payload = [
             {"id": "a1", "activity_type": "DIV", "net_amount": "4.25"},

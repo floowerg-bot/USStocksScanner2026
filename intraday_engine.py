@@ -759,8 +759,16 @@ CASH_FLOW_ACTIVITY_TYPES = {
     "CSD",   # Cash deposit (+)
     "CSW",   # Cash withdrawal (-)
     "ACATC", # ACATS cash transfer
-    "JNLC",  # Cash journal
+    "JNLC",  # Only the confirmed simulated $100,000 entry is excluded below
 }
+
+# Alpaca Support ticket 412251 (2026-12-15) confirmed that the
+# $100,000 JNLC entry in this paper account is a simulated starting
+# cash adjustment, not trading profit or an external cash transfer.
+# Exclude only this exact known adjustment; unknown JNLC amounts fail
+# closed and require manual reconciliation.
+SIMULATED_JNLC_ADJUSTMENT_AMOUNT = 100000.0
+SIMULATED_JNLC_AMOUNT_TOLERANCE = 0.000001
 
 UNSUPPORTED_TRANSFER_ACTIVITY_TYPES = {
     "ACATS", # Securities transfer: valuation must be reconciled
@@ -833,6 +841,7 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
     activity_count = 0
     page_count = 0
     activity_type_counts = {}
+    excluded_simulated_adjustment_count = 0
     previous_page_token = None
 
     def failure(reason, error_type="CashFlowReconciliationError"):
@@ -898,6 +907,23 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
 
                 amount = float(raw_amount)
 
+                if activity_type == "JNLC":
+                    if (
+                        abs(
+                            amount - SIMULATED_JNLC_ADJUSTMENT_AMOUNT
+                        )
+                        <= SIMULATED_JNLC_AMOUNT_TOLERANCE
+                    ):
+                        excluded_simulated_adjustment_count += 1
+                        continue
+
+                    return failure(
+                        "JNLC cash journal is not the verified $100,000 "
+                        "simulated paper-account adjustment; manual "
+                        "reconciliation is required",
+                        "UnclassifiedCashJournal",
+                    )
+
                 if activity_type == "CSD" and amount < 0:
                     return failure(
                         "Cash deposit has an invalid negative amount",
@@ -956,11 +982,22 @@ def get_verified_net_cash_flows(baseline_captured_at, now=None):
         "activity_count": activity_count,
         "page_count": page_count,
         "activity_type_counts": activity_type_counts,
+        "excluded_simulated_adjustment_count": (
+            excluded_simulated_adjustment_count
+        ),
         "error_type": None,
         "reason": (
-            "Cash flows reconciled from Alpaca account activities"
-            if activity_count
-            else "No cash-flow activities found in the complete Alpaca activity window"
+            (
+                "Cash flows reconciled from Alpaca account activities; "
+                f"excluded {excluded_simulated_adjustment_count} confirmed "
+                "$100,000 JNLC simulated paper-balance adjustment(s)"
+            )
+            if excluded_simulated_adjustment_count
+            else (
+                "Cash flows reconciled from Alpaca account activities"
+                if activity_count
+                else "No cash-flow activities found in the complete Alpaca activity window"
+            )
         ),
     }
 
