@@ -217,5 +217,104 @@ class ODRUserAlertSignalTests(unittest.TestCase):
         self.assertIsNone(odr_user_alert_signal(setup))
 
 
+
+class ODRDeliveryPipelineTests(unittest.TestCase):
+    def _run(self, alert=None, *, claim_ok=True, send_ok=True, claim_error=None, send_error=None, finalize=True, record=None):
+        from unittest.mock import Mock
+        from datetime import date
+        from odr_alert_delivery import process_odr_alert_delivery
+        logger = Mock()
+        calls = []
+        def claim(symbol):
+            calls.append(("claim", symbol))
+            if claim_error: raise claim_error
+            return claim_ok
+        def send(message):
+            calls.append(("send", message))
+            if send_error: raise send_error
+            return send_ok
+        def finish(symbol, state, **kwargs):
+            calls.append(("finish", symbol, state, kwargs))
+            if isinstance(finalize, Exception): raise finalize
+            return finalize
+        def record_sent(symbol):
+            calls.append(("record", symbol))
+            return record or {"saved": True}
+        setup = alert or {
+            "symbol": "ADBE", "status": "CONFIRMED", "higher_low": True,
+            "vwap_reclaimed": True, "breakout": True, "momentum_up": True,
+            "entry_price": 100, "target_price": 103, "stop_loss": 98,
+            "risk_reward": 2.0, "score": 85, "signal_at": "2026-12-15T11:50:00-05:00",
+        }
+        result = process_odr_alert_delivery(
+            setup, date(2026, 12, 15),
+            format_message=lambda obs, signal: f"{signal} {obs['symbol']}",
+            send_message=send, claim_delivery=claim, finish_delivery=finish,
+            record_sent=record_sent, logger=logger,
+        )
+        return result, calls, logger
+
+    def test_policy_suppression_never_claims_or_sends(self):
+        alert = {"symbol":"ADBE", "status":"WATCH"}
+        result, calls, _ = self._run(alert)
+        self.assertEqual(result["state"], "SUPPRESSED")
+        self.assertEqual(calls, [])
+
+    def test_claim_failure_fails_closed(self):
+        result, calls, _ = self._run(claim_error=RuntimeError("db unavailable"))
+        self.assertEqual(result["state"], "CLAIM_ERROR")
+        self.assertEqual([x[0] for x in calls], ["claim"])
+
+    def test_duplicate_claim_never_sends(self):
+        result, calls, _ = self._run(claim_ok=False)
+        self.assertEqual(result["state"], "DUPLICATE")
+        self.assertEqual([x[0] for x in calls], ["claim"])
+
+    def test_telegram_false_finalizes_unknown_without_retry(self):
+        result, calls, _ = self._run(send_ok=False)
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertEqual([x[0] for x in calls], ["claim", "send", "finish"])
+        self.assertEqual(calls[-1][2], "UNKNOWN")
+
+    def test_telegram_exception_finalizes_unknown(self):
+        result, calls, _ = self._run(send_error=RuntimeError("telegram timeout"))
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertEqual(calls[-1][2], "UNKNOWN")
+
+    def test_success_records_sent(self):
+        result, calls, _ = self._run()
+        self.assertEqual(result["state"], "SENT")
+        self.assertEqual([x[0] for x in calls], ["claim", "send", "finish", "record"])
+
+    def test_finalization_failure_is_reported_as_unrecorded(self):
+        result, calls, _ = self._run(finalize=RuntimeError("db write failed"))
+        self.assertEqual(result["state"], "SENT_UNRECORDED")
+        self.assertEqual([x[0] for x in calls], ["claim", "send", "finish"])
+
+    def test_observation_marker_failure_is_reported(self):
+        result, calls, _ = self._run(record={"saved": False})
+        self.assertEqual(result["state"], "SENT_UNRECORDED")
+
+
+
+class ODRSignalFilterAnalysisTests(unittest.TestCase):
+    def test_filter_variants_use_entry_snapshot_and_report_coverage(self):
+        from intraday_odr import _odr_signal_filter_analysis
+        trades = [
+            {"symbol":"AAPL","session_date":"2026-01-02","signal_at":"10:00","status":"TARGET_HIT",
+             "return_pct":1.0,"mfe_pct":1.2,"mae_pct":-0.2,"rsi_at_signal":60,
+             "trend_bullish_5m_at_signal":True},
+            {"symbol":"MSFT","session_date":"2026-01-02","signal_at":"10:05","status":"STOP_HIT",
+             "return_pct":-0.5,"mfe_pct":0.1,"mae_pct":-0.6,"rsi_at_signal":72,
+             "trend_bullish_5m_at_signal":False},
+        ]
+        result = _odr_signal_filter_analysis(trades)
+        self.assertEqual(result["baseline_all_confirmed"]["trades"], 2)
+        self.assertEqual(result["trend_5m_bullish"]["trades"], 1)
+        self.assertEqual(result["rsi_at_most_65"]["trades"], 1)
+        self.assertEqual(result["rsi_at_most_70"]["trades"], 1)
+        self.assertEqual(result["trend_5m_and_rsi_at_most_65"]["win_rate_pct"], 100.0)
+        self.assertEqual(result["trend_5m_and_rsi_at_most_65"]["symbols"], 1)
+
 if __name__ == "__main__":
     unittest.main()

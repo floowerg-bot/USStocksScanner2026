@@ -70,7 +70,7 @@ from intraday_engine import (
     DEFAULT_SYMBOLS,
     get_market_session,
 )
-from odr_alert_delivery import odr_user_alert_signal
+from odr_alert_delivery import process_odr_alert_delivery
 from intraday_odr import (
     initialize_odr_storage,
     scan_odr_market,
@@ -1756,50 +1756,15 @@ def run_odr_scan(source="scheduled"):
             )
 
         for alert in result.get("alerts", []):
-            signal = odr_user_alert_signal(alert)
-            if signal is None:
-                logger.info(
-                    "ODR internal state suppressed from Telegram: %s",
-                    {"symbol": alert.get("symbol"), "status": alert.get("status")},
-                )
-                continue
-            symbol = str(alert.get("symbol") or "").strip().upper()
-            message = format_odr_alert(alert, signal=signal)
-            if not symbol or not message:
-                continue
-            try:
-                claimed = claim_odr_alert_delivery(symbol)
-            except Exception:
-                # Fail closed: never send if the durable claim cannot be made.
-                logger.exception("ODR alert claim failed; suppressing Telegram delivery for %s", symbol)
-                continue
-            if not claimed:
-                logger.info("ODR duplicate delivery suppressed by database claim: %s", symbol)
-                continue
-            sent = _send_intraday_report_text(message)
-            if sent:
-                try:
-                    finalized = finish_odr_alert_delivery(symbol, "SENT")
-                    if not finalized:
-                        logger.error("ODR alert sent but delivery claim could not be finalized for %s", symbol)
-                    recorded = record_odr_alert_sent(symbol)
-                    if not recorded.get("saved"):
-                        logger.error("ODR alert sent but observation delivery marker was not updated for %s: %s", symbol, recorded)
-                except Exception:
-                    # The SENDING row is quarantined to UNKNOWN after two
-                    # minutes; it is never blindly retried.
-                    logger.exception("ODR Telegram delivery state could not be persisted for %s", symbol)
-            else:
-                try:
-                    finish_odr_alert_delivery(
-                        symbol, "UNKNOWN",
-                        error="Telegram did not confirm delivery; automatic retry suppressed",
-                    )
-                except Exception:
-                    logger.exception("ODR failed-delivery claim could not be finalized for %s", symbol)
-            logger.info(
-                "ODR confirmed alert delivery: %s",
-                {"symbol": symbol, "signal": signal, "sent": sent},
+            process_odr_alert_delivery(
+                alert,
+                scan_time.date(),
+                format_message=format_odr_alert,
+                send_message=_send_intraday_report_text,
+                claim_delivery=claim_odr_alert_delivery,
+                finish_delivery=finish_odr_alert_delivery,
+                record_sent=record_odr_alert_sent,
+                logger=logger,
             )
         return result
     except Exception as exc:
