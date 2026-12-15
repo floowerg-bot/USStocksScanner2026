@@ -15,6 +15,12 @@ class PortraitReportTests(unittest.TestCase):
         self.assertTrue(_is_opening(self.rows[0])); self.assertFalse(_is_opening(self.rows[1]))
     def test_realized_stop_percent(self):
         self.assertAlmostEqual(_performance(self.rows[2]),-2)
+    def test_blocked_recommendation_has_no_performance_value(self):
+        blocked={"entry_price":100,"last_price":110,"status":"ACTIVE","risk_approved":False}
+        self.assertIsNone(_performance(blocked))
+    def test_approved_recommendation_keeps_performance_value(self):
+        approved={"entry_price":100,"last_price":110,"status":"ACTIVE","risk_approved":True}
+        self.assertAlmostEqual(_performance(approved),10.0)
     def test_currency_format_has_no_escape_character(self):
         self.assertEqual(_price(12.34), "$12.34")
     def test_opening_portrait(self):
