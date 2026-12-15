@@ -1,7 +1,7 @@
 import unittest
 
 from odr_alert_delivery import odr_user_alert_signal
-from intraday_odr import format_odr_alert
+from intraday_odr import format_odr_alert, get_pending_odr_alerts
 
 
 class ODRAtomicDeliveryClaimTests(unittest.TestCase):
@@ -89,6 +89,64 @@ class ODRAtomicDeliveryClaimTests(unittest.TestCase):
             self.assertEqual(odr.recover_stale_odr_alert_claims(), 2)
         self.assertIn("delivery_state='UNKNOWN'", captured["sql"])
         self.assertIn("INTERVAL '2 minutes'", captured["sql"])
+
+
+
+
+class ODRPendingAlertRecoveryTests(unittest.TestCase):
+    def test_pending_alert_uses_immutable_snapshot_and_excludes_claimed_rows(self):
+        from unittest.mock import patch
+        import sys
+        from types import SimpleNamespace
+        from datetime import date, datetime
+        from zoneinfo import ZoneInfo
+        snapshot = {
+            "status": "CONFIRMED", "higher_low": True, "vwap_reclaimed": True,
+            "breakout": True, "momentum_up": True, "entry_price": 100.0,
+            "target_price": 103.0, "stop_loss": 98.0, "risk_reward": 2.0, "score": 85,
+        }
+        captured = {"sql": None, "params": None}
+        class Cursor:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None): captured["sql"], captured["params"] = sql, params
+            def fetchall(self): return [{"symbol": "adbe", "signal_metrics": snapshot}]
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor()
+        fake = SimpleNamespace(_connect=lambda: Connection(), _account_scope=lambda: "test")
+        with patch.dict(sys.modules, {"intraday_state": fake}):
+            alerts = get_pending_odr_alerts(session_date=date(2026, 12, 15), now=datetime(2026, 12, 15, 12, 5, tzinfo=ZoneInfo('America/New_York')))
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["symbol"], "ADBE")
+        self.assertEqual(alerts[0]["score"], 85)
+        self.assertIn("o.status='CONFIRMED'", captured["sql"])
+        self.assertIn("o.alert_sent_at IS NULL", captured["sql"])
+        self.assertIn("o.signal_metrics IS NOT NULL", captured["sql"])
+        self.assertIn("NOT EXISTS", captured["sql"])
+        self.assertEqual(captured["params"][1], date(2026, 12, 15))
+        self.assertEqual(captured["params"][3], 10)
+        self.assertIn("o.signal_at >=", captured["sql"])
+
+    def test_pending_alert_skips_missing_or_invalid_snapshots(self):
+        from unittest.mock import patch
+        import sys
+        from types import SimpleNamespace
+        class Cursor:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None): pass
+            def fetchall(self):
+                return [{"symbol": "OLD", "signal_metrics": None},
+                        {"symbol": "BAD", "signal_metrics": "not-json-object"}]
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return Cursor()
+        fake = SimpleNamespace(_connect=lambda: Connection(), _account_scope=lambda: "test")
+        with patch.dict(sys.modules, {"intraday_state": fake}):
+            self.assertEqual(get_pending_odr_alerts(), [])
 
 
 class ODRUserAlertSignalTests(unittest.TestCase):

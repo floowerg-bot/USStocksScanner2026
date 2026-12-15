@@ -76,6 +76,7 @@ from intraday_odr import (
     format_odr_alert,
     monitor_odr_outcomes,
     get_odr_observations,
+    get_pending_odr_alerts,
     record_odr_alert_sent,
     claim_odr_alert_delivery,
     finish_odr_alert_delivery,
@@ -1742,8 +1743,29 @@ def run_odr_scan(source="scheduled"):
         recovered = recover_stale_odr_alert_claims()
         if recovered:
             logger.warning("ODR stale alert claims quarantined: %s", recovered)
-        result = scan_odr_market(DEFAULT_SYMBOLS)
-        result["outcome_monitor"] = monitor_odr_outcomes()
+        scan_time = datetime.now(NEW_YORK)
+        result = scan_odr_market(DEFAULT_SYMBOLS, now=scan_time)
+        result["outcome_monitor"] = monitor_odr_outcomes(now=scan_time)
+
+        # Recover persisted confirmations after restarts using immutable
+        # signal_metrics, not mutable metrics from later WATCH scans.
+        pending_alerts = get_pending_odr_alerts(session_date=scan_time.date(), now=scan_time)
+        alert_by_symbol = {
+            str(item.get("symbol") or "").strip().upper(): item
+            for item in result.get("alerts", [])
+            if str(item.get("symbol") or "").strip()
+        }
+        for pending in pending_alerts:
+            symbol = str(pending.get("symbol") or "").strip().upper()
+            if symbol:
+                alert_by_symbol[symbol] = pending
+        result["alerts"] = list(alert_by_symbol.values())
+        if pending_alerts:
+            logger.warning(
+                "ODR pending confirmed alerts recovered from immutable snapshots: %s",
+                [item.get("symbol") for item in pending_alerts],
+            )
+
         for alert in result.get("alerts", []):
             signal = odr_user_alert_signal(alert)
             if signal is None:
