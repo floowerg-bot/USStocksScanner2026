@@ -643,8 +643,8 @@ def capture_intraday_session_start(now=None):
     """
     Explicit baseline capture function.
 
-    Allowed only from 09:25 inclusive to 09:30 exclusive
-    New York time, on weekdays.
+    Allowed only during the five minutes before the official
+    market open, according to Alpaca's daily market calendar.
 
     This function is NOT called automatically by scanning.
     """
