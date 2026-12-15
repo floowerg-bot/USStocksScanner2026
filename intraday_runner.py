@@ -3,7 +3,7 @@
 INTRADAY RUNNER V1.0
 
 Scheduled read-only Intraday execution.
-- Captures the daily session baseline at 09:25 New York time.
+- Captures the daily session baseline five minutes before the official market open.
 - Runs scans every 5 minutes during the configured session.
 - No order execution.
 """
