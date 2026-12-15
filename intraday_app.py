@@ -3350,6 +3350,21 @@ def telegram_test():
 
 @app.route("/health", methods=["GET"])
 def health():
+    try:
+        current_session = get_market_session(datetime.now(NEW_YORK).date())
+    except Exception:
+        logger.exception("Market calendar health lookup failed.")
+        current_session = None
+
+    session_status = (
+        {
+            "date": current_session["date"],
+            "open": current_session["open"].isoformat(),
+            "close": current_session["close"].isoformat(),
+            "source": current_session["source"],
+        }
+        if current_session else None
+    )
 
     return jsonify({
         "service": "Intraday",
@@ -3374,6 +3389,7 @@ def health():
         "odr_scan_interval_minutes": 5,
         "market_calendar_source": "Alpaca /v2/calendar",
         "dynamic_market_schedule": True,
+        "market_session": session_status,
         "scan_schedule": (
             "BUY/ODR scans every 5 minutes within official Alpaca session; "
             "baseline 5 minutes before open; opening report +26 minutes; "
