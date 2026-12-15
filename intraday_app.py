@@ -70,7 +70,7 @@ from intraday_engine import (
     DEFAULT_SYMBOLS,
     get_market_session,
 )
-from odr_alert_delivery import process_odr_alert_delivery
+from odr_alert_delivery import process_odr_alert_delivery, odr_user_alert_signal
 from intraday_odr import (
     initialize_odr_storage,
     scan_odr_market,
