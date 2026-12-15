@@ -742,8 +742,25 @@ def _odr_signal_filter_analysis(trades):
         "trend_5m_and_rsi_at_most_65": lambda x: x.get("trend_bullish_5m_at_signal") is True and x.get("rsi_at_signal") is not None and float(x["rsi_at_signal"]) <= 65,
         "trend_5m_and_rsi_at_most_70": lambda x: x.get("trend_bullish_5m_at_signal") is True and x.get("rsi_at_signal") is not None and float(x["rsi_at_signal"]) <= 70,
     }
-    return {name: _summarize_odr_signal_filter([trade for trade in trades if predicate(trade)])
-            for name, predicate in filters.items()}
+    session_dates = sorted({str(x.get("session_date")) for x in trades if x.get("session_date")})
+    split_index = max(1, int(len(session_dates) * 0.7)) if len(session_dates) >= 2 else len(session_dates)
+    train_dates = set(session_dates[:split_index])
+    test_dates = set(session_dates[split_index:])
+    results = {}
+    for name, predicate in filters.items():
+        subset = [trade for trade in trades if predicate(trade)]
+        train = [trade for trade in subset if str(trade.get("session_date")) in train_dates]
+        test = [trade for trade in subset if str(trade.get("session_date")) in test_dates]
+        results[name] = {
+            **_summarize_odr_signal_filter(subset),
+            "chronological_validation": {
+                "method": "first 70% of unique sessions train; final 30% held out",
+                "train": _summarize_odr_signal_filter(train),
+                "out_of_sample": _summarize_odr_signal_filter(test),
+                "sufficient_sessions": len(train_dates) >= 3 and len(test_dates) >= 2,
+            },
+        }
+    return results
 
 
 def backtest_odr_symbol(symbol, frame, progress_callback=None):
