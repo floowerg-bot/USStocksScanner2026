@@ -2785,19 +2785,14 @@ def main_menu_keyboard(chat_id):
                 {"text": "🟢 Active Recommendations"}
             ],
             [
-                {"text": "📚 Recommendation History"}
-            ],
-            [
+                {"text": "📚 Recommendation History"},
                 {"text": "📊 Performance"}
             ],
         ] + (
-            [[{"text": "📈 Bot Status"}]]
-            if is_admin(chat_id) else []
-        ) + [
-            [
-                {"text": "⚙️ Settings"}
-            ]
-        ]
+            [[{"text": "📈 Bot Status"}, {"text": "⚙️ Settings"}]]
+            if is_admin(chat_id) else
+            [[{"text": "⚙️ Settings"}]]
+        )
 
     else:
 
@@ -2811,19 +2806,14 @@ def main_menu_keyboard(chat_id):
                 {"text": "🟢 التوصيات النشطة"}
             ],
             [
-                {"text": "📚 سجل التوصيات"}
-            ],
-            [
+                {"text": "📚 سجل التوصيات"},
                 {"text": "📊 أداء التوصيات"}
             ],
         ] + (
-            [[{"text": "📈 حالة البوت"}]]
-            if is_admin(chat_id) else []
-        ) + [
-            [
-                {"text": "⚙️ الإعدادات"}
-            ]
-        ]
+            [[{"text": "📈 حالة البوت"}, {"text": "⚙️ الإعدادات"}]]
+            if is_admin(chat_id) else
+            [[{"text": "⚙️ الإعدادات"}]]
+        )
 
     return {
         "keyboard": rows,
