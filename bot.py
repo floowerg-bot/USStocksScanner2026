@@ -68,15 +68,6 @@ MAX_ALERTS = 10
 SHARIA_CACHE_HOURS = 24
 SHARIA_UNKNOWN_CACHE_HOURS = 1
 
-# Deliver Swing recommendations after the opening 30-minute stabilization window.
-# The daily-bar analyzer deliberately excludes the still-forming current session candle.
-MARKET_SCAN_HOUR = 10
-MARKET_SCAN_MINUTE = 0
-
-# Run lifecycle updates, watchlist checks, and the daily report after market close.
-WATCH_SCAN_HOUR = 16
-WATCH_SCAN_MINUTE = 15
-
 NY = ZoneInfo("America/New_York")
 
 _NYSE_CALENDAR = mcal.get_calendar("NYSE")
@@ -3895,11 +3886,6 @@ def run_scheduled_tasks(today, include_market_scan=True):
             return False
 
     return all_complete
-
-
-def is_time_due(now, hour, minute):
-    """Return whether a local timezone-aware clock has reached a daily time."""
-    return now.hour > hour or (now.hour == hour and now.minute >= minute)
 
 
 def scheduler_loop():
