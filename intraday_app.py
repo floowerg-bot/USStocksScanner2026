@@ -72,7 +72,7 @@ from intraday_engine import (
     DEFAULT_SYMBOLS,
     get_market_session,
 )
-from odr_alert_delivery import process_odr_alert_delivery, odr_user_alert_signal
+from odr_alert_delivery import process_odr_alert_delivery, odr_user_alert_signal, ODR_USER_ALERTS_ENABLED
 from intraday_odr import (
     initialize_odr_storage,
     scan_odr_market,
@@ -3444,6 +3444,7 @@ def health():
         "version": "1.7-odr",
         "status": "running",
         "odr_enabled": True,
+        "odr_user_alerts_enabled": ODR_USER_ALERTS_ENABLED,
         "odr_storage": "intraday_odr_observations",
         "odr_data_feed": os.getenv("ALPACA_DATA_FEED", "iex").lower(),
         "execution_mode": "READ_ONLY",
