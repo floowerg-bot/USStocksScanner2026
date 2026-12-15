@@ -81,6 +81,29 @@ class IntradayReportArchiveTests(unittest.TestCase):
         self.assertIn(hashlib.sha256(token.encode("utf-8")).hexdigest(), connection.fake_cursor.params)
         self.assertNotIn(token, connection.fake_cursor.params)
 
+    def test_claim_report_delivery_is_atomic_and_fail_closed(self):
+        report_id = "IN-20261215-CLOSE"
+        claimed_connection = FakeConnection({"report_id": report_id})
+        with patch.object(archive.state, "_connect", return_value=claimed_connection), patch.object(archive.state, "_account_scope", return_value="test-scope"):
+            self.assertTrue(archive.claim_report_delivery(report_id))
+        self.assertIn("ON CONFLICT", claimed_connection.fake_cursor.sql)
+        self.assertIn("status = 'FAILED'", claimed_connection.fake_cursor.sql)
+        self.assertIn("RETURNING report_id", claimed_connection.fake_cursor.sql)
+
+        duplicate_connection = FakeConnection(None)
+        with patch.object(archive.state, "_connect", return_value=duplicate_connection), patch.object(archive.state, "_account_scope", return_value="test-scope"):
+            self.assertFalse(archive.claim_report_delivery(report_id))
+
+    def test_complete_report_delivery_only_accepts_terminal_states(self):
+        report_id = "IN-20261215-CLOSE"
+        connection = FakeConnection({"report_id": report_id})
+        with patch.object(archive.state, "_connect", return_value=connection), patch.object(archive.state, "_account_scope", return_value="test-scope"):
+            self.assertTrue(archive.complete_report_delivery(report_id, "SENT"))
+        self.assertIn("status = 'SENDING'", connection.fake_cursor.sql)
+        self.assertEqual(connection.fake_cursor.params[0], "SENT")
+        with self.assertRaisesRegex(ValueError, "status must be SENT or FAILED"):
+            archive.complete_report_delivery(report_id, "SENDING")
+
     def test_get_report_archive_requires_matching_token(self):
         token = archive.new_report_access_token()
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
