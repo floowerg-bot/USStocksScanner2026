@@ -2793,11 +2793,7 @@ def main_menu_keyboard(chat_id):
         ] + (
             [[{"text": "📈 Bot Status"}]]
             if is_admin(chat_id) else []
-        ) + [
-            [
-                {"text": "🌐 العربية"}
-            ]
-        ]
+        )
 
     else:
 
@@ -2819,11 +2815,7 @@ def main_menu_keyboard(chat_id):
         ] + (
             [[{"text": "📈 حالة البوت"}]]
             if is_admin(chat_id) else []
-        ) + [
-            [
-                {"text": "🌐 English"}
-            ]
-        ]
+        )
 
     return {
         "keyboard": rows,
