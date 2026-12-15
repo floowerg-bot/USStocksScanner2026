@@ -53,7 +53,7 @@ from intraday_scheduler_monitor import (
 from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
-from intraday_alert_controls import (initialize_alert_controls, get_preferences, set_show_indicators, filter_new_alerts, record_alerts_sent)
+from intraday_alert_controls import (initialize_alert_controls, get_preferences, set_show_indicators, set_language, filter_new_alerts, record_alerts_sent)
 from intraday_reports import create_opening_report_image, create_closing_report_image
 from intraday_report_archive import (
     initialize_report_archive,
@@ -156,49 +156,44 @@ TELEGRAM_WEBHOOK_URL = (
 # TELEGRAM MENU
 # ==========================================================
 
-MENU_ITEMS = {
-    "📡 فحص السوق | Market Scan": "scan",
-    "💡 التوصيات | Recommendations": "recommendations",
-    "🔎 تحليل سهم | Analyze Stock": "analyze",
-    "📂 الصفقات المفتوحة | Open Positions": "positions",
-    "📚 سجل التوصيات | Recommendation History": "history",
-    "📊 الأداء والإحصائيات | Performance": "performance",
-    "⭐ قائمة المراقبة | Watchlist": "watchlist",
-    "⚙️ الإعدادات | Settings": "settings",
-    "📄 التقرير اليومي | Daily Report": "daily_report",
-    "🖥 حالة النظام | System Status": "system",
-    "🌐 اللغة | Language": "language",
-}
+def get_chat_language(chat_id=None):
+    target = chat_id if chat_id is not None else TELEGRAM_CHAT_ID
+    try:
+        default_show = str(target) != str(TELEGRAM_OWNER_ID)
+        return get_preferences(target, default_show_indicators=default_show).get("language", "ar")
+    except Exception:
+        logger.exception("Unable to load Telegram language preference; defaulting to Arabic.")
+        return "ar"
 
 
-def telegram_main_keyboard():
-    """Return the persistent bilingual Telegram keyboard."""
+def menu_items(chat_id=None):
+    english = get_chat_language(chat_id) == "en"
+    labels = {
+        "scan": "📡 Market Scan" if english else "📡 فحص السوق",
+        "recommendations": "💡 Recommendations" if english else "💡 التوصيات",
+        "analyze": "🔎 Analyze Stock" if english else "🔎 تحليل سهم",
+        "positions": "📂 Open Positions" if english else "📂 الصفقات المفتوحة",
+        "history": "📚 Recommendation History" if english else "📚 سجل التوصيات",
+        "performance": "📊 Performance" if english else "📊 الأداء والإحصائيات",
+        "watchlist": "⭐ Watchlist" if english else "⭐ قائمة المراقبة",
+        "settings": "⚙️ Settings" if english else "⚙️ الإعدادات",
+        "daily_report": "📄 Daily Report" if english else "📄 التقرير اليومي",
+        "system": "🖥 System Status" if english else "🖥 حالة النظام",
+    }
+    return {label: action for action, label in labels.items()}
 
+
+def telegram_main_keyboard(chat_id=None):
+    """Return a persistent single-language Telegram keyboard."""
+    labels = menu_items(chat_id)
+    by_action = {action: label for label, action in labels.items()}
     return {
         "keyboard": [
-            [
-                {"text": "📡 فحص السوق | Market Scan"},
-                {"text": "💡 التوصيات | Recommendations"},
-            ],
-            [
-                {"text": "🔎 تحليل سهم | Analyze Stock"},
-                {"text": "📂 الصفقات المفتوحة | Open Positions"},
-            ],
-            [
-                {"text": "📚 سجل التوصيات | Recommendation History"},
-                {"text": "📊 الأداء والإحصائيات | Performance"},
-            ],
-            [
-                {"text": "⭐ قائمة المراقبة | Watchlist"},
-                {"text": "⚙️ الإعدادات | Settings"},
-            ],
-            [
-                {"text": "📄 التقرير اليومي | Daily Report"},
-                {"text": "🖥 حالة النظام | System Status"},
-            ],
-            [
-                {"text": "🌐 اللغة | Language"},
-            ],
+            [{"text": by_action["scan"]}, {"text": by_action["recommendations"]}],
+            [{"text": by_action["analyze"]}, {"text": by_action["positions"]}],
+            [{"text": by_action["history"]}, {"text": by_action["performance"]}],
+            [{"text": by_action["watchlist"]}, {"text": by_action["settings"]}],
+            [{"text": by_action["daily_report"]}, {"text": by_action["system"]}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
@@ -206,94 +201,40 @@ def telegram_main_keyboard():
     }
 
 
-def main_menu_message():
+def main_menu_message(chat_id=None):
+    if get_chat_language(chat_id) == "en":
+        return (
+            "📊 INTRADAY INTELLIGENCE\n"
+            "━━━━━━━━━━━━━━━━\n"
+            "Welcome to Intraday Intelligence.\n\n"
+            "Choose a service from the menu.\n\n"
+            "🔒 Execution Mode: READ_ONLY\n"
+            "🚫 No automatic trading orders."
+        )
     return (
         "📊 INTRADAY INTELLIGENCE\n"
         "━━━━━━━━━━━━━━━━\n"
-        "مرحباً بك في نظام التداول اللحظي.\n"
-        "Welcome to Intraday Intelligence.\n\n"
-        "اختر الخدمة من القائمة.\n"
-        "Select a service from the menu.\n\n"
-        "🔒 Execution Mode: READ_ONLY\n"
-        "🚫 No automatic trading orders."
+        "مرحباً بك في نظام التداول اللحظي.\n\n"
+        "اختر الخدمة من القائمة.\n\n"
+        "🔒 وضع التشغيل: قراءة فقط\n"
+        "🚫 لا توجد أوامر تداول تلقائية."
     )
 
 
-def menu_placeholder(action):
-    """
-    Safe responses for features not yet connected.
-
-    Important:
-    Selecting Market Scan from the menu does not
-    execute a scan or consume market-data API calls.
-    """
-
+def menu_placeholder(action, chat_id=None):
+    english = get_chat_language(chat_id) == "en"
     messages = {
-        "scan": (
-            "📡 فحص السوق | Market Scan\n\n"
-            "هذه الخدمة قيد الربط بالواجهة.\n"
-            "This feature is being connected.\n\n"
-            "لن يبدأ فحص السوق من هذا الزر حالياً."
-        ),
-        "recommendations": (
-            "💡 التوصيات | Recommendations\n\n"
-            "عرض التوصيات قيد الربط.\n"
-            "Recommendations display is being connected."
-        ),
-        "analyze": (
-            "🔎 تحليل سهم | Analyze Stock\n\n"
-            "أرسل رمز السهم الأمريكي للتحليل، مثل ONCO أو /ONCO.\n"
-            "Send a US stock ticker to analyze, for example ONCO or /ONCO.\n\n"
-            "يعتمد التحليل على توفر بيانات السوق اللحظية.\n"
-            "Analysis requires available intraday market data."
-        ),
-        "positions": (
-            "📂 الصفقات المفتوحة | Open Positions\n\n"
-            "عرض الصفقات قيد الربط.\n"
-            "Open positions display is being connected."
-        ),
-        "history": (
-            "📚 سجل التوصيات | Recommendation History\n\n"
-            "السجل قيد الربط.\n"
-            "Recommendation history is being connected."
-        ),
-        "performance": (
-            "📊 الأداء والإحصائيات | Performance\n\n"
-            "الإحصائيات قيد الربط.\n"
-            "Performance statistics are being connected."
-        ),
-        "watchlist": (
-            "⭐ قائمة المراقبة | Watchlist\n\n"
-            "قائمة المراقبة قيد الربط.\n"
-            "Watchlist is being connected."
-        ),
-        "settings": (
-            "⚙️ الإعدادات | Settings\n\n"
-            "الإعدادات قيد التجهيز.\n"
-            "Settings are being prepared."
-        ),
-        "daily_report": (
-            "📄 التقرير اليومي | Daily Report\n\n"
-            "التقرير اليومي قيد الربط.\n"
-            "Daily report is being connected."
-        ),
-        "system": (
-            "🖥 حالة النظام | System Status\n\n"
-            "استخدم /health للتحقق من حالة خدمة Render.\n"
-            "Use /health to check the Render service."
-        ),
-        "language": (
-            "🌐 اللغة | Language\n\n"
-            "القائمة الحالية ثنائية اللغة.\n"
-            "The current menu is bilingual.\n\n"
-            "اختيار اللغة المنفردة سيتم ربطه في مرحلة الإعدادات."
-        ),
+        "scan": "📡 Market Scan\n\nThis feature is not connected yet; no scan was started." if english else "📡 فحص السوق\n\nهذه الخدمة غير مرتبطة بعد؛ لم يبدأ أي فحص.",
+        "recommendations": "💡 Recommendations\n\nRecommendations display is not connected yet." if english else "💡 التوصيات\n\nعرض التوصيات غير مرتبط بعد.",
+        "analyze": "🔎 Analyze Stock\n\nSend a US ticker to analyze, for example ONCO or /ONCO." if english else "🔎 تحليل سهم\n\nأرسل رمز السهم الأمريكي للتحليل، مثل ONCO أو /ONCO.",
+        "positions": "📂 Open Positions\n\nThis view is not connected yet." if english else "📂 الصفقات المفتوحة\n\nهذه الشاشة غير مرتبطة بعد.",
+        "history": "📚 Recommendation History" if english else "📚 سجل التوصيات",
+        "performance": "📊 Performance\n\nThis view is not connected yet." if english else "📊 الأداء والإحصائيات\n\nهذه الشاشة غير مرتبطة بعد.",
+        "watchlist": "⭐ Watchlist\n\nThis view is not connected yet." if english else "⭐ قائمة المراقبة\n\nهذه الشاشة غير مرتبطة بعد.",
+        "daily_report": "📄 Daily Report" if english else "📄 التقرير اليومي",
+        "system": "🖥 System Status\n\nUse /health to check service health." if english else "🖥 حالة النظام\n\nاستخدم /health للتحقق من حالة الخدمة.",
     }
-
-    return messages.get(
-        action,
-        "اختر خدمة من القائمة.\nPlease select a menu item.",
-    )
+    return messages.get(action, "Please select a service." if english else "اختر خدمة من القائمة.")
 
 
 def format_intraday_recommendation_history(limit=12):
@@ -746,7 +687,7 @@ def handle_telegram_message(message):
 
     if text in ("/start", "/menu", "القائمة", "Menu"):
         send_telegram_message(
-            main_menu_message(),
+            main_menu_message(chat_id),
             chat_id=chat_id,
             reply_markup=telegram_main_keyboard(),
         )
@@ -837,22 +778,31 @@ def handle_telegram_message(message):
             logger.info("Intraday test image sent successfully.")
         return
 
-    action = MENU_ITEMS.get(text)
+    action = menu_items(chat_id).get(text)
 
     if action:
         if action == "settings":
+            english = get_chat_language(chat_id) == "en"
             try:
                 default_show = str(chat_id) != str(TELEGRAM_OWNER_ID)
                 pref = get_preferences(chat_id, default_show_indicators=default_show)
-                mode = "مختصر" if not pref["show_indicators"] else "كامل"
-                response_text = f"⚙️ إعدادات العرض: {mode}\n/alerts compact — إخفاء المؤشرات\n/alerts full — إظهار المؤشرات\n/details MSFT — التحليل الكامل"
+                mode = ("Full" if pref["show_indicators"] else "Compact") if english else ("كامل" if pref["show_indicators"] else "مختصر")
+                response_text = (
+                    f"⚙️ Settings\\nDisplay: {mode}\\n/alerts compact — hide indicators\\n/alerts full — show indicators\\n/details MSFT — full analysis\\n\\nChoose interface language:"
+                    if english else
+                    f"⚙️ الإعدادات\\nالعرض: {mode}\\n/alerts compact — إخفاء المؤشرات\\n/alerts full — إظهار المؤشرات\\n/details MSFT — التحليل الكامل\\n\\nاختر لغة الواجهة:"
+                )
             except Exception:
-                response_text = "تعذر قراءة إعدادات العرض حالياً."
-            send_telegram_message(response_text, chat_id=chat_id, reply_markup=telegram_main_keyboard())
+                response_text = "Could not read settings." if english else "تعذر قراءة الإعدادات حالياً."
+            language_keyboard = {"inline_keyboard": [[
+                {"text": "🇸🇦 العربية", "callback_data": "lang:ar"},
+                {"text": "🇬🇧 English", "callback_data": "lang:en"},
+            ]]}
+            send_telegram_message(response_text, chat_id=chat_id, reply_markup=language_keyboard)
             return
         if action == "analyze":
             send_telegram_message(
-                menu_placeholder("analyze"),
+                menu_placeholder("analyze", chat_id),
                 chat_id=chat_id,
                 reply_markup=telegram_main_keyboard(),
             )
@@ -863,7 +813,7 @@ def handle_telegram_message(message):
             send_intraday_daily_report()
             return
         else:
-            response_text = menu_placeholder(action)
+            response_text = menu_placeholder(action, chat_id)
 
         send_telegram_message(
             response_text,
@@ -924,14 +874,52 @@ def handle_telegram_message(message):
     )
 
 
+def handle_telegram_callback(callback_query):
+    """Persist the selected interface language and refresh the menu."""
+    if not isinstance(callback_query, dict):
+        return
+    callback_id = callback_query.get("id")
+    message = callback_query.get("message") or {}
+    chat_id = (message.get("chat") or {}).get("id")
+    data = callback_query.get("data", "")
+    if chat_id is None or data not in ("lang:ar", "lang:en"):
+        return
+    language = data.split(":", 1)[1]
+    try:
+        set_language(chat_id, language)
+        confirmation = "Language updated." if language == "en" else "تم تغيير اللغة."
+        send_telegram_message(
+            confirmation + "\\n\\n" + main_menu_message(chat_id),
+            chat_id=chat_id,
+            reply_markup=telegram_main_keyboard(chat_id),
+        )
+    except Exception:
+        logger.exception("Unable to persist Telegram language preference.")
+        failure = "Could not save language." if language == "en" else "تعذر حفظ اللغة."
+        send_telegram_message(failure, chat_id=chat_id)
+    if callback_id and TELEGRAM_BOT_TOKEN:
+        try:
+            requests.post(
+                f"{TELEGRAM_API}/answerCallbackQuery",
+                json={"callback_query_id": callback_id},
+                timeout=10,
+            )
+        except Exception:
+            logger.exception("Unable to acknowledge Telegram language callback.")
+
+
 def handle_telegram_update(update):
     """Process supported Telegram update types."""
 
     if not isinstance(update, dict):
         return
 
-    message = update.get("message")
+    callback_query = update.get("callback_query")
+    if isinstance(callback_query, dict):
+        handle_telegram_callback(callback_query)
+        return
 
+    message = update.get("message")
     if isinstance(message, dict):
         handle_telegram_message(message)
 
