@@ -657,16 +657,20 @@ def capture_intraday_session_start(now=None):
             "reason": "Cannot capture baseline on weekends",
         }
 
-    capture_start = dt_time(9, 25)
-    capture_end = dt_time(9, 30)
-
-    if not (capture_start <= now.time() < capture_end):
+    session = get_market_session(now.date())
+    if not session:
         return {
             "success": False,
-            "reason": (
-                "Baseline capture is allowed only "
-                "between 09:25 and 09:30 New York time"
-            ),
+            "reason": "No official market session for this date",
+        }
+
+    capture_start = session["open"] - timedelta(minutes=5)
+    capture_end = session["open"]
+
+    if not (capture_start <= now < capture_end):
+        return {
+            "success": False,
+            "reason": "Baseline capture is allowed only during the five minutes before the official market open",
         }
 
     state_status = _ensure_state()
@@ -1623,11 +1627,10 @@ def validate_candle_freshness(
 def get_session_bars(symbol, timeframe, now=None):
     now = _as_ny(now)
 
-    session_start = datetime.combine(
-        now.date(),
-        MARKET_OPEN,
-        tzinfo=NY,
-    )
+    session = get_market_session(now.date())
+    if not session:
+        return pd.DataFrame()
+    session_start = session["open"]
 
     if now <= session_start:
         return pd.DataFrame()
@@ -1664,14 +1667,18 @@ def filter_current_session_bars(
     result.index = result.index.tz_convert(NY)
 
     result = result[result.index.date == now.date()]
-    result = result[result.index.time >= MARKET_OPEN]
+    session = get_market_session(now.date())
+    if not session:
+        return pd.DataFrame()
+    result = result[result.index >= session["open"]]
 
     close_limit = (
-        market_close.time()
+        market_close.astimezone(NY)
         if isinstance(market_close, datetime)
         and market_close.date() == now.date()
-        else REGULAR_MARKET_CLOSE
+        else session["close"]
     )
+    close_limit = close_limit.time()
 
     result = result[result.index.time < close_limit]
     result = result[result.index <= now]
