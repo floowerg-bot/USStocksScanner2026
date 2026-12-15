@@ -36,6 +36,8 @@ def _is_opening(row):
 def _performance(row):
     # Risk-blocked signals are diagnostic candidates, not eligible strategy
     # performance. Keep their card/status visible but never show a P&L figure.
+    if str(row.get("event_type") or "ENTRY").upper() == "PROMOTION":
+        return None
     if "risk_approved" in row and row.get("risk_approved") is not True:
         return None
     status = str(row.get("status") or "ACTIVE").upper()
@@ -97,8 +99,9 @@ def _render(title, session_date, report_id, rows, opening_only, qr_url=None):
     opening = [r for r in rows if _is_opening(r)]
     intraday = [r for r in rows if not _is_opening(r)]
     selected = opening if opening_only else rows
-    eligible = [r for r in selected if r.get("risk_approved") is True]
-    blocked_count = len(selected) - len(eligible)
+    trade_rows = [r for r in selected if str(r.get("event_type") or "ENTRY").upper() == "ENTRY"]
+    eligible = [r for r in trade_rows if r.get("risk_approved") is True]
+    blocked_count = len([r for r in trade_rows if r.get("risk_approved") is not True])
     targets = sum(str(r.get("status", "")).upper() == "TARGET_HIT" for r in eligible)
     stops = sum(str(r.get("status", "")).upper() == "STOP_HIT" for r in eligible)
     opens = sum(str(r.get("status", "ACTIVE")).upper() in ("ACTIVE", "EXPIRED") for r in eligible)
