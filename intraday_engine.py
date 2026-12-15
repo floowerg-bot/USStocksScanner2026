@@ -1189,6 +1189,62 @@ def get_market_clock():
     return payload
 
 
+# Alpaca's calendar supplies the authoritative session open/close for each date,
+# including holidays and early closes. Cache briefly to avoid needless API calls.
+_MARKET_SESSION_CACHE = {}
+_MARKET_SESSION_CACHE_TTL_SECONDS = 300
+
+
+def get_market_session(session_date=None, force_refresh=False):
+    """Return today's official regular-session boundaries in New York time."""
+    session_date = session_date or datetime.now(NY).date()
+    date_key = session_date.isoformat()
+    cached = _MARKET_SESSION_CACHE.get(date_key)
+    now_epoch = time.time()
+    if (
+        not force_refresh
+        and cached
+        and now_epoch - cached["fetched_at"] < _MARKET_SESSION_CACHE_TTL_SECONDS
+    ):
+        return cached["session"]
+
+    payload = _get(
+        f"{ALPACA_BASE_URL}/calendar",
+        params={"start": date_key, "end": date_key},
+    )
+    if not isinstance(payload, list):
+        raise ValueError("Invalid Alpaca calendar response")
+    matching = [item for item in payload if item.get("date") == date_key]
+    if len(matching) != 1:
+        _MARKET_SESSION_CACHE[date_key] = {
+            "fetched_at": now_epoch,
+            "session": None,
+        }
+        return None
+
+    item = matching[0]
+    try:
+        open_time = datetime.strptime(item["open"], "%H:%M").time()
+        close_time = datetime.strptime(item["close"], "%H:%M").time()
+        session = {
+            "date": date_key,
+            "open": datetime.combine(session_date, open_time, tzinfo=NY),
+            "close": datetime.combine(session_date, close_time, tzinfo=NY),
+            "source": "alpaca_calendar",
+        }
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Malformed Alpaca calendar session") from exc
+
+    if session["close"] <= session["open"]:
+        raise ValueError("Alpaca calendar returned invalid session boundaries")
+
+    _MARKET_SESSION_CACHE[date_key] = {
+        "fetched_at": now_epoch,
+        "session": session,
+    }
+    return session
+
+
 def _clock_datetime(value):
     if not value:
         raise ValueError("Missing market clock datetime")
@@ -1213,17 +1269,14 @@ def is_regular_market_open(market_clock=None):
 
 def is_opening_range_period(now=None):
     now = _as_ny(now)
-
-    start = datetime.combine(
-        now.date(),
-        MARKET_OPEN,
-        tzinfo=NY,
+    session = get_market_session(now.date())
+    if not session:
+        return False
+    start = session["open"]
+    end = min(
+        start + timedelta(minutes=OPENING_RANGE_MINUTES),
+        session["close"],
     )
-
-    end = start + timedelta(
-        minutes=OPENING_RANGE_MINUTES
-    )
-
     return start <= now < end
 
 
@@ -1263,13 +1316,13 @@ def is_regular_session(now=None, market_clock=None):
     if now.date() != close_time.date():
         return False
 
-    market_open = datetime.combine(
-        now.date(),
-        MARKET_OPEN,
-        tzinfo=NY,
-    )
+    session = get_market_session(now.date())
+    if not session:
+        return False
 
-    return market_open <= now < close_time
+    # Calendar boundaries are authoritative; the live clock independently
+    # confirms that Alpaca considers the market open.
+    return session["open"] <= now < session["close"] and now < close_time
 
 
 def get_market_close_time(market_clock):
