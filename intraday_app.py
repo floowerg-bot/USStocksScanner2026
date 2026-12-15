@@ -3627,13 +3627,12 @@ if (
         daemon=True,
     ).start()
 
-if ENABLE_SCHEDULER:
-    start_scheduler()
-else:
-    schedule_startup_rollout()
-
-
 if __name__ == "__main__":
+    if ENABLE_SCHEDULER:
+        start_scheduler()
+    else:
+        schedule_startup_rollout()
+
     app.run(
         host="0.0.0.0",
         port=int(os.getenv("PORT", "10000")),
