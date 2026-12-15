@@ -1,0 +1,51 @@
+name: ODR full-universe structural target research
+on:
+  # Run once per PR update; never launch a duplicate replay on branch pushes.
+  pull_request:
+    branches: [experiment/odr-structural-targets-v1]
+permissions:
+  actions: write
+  contents: read
+# Serialize the expensive six-month SIP replay across the repository.
+concurrency:
+  group: odr-full-universe-structural-target-research
+  cancel-in-progress: false
+jobs:
+  full-universe-research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ALPACA_DATA_URL: https://data.alpaca.markets
+      ODR_BACKTEST_SLIPPAGE_BPS: "5"
+      ODR_BACKTEST_FEE_BPS: "0"
+      ODR_RESEARCH_WORKERS: "3"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install research dependencies
+        run: python -m pip install --upgrade pip pandas requests lxml
+      - name: Compile research modules
+        run: python -m py_compile intraday_odr.py intraday_universe.py odr_structural_targets.py tools/odr_full_universe_structural_research.py
+      - name: Restore per-symbol research checkpoints
+        uses: actions/cache@v4
+        with:
+          path: comparison-output/checkpoints/
+          key: odr-full-universe-checkpoints-${{ github.run_id }}
+          restore-keys: |
+            odr-full-universe-checkpoints-
+      - name: Run structural target unit tests
+        run: python -m unittest -v test_odr_structural_targets.py test_odr_market_universe.py test_odr_full_universe_research.py
+      - name: Fetch six-month SIP history and replay full Nasdaq-100 + Dow Jones
+        timeout-minutes: 60
+        run: python -u tools/odr_full_universe_structural_research.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: odr-full-universe-structural-target-research
+          path: comparison-output/
+          if-no-files-found: warn
+          retention-days: 14
