@@ -160,14 +160,44 @@ def run_test():
             raise RuntimeError(f"Expected same-symbol/session suppression, got {later_saved}")
         print("PASS: Later same-symbol alert correctly suppressed for the session")
 
+        # 3b. A BUY -> STRONG BUY promotion is stored as a linked alert event,
+        # not as a second trade entry.
+        promotion_time = later_timestamp + timedelta(minutes=1)
+        promotion_item = make_item("AAPL", "STRONG BUY")
+        promotion_item["score"] = 95
+        promoted = recommendations.save_intraday_recommendations(
+            [promotion_item],
+            scan_timestamp=promotion_time,
+        )
+        if promoted.get("inserted") != 1:
+            raise RuntimeError(f"BUY -> STRONG BUY promotion failed: {promoted}")
+        promotion_id = promoted["recommendation_ids"][0]
+        with state._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT event_type,parent_recommendation_id FROM intraday_recommendations WHERE id=%s",
+                    (promotion_id,),
+                )
+                promotion_row = cur.fetchone()
+        if promotion_row["event_type"] != "PROMOTION":
+            raise RuntimeError(f"Promotion event type mismatch: {promotion_row}")
+        if promotion_row["parent_recommendation_id"] != recommendation_ids[0]:
+            raise RuntimeError(f"Promotion parent link mismatch: {promotion_row}")
+        entry_rows = recommendations.get_intraday_recommendations(
+            session_date=session_date, event_type="ENTRY", limit=100
+        )
+        if len(entry_rows) != 2:
+            raise RuntimeError(f"Promotion was counted as another trade entry: {len(entry_rows)}")
+        print("PASS: BUY -> STRONG BUY promotion linked and excluded from trade entries")
+
         # 4. Verify real database retrieval
         rows = recommendations.get_intraday_recommendations(
             session_date=session_date,
             limit=100,
         )
 
-        if len(rows) != 2:
-            raise RuntimeError(f"Expected 2 database rows, got {len(rows)}")
+        if len(rows) != 3:
+            raise RuntimeError(f"Expected 3 event rows including promotion, got {len(rows)}")
 
         retrieved = {
             (row["symbol"], row["signal"])
@@ -176,6 +206,7 @@ def run_test():
 
         expected = {
             ("AAPL", "BUY"),
+            ("AAPL", "STRONG BUY"),
             ("MSFT", "STRONG BUY"),
         }
 
@@ -183,8 +214,8 @@ def run_test():
             raise RuntimeError(f"Retrieved records mismatch: {retrieved}")
 
         aapl_rows = [row for row in rows if row["symbol"] == "AAPL"]
-        if len(aapl_rows) != 1:
-            raise RuntimeError("Same-session AAPL re-entry was incorrectly persisted")
+        if len(aapl_rows) != 2:
+            raise RuntimeError("Expected one AAPL entry and one linked promotion")
 
         print("PASS: Real recommendation event records retrieved")
 
