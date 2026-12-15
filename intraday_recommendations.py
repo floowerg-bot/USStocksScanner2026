@@ -177,6 +177,8 @@ def initialize_intraday_recommendations():
         ALTER TABLE intraday_recommendations
         ADD COLUMN IF NOT EXISTS signal_context JSONB NOT NULL DEFAULT '{}'::jsonb
         """,
+        """ALTER TABLE intraday_recommendations ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT 'ENTRY'""",
+        """ALTER TABLE intraday_recommendations ADD COLUMN IF NOT EXISTS parent_recommendation_id BIGINT REFERENCES intraday_recommendations(id)""",
 
         """
         CREATE UNIQUE INDEX IF NOT EXISTS
@@ -520,14 +522,16 @@ def save_intraday_recommendations(
             lowest_price,
             last_price,
             signal_reasons,
-            signal_context
+            signal_context,
+            event_type,
+            parent_recommendation_id
         )
         VALUES (
             %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s,
             %s, %s, %s, %s,
             %s, %s, %s,
-            %s, %s::jsonb
+            %s, %s::jsonb, %s, %s
         )
         ON CONFLICT (
             account_scope,
@@ -558,7 +562,7 @@ def save_intraday_recommendations(
                 )
                 cur.execute(
                     """
-                    SELECT id, signal, status, signal_at
+                    SELECT id, signal, status, signal_at, event_type
                     FROM intraday_recommendations
                     WHERE account_scope = %s
                       AND session_date = %s
@@ -569,18 +573,19 @@ def save_intraday_recommendations(
                     (account_scope, item["session_date"], item["symbol"]),
                 )
                 prior = cur.fetchone()
+                event_type = "ENTRY"
+                parent_recommendation_id = None
                 if prior:
-                    if (
-                        prior.get("signal") == item["signal"]
-                        and prior.get("signal_at") == item["signal_at"]
-                    ):
+                    if prior.get("signal") == item["signal"] and prior.get("signal_at") == item["signal_at"]:
                         duplicates += 1
                         recommendation_ids.append(int(prior["id"]))
+                        continue
+                    if prior.get("signal") == "BUY" and item["signal"] == "STRONG BUY" and prior.get("event_type", "ENTRY") == "ENTRY":
+                        event_type = "PROMOTION"
+                        parent_recommendation_id = int(prior["id"])
                     else:
-                        # Do not return the prior ID: downstream delivery
-                        # must not resend a card for a suppressed re-entry.
                         suppressed += 1
-                    continue
+                        continue
 
                 cur.execute(
                     sql,
@@ -604,6 +609,8 @@ def save_intraday_recommendations(
                         observed_price,
                         item["signal_reasons"],
                         item["signal_context"],
+                        event_type,
+                        parent_recommendation_id,
                     ),
                 )
 
@@ -739,6 +746,7 @@ def get_intraday_recommendations(
     status=None,
     session_date=None,
     limit=100,
+    event_type=None,
 ):
     """
     Retrieve recommendations for the current account scope.
@@ -775,6 +783,11 @@ def get_intraday_recommendations(
         if not isinstance(session_date, date):
             raise ValueError("Invalid session date")
 
+    if event_type is not None:
+        event_type = str(event_type).strip().upper()
+        if event_type not in ("ENTRY", "PROMOTION"):
+            raise ValueError("Invalid event type filter")
+
     if (
         isinstance(limit, bool)
         or not isinstance(limit, int)
@@ -800,6 +813,10 @@ def get_intraday_recommendations(
     if session_date is not None:
         conditions.append("session_date = %s")
         params.append(session_date)
+
+    if event_type is not None:
+        conditions.append("event_type = %s")
+        params.append(event_type)
 
     params.append(limit)
 
@@ -838,7 +855,7 @@ def get_intraday_recommendation_summary(session_date=None):
     sql = """
         SELECT signal, status, risk_approved, COUNT(*) AS total
         FROM intraday_recommendations
-        WHERE account_scope = %s AND session_date = %s
+        WHERE account_scope = %s AND session_date = %s AND event_type = 'ENTRY'
         GROUP BY signal, status, risk_approved
         ORDER BY signal, status, risk_approved
     """
@@ -958,6 +975,7 @@ def update_intraday_recommendation_outcomes(
     active_rows = get_intraday_recommendations(
         status="ACTIVE",
         limit=1000,
+        event_type="ENTRY",
     )
 
     updated = {"TARGET_HIT": 0, "STOP_HIT": 0, "EXPIRED": 0, "observed": 0, "gap_stop_fills": 0}
@@ -1115,7 +1133,7 @@ def get_intraday_recommendation_rolling_summary(
         WITH recent_sessions AS (
             SELECT DISTINCT session_date
             FROM intraday_recommendations
-            WHERE account_scope = %s AND session_date <= %s
+            WHERE account_scope = %s AND session_date <= %s AND event_type = 'ENTRY'
             ORDER BY session_date DESC
             LIMIT %s
         ),
@@ -1130,7 +1148,7 @@ def get_intraday_recommendation_rolling_summary(
         FROM intraday_recommendations r
         INNER JOIN recent_sessions s ON s.session_date = r.session_date
         CROSS JOIN session_meta m
-        WHERE r.account_scope = %s
+        WHERE r.account_scope = %s AND r.event_type = 'ENTRY'
         GROUP BY r.signal, r.status, r.risk_approved,
                  m.from_date, m.to_date, m.sessions_count
     """
