@@ -2126,8 +2126,9 @@ def _recommendation_details_text(session_date, report_time=None):
         event_type="ENTRY",
     )
     lines = [
-        "📋 RECOMMENDATION DETAILS",
+        "📋 CORE INTRADAY RECOMMENDATION DETAILS",
         "━━━━━━━━━━━━━━━━━━━━",
+        "Source: risk-approved core Intraday ledger (ODR is reported separately).",
     ]
     if not rows:
         lines.append("No BUY / STRONG BUY recommendations recorded.")
@@ -2626,6 +2627,45 @@ def _archive_intraday_report(report_type, session_date, recommendations, summary
     return photo, report_id, archived
 
 
+def _odr_recommendation_details_text(odr_rows):
+    """Format ODR outcomes from their independent ledger and immutable signal snapshots."""
+    rows = [row for row in (odr_rows or []) if isinstance(row, dict) and row.get("entry_price") is not None and row.get("target_price") is not None and row.get("stop_loss") is not None]
+    lines = [
+        "📋 ODR RECOMMENDATION DETAILS — INDEPENDENT LEDGER",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"Confirmed ODR setups with valid levels: {len(rows)}",
+        f"Telegram alerts confirmed sent: {sum(bool(row.get('alert_sent_at')) for row in rows)}",
+        "ODR outcomes are not included in core risk-approved Intraday performance.",
+        "",
+    ]
+    status_labels = {"TARGET_HIT": "🎯 TARGET HIT", "STOP_HIT": "🛑 STOP HIT", "CONFIRMED": "🟡 ACTIVE / UNRESOLVED", "EXPIRED": "⌛ EXPIRED", "WATCH": "INTERNAL WATCH — NOT A USER ALERT"}
+    for row in sorted(rows, key=lambda item: _report_timestamp(item.get("signal_at")) or _report_timestamp(item.get("observed_at")) or datetime.min.replace(tzinfo=NEW_YORK)):
+        symbol = str(row.get("symbol") or "N/A").strip().upper()
+        status = str(row.get("status") or "N/A").strip().upper()
+        snapshot = row.get("signal_metrics")
+        if isinstance(snapshot, str):
+            try: snapshot = json.loads(snapshot)
+            except (TypeError, ValueError): snapshot = {}
+        snapshot = snapshot if isinstance(snapshot, dict) else {}
+        signal = odr_user_alert_signal({**snapshot, "status": "CONFIRMED"}) or "BUY"
+        signal_at = _report_timestamp(row.get("signal_at"))
+        time_text = signal_at.strftime("%H:%M ET") if signal_at else "N/A"
+        try:
+            realized = float(row.get("realized_return_pct"))
+            return_text = f"{realized:+.3f}%" if math.isfinite(realized) else "N/A"
+        except (TypeError, ValueError, OverflowError): return_text = "N/A"
+        delivery_text = "Telegram: SENT" if row.get("alert_sent_at") is not None else "Telegram: not recorded as sent"
+        lines.extend([
+            f"• {symbol} — ODR {signal}",
+            f"Entry: {_report_number(row.get('entry_price'))} | Target: {_report_number(row.get('target_price'))} | Stop: {_report_number(row.get('stop_loss'))}",
+            f"Signal: {time_text} | Result: {status_labels.get(status, status)} | Recorded return: {return_text}",
+            delivery_text,
+            "",
+        ])
+    if not rows: lines.append("No confirmed ODR setups with complete trade levels recorded.")
+    return lines
+
+
 def send_intraday_opening_report():
     """Send and archive the first-session recommendation set."""
     now = datetime.now(NEW_YORK)
@@ -2668,6 +2708,7 @@ def send_intraday_daily_report():
             and row.get("target_price") is not None
             and row.get("stop_loss") is not None
         ]
+        odr_delivered = sum(row.get("alert_sent_at") is not None for row in odr_rows)
         odr_targets = sum(row.get("status") == "TARGET_HIT" for row in odr_rows)
         odr_stops = sum(row.get("status") == "STOP_HIT" for row in odr_rows)
         odr_active = sum(row.get("status") == "CONFIRMED" for row in odr_rows)
@@ -2677,7 +2718,8 @@ def send_intraday_daily_report():
         message += (
             "\n\n📊 ODR — أداء مستقل"
             "\n━━━━━━━━━━━━━━━━━━━━"
-            f"\nإشارات ODR المؤكدة: {len(odr_rows)}"
+            f"\nإشارات ODR المؤكدة ذات مستويات مكتملة: {len(odr_rows)}"
+            f"\nتنبيهات تيليجرام المرسلة: {odr_delivered}"
             f"\n🎯 الأهداف: {odr_targets} | 🛑 الوقف: {odr_stops}"
             f"\n⌛ النشطة: {odr_active} | المنتهية: {odr_expired}"
             f"\nنسبة النجاح: {odr_rate}"
@@ -2733,6 +2775,7 @@ def send_intraday_daily_report():
     message += "\n\n" + "\n".join(
         _recommendation_details_text(session_date, report_time=now)
     )
+    message += "\n" + "\n".join(_odr_recommendation_details_text(odr_rows))
     message += "\n" + "\n".join(rolling_sections)
 
     photo_sent = False
@@ -2754,6 +2797,16 @@ def send_intraday_daily_report():
             extra={
                 "rolling": rolling_sections,
                 "monitor": monitor_result,
+                "odr_recommendations": odr_rows,
+                "odr_summary": {
+                    "confirmed_with_levels": len(odr_rows),
+                    "telegram_alerts_sent": odr_delivered,
+                    "targets": odr_targets,
+                    "stops": odr_stops,
+                    "active": odr_active,
+                    "expired": odr_expired,
+                    "success_rate_pct": odr_targets / odr_resolved * 100 if odr_resolved else None,
+                },
                 "report_text": message,
             },
         )
