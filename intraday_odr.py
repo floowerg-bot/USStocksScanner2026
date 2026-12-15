@@ -515,6 +515,42 @@ def get_odr_observations(session_date=None, limit=100):
     return [_odr_row_to_dict(row, columns) for row in rows]
 
 
+
+def get_pending_odr_alerts(session_date=None, limit=100):
+    """Return confirmed, unsent ODR alerts from immutable snapshots."""
+    import intraday_state as state
+    session_date = session_date or _ny().date()
+    columns = ("symbol", "signal_metrics")
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT o.symbol, o.signal_metrics
+                   FROM intraday_odr_observations o
+                   WHERE o.account_scope=%s AND o.session_date=%s
+                     AND o.status='CONFIRMED' AND o.alert_sent_at IS NULL
+                     AND o.signal_metrics IS NOT NULL
+                     AND NOT EXISTS (
+                         SELECT 1 FROM intraday_odr_alert_deliveries d
+                         WHERE d.account_scope=o.account_scope
+                           AND d.session_date=o.session_date
+                           AND d.symbol=o.symbol
+                     )
+                   ORDER BY o.signal_at NULLS LAST, o.symbol LIMIT %s""",
+                (state._account_scope(), session_date, int(limit)),
+            )
+            rows = cur.fetchall()
+    pending = []
+    for raw_row in rows:
+        row = _odr_row_to_dict(raw_row, columns)
+        snapshot = row.get("signal_metrics")
+        if not isinstance(snapshot, Mapping):
+            continue
+        alert = dict(snapshot)
+        alert["symbol"] = str(row.get("symbol") or alert.get("symbol") or "").strip().upper()
+        if alert["symbol"]:
+            pending.append(alert)
+    return pending
+
 def monitor_odr_outcomes(now=None):
     import intraday_state as state
     now=_ny(now)
