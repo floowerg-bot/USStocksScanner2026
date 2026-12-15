@@ -24,7 +24,7 @@ PROCESS MODEL:
 
 SCHEDULER:
 - Session baseline: 09:25 New York time
-- BUY entry scans: every minute from 09:30 to 16:00
+- BUY entry scans: every five minutes from 09:30 to 16:00
 - ODR scans: every five minutes, independently
 - Weekdays only
 - No overlapping scans
@@ -3293,10 +3293,10 @@ def health():
         "telegram_webhook_registered": TELEGRAM_WEBHOOK_REGISTERED,
         "telegram_menu_enabled": True,
         "market_timezone": "America/New_York",
-                "buy_scan_interval_minutes": 1,
+                "buy_scan_interval_minutes": 5,
         "odr_scan_interval_minutes": 5,
         "scan_schedule": (
-            "BUY scans: weekdays every minute, 09:30-16:00 New York; "
+            "BUY scans: weekdays every 5 minutes, 09:30-16:00 New York; "
             "ODR scans: weekdays every 5 minutes, 09:30-16:00 New York; "
             "opening report 09:56; daily report 16:15 New York"
         ),
@@ -3394,7 +3394,7 @@ def start_scheduler():
             CronTrigger(
                 day_of_week="mon-fri",
                 hour=9,
-                minute="30-59",
+                minute="30-55/5",
                 timezone=NEW_YORK,
             ),
             kwargs={"source": "automatic"},
@@ -3412,7 +3412,7 @@ def start_scheduler():
             CronTrigger(
                 day_of_week="mon-fri",
                 hour="10-15",
-                minute="*/1",
+                minute="*/5",
                 timezone=NEW_YORK,
             ),
             kwargs={"source": "automatic"},
@@ -3524,7 +3524,7 @@ def start_scheduler():
 
             logger.info(
                 "Intraday scheduler prepared in paused mode: "
-                "BUY scans every minute, ODR every five minutes, "
+                "BUY and ODR scans every five minutes, "
                 "weekdays 09:30-16:00 New York time."
             )
             log_scheduler_jobs(scheduler, logger)
