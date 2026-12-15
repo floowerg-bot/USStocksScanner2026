@@ -2795,7 +2795,7 @@ def main_menu_keyboard(chat_id):
             if is_admin(chat_id) else []
         ) + [
             [
-                {"text": "🌐 العربية"}
+                {"text": "⚙️ Settings"}
             ]
         ]
 
@@ -2821,7 +2821,7 @@ def main_menu_keyboard(chat_id):
             if is_admin(chat_id) else []
         ) + [
             [
-                {"text": "🌐 English"}
+                {"text": "⚙️ الإعدادات"}
             ]
         ]
 
@@ -3106,6 +3106,21 @@ def handle_update(update):
                 sent = False
             if not sent:
                 send_message(chat, "تعذر إرسال الصورة التجريبية. راجع سجلات Render.")
+            return
+
+        if text in ("⚙️ الإعدادات", "⚙️ Settings"):
+            english = language_of(chat) == "en"
+            send_message(
+                chat,
+                "⚙️ Settings — choose your language."
+                if english else "⚙️ الإعدادات — اختر لغة الواجهة.",
+                {
+                    "inline_keyboard": [[
+                        {"text": "🇸🇦 العربية", "callback_data": "lang:ar"},
+                        {"text": "🇬🇧 English", "callback_data": "lang:en"}
+                    ]]
+                }
+            )
             return
 
         if (
