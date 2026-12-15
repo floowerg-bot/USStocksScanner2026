@@ -14,13 +14,14 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.blocking import BlockingScheduler
-from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 from intraday_engine import (
     capture_intraday_session_start,
     get_market_clock,
     is_regular_session,
     scan_watchlist,
+    get_market_session,
 )
 
 
@@ -150,55 +151,52 @@ def run_intraday_scan():
         logger.exception("Intraday scan failed.")
 
 
+_RUNNER_COMPLETED_TASKS = set()
+
+
+def dispatch_runner_session_tasks():
+    """Run standalone runner tasks against official calendar boundaries."""
+    now = datetime.now(NY)
+    try:
+        session = get_market_session(now.date())
+    except Exception:
+        logger.exception("Unable to load Alpaca calendar; runner skipped safely.")
+        return
+    if not session:
+        return
+
+    opened = session["open"]
+    closed = session["close"]
+    elapsed = (now - opened).total_seconds()
+    date_key = now.date().isoformat()
+
+    if -300 <= elapsed < 0:
+        key = (date_key, "baseline")
+        if key not in _RUNNER_COMPLETED_TASKS:
+            result = capture_daily_baseline()
+            if result.get("success"):
+                _RUNNER_COMPLETED_TASKS.add(key)
+        return
+
+    if 0 <= elapsed and now < closed:
+        minute = int(elapsed // 60)
+        key = (date_key, f"scan-{minute}")
+        if minute % 5 == 0 and key not in _RUNNER_COMPLETED_TASKS:
+            run_intraday_scan()
+            _RUNNER_COMPLETED_TASKS.add(key)
+
+
 def create_scheduler():
-    """Create the New York market scheduler."""
-
+    """Create a calendar-driven New York market scheduler."""
     scheduler = BlockingScheduler(timezone=NY)
-
     scheduler.add_job(
-        capture_daily_baseline,
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour=9,
-            minute=25,
-            timezone=NY,
-        ),
-        id="daily_baseline",
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=30,
-    )
-
-    # Initial scans from 09:30 to 09:55.
-    scheduler.add_job(
-        run_intraday_scan,
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour=9,
-            minute="30,35,40,45,50,55",
-            timezone=NY,
-        ),
-        id="opening_scans",
+        dispatch_runner_session_tasks,
+        trigger=IntervalTrigger(minutes=1, timezone=NY),
+        id="dynamic_market_session_dispatcher",
         max_instances=1,
         coalesce=True,
         misfire_grace_time=60,
     )
-
-    # Scans every 5 minutes from 10:00 through 15:55.
-    scheduler.add_job(
-        run_intraday_scan,
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour="10-15",
-            minute="0,5,10,15,20,25,30,35,40,45,50,55",
-            timezone=NY,
-        ),
-        id="regular_scans",
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=60,
-    )
-
     return scheduler
 
 
