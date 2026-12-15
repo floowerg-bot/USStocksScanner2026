@@ -3,6 +3,7 @@ requests
 gunicorn
 yfinance
 pandas
+pandas_market_calendars>=5.0
 lxml
 psycopg[binary]==3.2.12
 APScheduler==3.11.0
