@@ -1387,7 +1387,6 @@ def get_stock_bars(
         if next_page_token == previous_page_token:
             raise ValueError("Alpaca bars pagination token did not advance")
 
-        page_count += 1
         if page_count + 1 >= max_pages:
             logger.info(
                 "Alpaca bars page cap reached symbol=%s timeframe=%s pages=%s",
