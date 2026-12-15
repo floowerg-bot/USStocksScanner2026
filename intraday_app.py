@@ -45,7 +45,7 @@ from PIL import Image, ImageDraw, ImageFont
 import requests
 from flask import Flask, jsonify, request
 from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from intraday_scheduler_monitor import (
     attach_scheduler_observability,
     log_scheduler_jobs,
@@ -68,6 +68,7 @@ from intraday_engine import (
     get_stock_bars,
     remove_unclosed_candle,
     DEFAULT_SYMBOLS,
+    get_market_session,
 )
 from odr_alert_delivery import odr_user_alert_signal
 from intraday_odr import (
@@ -3423,12 +3424,70 @@ def schedule_startup_rollout():
     )
 
 
-def start_scheduler():
+_SESSION_DISPATCH_LOCK = threading.Lock()
+_SESSION_TASKS_COMPLETED = set()
 
+
+def dispatch_market_session_tasks():
+    """Drive all session work from Alpaca's official daily market calendar."""
+    now = datetime.now(NEW_YORK)
+    try:
+        session = get_market_session(now.date())
+    except Exception:
+        logger.exception(
+            "Unable to load official market calendar; session jobs skipped safely."
+        )
+        return
+
+    if not session:
+        logger.info("No official US market session for %s; scheduled work skipped.", now.date())
+        return
+
+    market_open = session["open"]
+    market_close = session["close"]
+    session_key = now.date().isoformat()
+    elapsed_seconds = (now - market_open).total_seconds()
+
+    def run_once(task_name, callback):
+        key = (session_key, task_name)
+        with _SESSION_DISPATCH_LOCK:
+            if key in _SESSION_TASKS_COMPLETED:
+                return
+            callback()
+            _SESSION_TASKS_COMPLETED.add(key)
+            # Keep the in-memory guard bounded to recent sessions.
+            if len(_SESSION_TASKS_COMPLETED) > 20:
+                keep_dates = {session_key, (now - timedelta(days=3)).date().isoformat()}
+                _SESSION_TASKS_COMPLETED.intersection_update(
+                    item for item in _SESSION_TASKS_COMPLETED if item[0] in keep_dates
+                )
+
+    # The baseline remains five minutes before the actual session open.
+    if -5 * 60 <= elapsed_seconds < 0:
+        run_once("baseline", capture_session_baseline)
+        return
+
+    if elapsed_seconds < 0 or now >= market_close:
+        if market_close + timedelta(minutes=15) <= now < market_close + timedelta(minutes=75):
+            run_once("daily_report", send_intraday_daily_report)
+        return
+
+    # Anchor the five-minute cadence to the actual opening bell, not a fixed
+    # wall-clock hour. This also naturally handles early-close sessions.
+    elapsed_minutes = int(elapsed_seconds // 60)
+    if elapsed_minutes % 5 == 0:
+        run_once(f"buy_scan_{elapsed_minutes}", run_intraday_scan)
+        run_once(f"odr_scan_{elapsed_minutes}", lambda: run_odr_scan(source="scheduled"))
+
+    # Preserve the existing opening portrait timing as +26 minutes from open.
+    if 26 <= elapsed_minutes <= 27:
+        run_once("opening_report", send_intraday_opening_report)
+
+
+def start_scheduler():
     global scheduler
 
     with scheduler_lock:
-
         if scheduler is not None and scheduler.running:
             logger.info("Intraday scheduler is already running.")
             return
@@ -3441,170 +3500,26 @@ def start_scheduler():
                 "misfire_grace_time": 120,
             },
         )
-
-        # Log executed, failed, and missed jobs so report/scheduler gaps are diagnosable.
         attach_scheduler_observability(new_scheduler, logger)
-
-        # SESSION BASELINE: 09:25 NEW YORK TIME
-
         new_scheduler.add_job(
-            capture_session_baseline,
-            CronTrigger(
-                day_of_week="mon-fri",
-                hour=9,
-                minute=25,
-                timezone=NEW_YORK,
-            ),
-            id="intraday_session_baseline",
+            dispatch_market_session_tasks,
+            IntervalTrigger(minutes=1, timezone=NEW_YORK),
+            id="intraday_dynamic_market_session_dispatcher",
             replace_existing=True,
             max_instances=1,
             coalesce=True,
             misfire_grace_time=120,
-        )
-
-        # OPENING SCANS: 09:30 TO 09:55
-
-        new_scheduler.add_job(
-            run_intraday_scan,
-            CronTrigger(
-                day_of_week="mon-fri",
-                hour=9,
-                minute="30-55/5",
-                timezone=NEW_YORK,
-            ),
-            kwargs={"source": "automatic"},
-            id="intraday_opening_scan",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=120,
-        )
-
-        # REGULAR SCANS: 10:00 TO 15:55
-
-        new_scheduler.add_job(
-            run_intraday_scan,
-            CronTrigger(
-                day_of_week="mon-fri",
-                hour="10-15",
-                minute="*/5",
-                timezone=NEW_YORK,
-            ),
-            kwargs={"source": "automatic"},
-            id="intraday_regular_scan",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=120,
-        )
-
-                # ODR remains on its original five-minute cadence, independently
-        # from the higher-frequency BUY entry scan.
-        new_scheduler.add_job(
-            run_odr_scan,
-            CronTrigger(
-                day_of_week="mon-fri",
-                hour=9,
-                minute="30-55/5",
-                timezone=NEW_YORK,
-            ),
-            kwargs={"source": "scheduled"},
-            id="intraday_odr_opening_scan",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=120,
-        )
-
-        new_scheduler.add_job(
-            run_odr_scan,
-            CronTrigger(
-                day_of_week="mon-fri",
-                hour="10-15",
-                minute="*/5",
-                timezone=NEW_YORK,
-            ),
-            kwargs={"source": "scheduled"},
-            id="intraday_odr_regular_scan",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=120,
-        )
-
-        new_scheduler.add_job(
-            run_odr_scan,
-            CronTrigger(
-                day_of_week="mon-fri",
-                hour=16,
-                minute=0,
-                timezone=NEW_YORK,
-            ),
-            kwargs={"source": "scheduled"},
-            id="intraday_odr_final_scan",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=120,
-        )
-
-        # FINAL SCAN: 16:00
-
-        new_scheduler.add_job(
-            run_intraday_scan,
-            CronTrigger(
-                day_of_week="mon-fri",
-                hour=16,
-                minute=0,
-                timezone=NEW_YORK,
-            ),
-            kwargs={"source": "automatic"},
-            id="intraday_final_scan",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=120,
-        )
-
-        # OPENING PORTRAIT REPORT: after the 09:55 opening scan
-        new_scheduler.add_job(
-            send_intraday_opening_report,
-            CronTrigger(day_of_week="mon-fri", hour=9, minute=56, timezone=NEW_YORK),
-            id="intraday_opening_portrait_report",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=180,
-        )
-
-        # DAILY OUTCOME REPORT: 16:15 NEW YORK TIME
-        new_scheduler.add_job(
-            send_intraday_daily_report,
-            CronTrigger(
-                day_of_week="mon-fri",
-                hour=16,
-                minute=15,
-                timezone=NEW_YORK,
-            ),
-            id="intraday_daily_performance_report",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=300,
         )
 
         try:
             new_scheduler.start(paused=True)
             scheduler = new_scheduler
-
             logger.info(
-                "Intraday scheduler prepared in paused mode: "
-                "BUY and ODR scans every five minutes, "
-                "weekdays 09:30-16:00 New York time."
+                "Intraday dynamic market-calendar scheduler prepared: "
+                "calendar-driven baseline, BUY/ODR scans, opening and closing reports."
             )
             log_scheduler_jobs(scheduler, logger)
             schedule_startup_rollout()
-
         except Exception:
             logger.exception("Failed to start Intraday scheduler.")
             raise
