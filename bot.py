@@ -18,7 +18,7 @@ import pandas as pd
 import pandas_market_calendars as mcal
 import yfinance as yf
 from market_data import download_history
-from swing_intraday_monitor import evaluate_intraday_bars
+from swing_intraday_monitor import evaluate_intraday_bars_with_change
 import psycopg
 
 from psycopg.types.json import Jsonb
@@ -3719,7 +3719,9 @@ def monitor_active_recommendations_intraday():
                 )
                 continue
 
-            updated_record, event = evaluate_intraday_bars(record, bars, now)
+            updated_record, event, watermark_changed = evaluate_intraday_bars_with_change(
+                record, bars, now
+            )
             if event:
                 messages = {
                     "TARGET_HIT": (
@@ -3758,7 +3760,7 @@ def monitor_active_recommendations_intraday():
                 updated += 1
                 logger.info("Intraday lifecycle closed %s as %s", symbol, event)
             else:
-                if updated_record.get("last_intraday_bar_at") != record.get("last_intraday_bar_at"):
+                if watermark_changed:
                     if not save_recommendation(updated_record):
                         failed += 1
                         continue

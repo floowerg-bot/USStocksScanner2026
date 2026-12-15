@@ -3,6 +3,15 @@ name: Swing Production Checks
 on:
   push:
     branches: [swing-production]
+  pull_request:
+    branches: [swing-production]
+    paths:
+      - 'bot.py'
+      - 'test_bot_production.py'
+      - 'market_data.py'
+      - 'recommendations.py'
+      - 'requirements.txt'
+      - '.github/workflows/swing-production-checks.yml'
   workflow_dispatch:
 
 jobs:

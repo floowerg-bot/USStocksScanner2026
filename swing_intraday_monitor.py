@@ -69,3 +69,11 @@ def evaluate_intraday_bars(record, bars, now):
         break
 
     return record, event
+
+
+def evaluate_intraday_bars_with_change(record, bars, now):
+    """Evaluate bars and report watermark changes despite in-place record mutation."""
+    previous_bar_at = record.get("last_intraday_bar_at")
+    updated_record, event = evaluate_intraday_bars(record, bars, now)
+    watermark_changed = updated_record.get("last_intraday_bar_at") != previous_bar_at
+    return updated_record, event, watermark_changed

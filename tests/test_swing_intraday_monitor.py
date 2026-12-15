@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timezone, timedelta
 
-from swing_intraday_monitor import evaluate_intraday_bars
+from swing_intraday_monitor import evaluate_intraday_bars, evaluate_intraday_bars_with_change
 
 
 class IntradayLifecycleTests(unittest.TestCase):
@@ -52,6 +52,31 @@ class IntradayLifecycleTests(unittest.TestCase):
         )
         self.assertIsNone(event)
         self.assertEqual(result["status"], "ACTIVE")
+
+    def test_watermark_change_is_detected_after_in_place_mutation(self):
+        record = self.record.copy()
+        bar = self.bar(5, 102.0, 99.0, 101.0)
+
+        updated, event, watermark_changed = evaluate_intraday_bars_with_change(
+            record, [bar], self.now
+        )
+
+        self.assertIsNone(event)
+        self.assertTrue(watermark_changed)
+        self.assertEqual(updated["last_intraday_bar_at"], bar[0].isoformat())
+
+    def test_replayed_bar_does_not_report_a_watermark_change(self):
+        record = self.record.copy()
+        bar = self.bar(5, 102.0, 99.0, 101.0)
+        record["last_intraday_bar_at"] = bar[0].isoformat()
+
+        updated, event, watermark_changed = evaluate_intraday_bars_with_change(
+            record, [bar], self.now
+        )
+
+        self.assertIsNone(event)
+        self.assertFalse(watermark_changed)
+        self.assertEqual(updated["last_intraday_bar_at"], bar[0].isoformat())
 
     def test_invalid_levels_fail_closed(self):
         record = self.record.copy()

@@ -981,5 +981,46 @@ class ProductionScannerTests(unittest.TestCase):
             bot.watch_schedule.update(original)
 
 
+    def test_intraday_monitor_persists_watermark_after_in_place_evaluation(self):
+        now = pd.Timestamp.now(tz=bot.NY)
+        bar_time = now - pd.Timedelta(minutes=2)
+        record = {
+            "id": "watermark-test",
+            "symbol": "AAPL",
+            "status": "ACTIVE",
+            "created_at": (bar_time - pd.Timedelta(days=1)).isoformat(),
+            "entry_price": 100.0,
+            "target_price": 110.0,
+            "stop_price": 95.0,
+            "alert_flags": {},
+        }
+        frame = pd.DataFrame({
+            "Close": [100.5],
+            "High": [101.0],
+            "Low": [100.0],
+            "Volume": [1000],
+        }, index=pd.DatetimeIndex([bar_time]))
+
+        def mutating_evaluator(item, bars, scan_now):
+            item["last_intraday_bar_at"] = bars[-1][0].isoformat()
+            return item, None, True
+
+        with (
+            patch.object(bot, "load_recommendations", return_value=[record]),
+            patch.object(bot, "download_history", return_value=frame),
+            patch.object(bot, "normalize_data", side_effect=lambda value: value),
+            patch.object(bot, "evaluate_intraday_bars_with_change", side_effect=mutating_evaluator),
+            patch.object(bot, "save_recommendation", return_value=record) as save,
+            patch.object(bot, "sync_virtual_positions"),
+        ):
+            self.assertTrue(bot.monitor_active_recommendations_intraday())
+
+        save.assert_called_once()
+        self.assertEqual(
+            save.call_args.args[0]["last_intraday_bar_at"],
+            bar_time.isoformat(),
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
