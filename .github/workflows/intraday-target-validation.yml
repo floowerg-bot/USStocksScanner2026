@@ -1,0 +1,54 @@
+name: Intraday Structural Target Historical Validation
+
+on:
+  push:
+    branches:
+      - research/intraday-dynamic-target-validation
+    paths:
+      - "research/compare_intraday_targets.py"
+      - "research/intraday_signal_quality.py"
+      - ".github/workflows/intraday-target-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  historical-target-comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ALPACA_DATA_FEED: iex
+      BACKTEST_MONTHS: "6"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-test.txt
+      - name: Validate syntax
+        run: python -m py_compile intraday_backtest.py research/compare_intraday_targets.py research/intraday_signal_quality.py test_research_structural_targets.py
+      - name: Run research target unit tests
+        run: python -m unittest -v test_research_structural_targets.py
+      - name: Run six-month 30-symbol target comparison
+        run: python research/compare_intraday_targets.py
+      - name: Run six-month signal quality filter study
+        run: python research/intraday_signal_quality.py
+      - name: Upload comparison report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: intraday-structural-target-validation
+          path: |
+            target_validation_report.json
+            target_validation_legacy.csv
+            target_validation_dynamic.csv
+            signal_quality_report.json
+          if-no-files-found: warn
+          retention-days: 30
