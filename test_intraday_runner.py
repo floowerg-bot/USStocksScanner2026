@@ -359,7 +359,7 @@ class TestSchedulerConfiguration(unittest.TestCase):
             timezone=NY
         )
 
-    @patch("intraday_runner.CronTrigger")
+    @patch("intraday_runner.IntervalTrigger")
     @patch("intraday_runner.BlockingScheduler")
     def test_scheduler_registers_one_dynamic_dispatcher_job(
         self,
@@ -376,7 +376,7 @@ class TestSchedulerConfiguration(unittest.TestCase):
             1,
         )
 
-    @patch("intraday_runner.CronTrigger")
+    @patch("intraday_runner.IntervalTrigger")
     @patch("intraday_runner.BlockingScheduler")
     def test_scheduler_job_ids(
         self,
@@ -400,7 +400,7 @@ class TestSchedulerConfiguration(unittest.TestCase):
             ],
         )
 
-    @patch("intraday_runner.CronTrigger")
+    @patch("intraday_runner.IntervalTrigger")
     @patch("intraday_runner.BlockingScheduler")
     def test_all_jobs_are_single_instance(
         self,
