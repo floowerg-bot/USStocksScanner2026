@@ -3456,7 +3456,10 @@ def dispatch_market_session_tasks():
         with _SESSION_DISPATCH_LOCK:
             if key in _SESSION_TASKS_COMPLETED:
                 return
-            callback()
+            result = callback()
+            if isinstance(result, dict) and result.get("success") is False:
+                logger.warning("Session task %s did not succeed; it will retry on the next dispatcher tick.", task_name)
+                return
             _SESSION_TASKS_COMPLETED.add(key)
             # Keep the in-memory guard bounded to recent sessions.
             if len(_SESSION_TASKS_COMPLETED) > 20:
