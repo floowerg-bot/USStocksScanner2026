@@ -3974,11 +3974,22 @@ def home():
 @app.route("/status", methods=["GET"])
 def health_status():
     try:
+        current_session = get_nyse_market_session(datetime.now(NY).date())
+        session_status = (
+            {
+                "date": current_session["date"],
+                "open": current_session["open"].isoformat(),
+                "close": current_session["close"].isoformat(),
+                "source": current_session["source"],
+            }
+            if current_session else None
+        )
         return {
             "ok": True,
             "version": "V10",
             "market_calendar_source": "NYSE exchange calendar",
             "dynamic_market_schedule": True,
+            "market_session": session_status,
             "database": (
                 "configured"
                 if os.getenv("DATABASE_URL")
