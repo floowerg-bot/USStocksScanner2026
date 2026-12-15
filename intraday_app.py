@@ -138,6 +138,7 @@ ODR_BACKTEST_LOCK = threading.Lock()
 ODR_BACKTEST_JOBS = {}
 TWELVE_DATA_IBM_TEST_LOCK = threading.Lock()
 
+# Gunicorn preload_app=False is required: this scheduler and its migration gate are process-local.
 scheduler = None
 scheduler_lock = threading.Lock()
 
