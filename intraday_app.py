@@ -414,6 +414,52 @@ def format_intraday_recommendation_history(limit=12):
     return "\n".join(lines)
 
 
+def format_symbol_recommendation_history(symbol, limit=3):
+    """Return recent ENTRY history for one symbol without counting promotions as trades."""
+    symbol = str(symbol or "").strip().upper()
+    if not symbol:
+        return "📚 السجل السابق: رمز غير صالح."
+
+    rows = get_intraday_recommendations(
+        limit=1000,
+        event_type="ENTRY",
+    )
+    matches = [
+        row for row in rows
+        if str(row.get("symbol") or "").strip().upper() == symbol
+    ][:max(1, min(int(limit), 5))]
+
+    if not matches:
+        return "📚 السجل السابق: لا توجد توصيات محفوظة لهذا السهم."
+
+    labels = {
+        "ACTIVE": "نشطة",
+        "TARGET_HIT": "حققت الهدف",
+        "STOP_HIT": "وصلت إلى وقف الخسارة",
+        "EXPIRED": "منتهية",
+    }
+    lines = ["📚 آخر التوصيات المسجلة لهذا السهم:"]
+    for row in matches:
+        stamp = row.get("signal_at")
+        if hasattr(stamp, "astimezone"):
+            stamp = stamp.astimezone(NEW_YORK).strftime("%Y-%m-%d %H:%M")
+        elif isinstance(stamp, str):
+            try:
+                stamp = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(NEW_YORK).strftime("%Y-%m-%d %H:%M")
+            except ValueError:
+                stamp = "وقت غير متاح"
+        else:
+            stamp = "وقت غير متاح"
+        risk = "مجازة" if row.get("risk_approved") is True else "غير مجازة"
+        status = labels.get(str(row.get("status") or "").upper(), "غير محددة")
+        lines.append(
+            f"• {str(row.get('signal') or 'N/A').upper()} | {stamp} | "
+            f"{status} | بوابة المخاطر: {risk}"
+        )
+    lines.append("هذه سجلات سابقة وليست توصية جديدة.")
+    return "\n".join(lines)
+
+
 def handle_telegram_message(message):
     """Handle an incoming Telegram message safely."""
 
@@ -849,6 +895,8 @@ def handle_telegram_message(message):
                     "🔎 INTRADAY STOCK ANALYSIS\n"
                     "━━━━━━━━━━━━━━━━\n"
                     + format_stock_card(item)
+                    + "\n\n"
+                    + format_symbol_recommendation_history(requested_ticker)
                     + "\n\n🔒 تحليل فقط — READ_ONLY. لا يتم إرسال أوامر تداول."
                     + "\nAnalysis only — no trading orders are submitted."
                 )
