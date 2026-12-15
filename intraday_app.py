@@ -782,14 +782,23 @@ def handle_telegram_message(message):
 
     if action:
         if action == "settings":
+            english = get_chat_language(chat_id) == "en"
             try:
                 default_show = str(chat_id) != str(TELEGRAM_OWNER_ID)
                 pref = get_preferences(chat_id, default_show_indicators=default_show)
-                mode = "مختصر" if not pref["show_indicators"] else "كامل"
-                response_text = f"⚙️ إعدادات العرض: {mode}\n/alerts compact — إخفاء المؤشرات\n/alerts full — إظهار المؤشرات\n/details MSFT — التحليل الكامل"
+                mode = ("Full" if pref["show_indicators"] else "Compact") if english else ("كامل" if pref["show_indicators"] else "مختصر")
+                response_text = (
+                    f"⚙️ Settings\\nDisplay: {mode}\\n/alerts compact — hide indicators\\n/alerts full — show indicators\\n/details MSFT — full analysis\\n\\nChoose interface language:"
+                    if english else
+                    f"⚙️ الإعدادات\\nالعرض: {mode}\\n/alerts compact — إخفاء المؤشرات\\n/alerts full — إظهار المؤشرات\\n/details MSFT — التحليل الكامل\\n\\nاختر لغة الواجهة:"
+                )
             except Exception:
-                response_text = "تعذر قراءة إعدادات العرض حالياً."
-            send_telegram_message(response_text, chat_id=chat_id, reply_markup=telegram_main_keyboard())
+                response_text = "Could not read settings." if english else "تعذر قراءة الإعدادات حالياً."
+            language_keyboard = {"inline_keyboard": [[
+                {"text": "🇸🇦 العربية", "callback_data": "lang:ar"},
+                {"text": "🇬🇧 English", "callback_data": "lang:en"},
+            ]]}
+            send_telegram_message(response_text, chat_id=chat_id, reply_markup=language_keyboard)
             return
         if action == "analyze":
             send_telegram_message(
@@ -865,14 +874,52 @@ def handle_telegram_message(message):
     )
 
 
+def handle_telegram_callback(callback_query):
+    """Persist the selected interface language and refresh the menu."""
+    if not isinstance(callback_query, dict):
+        return
+    callback_id = callback_query.get("id")
+    message = callback_query.get("message") or {}
+    chat_id = (message.get("chat") or {}).get("id")
+    data = callback_query.get("data", "")
+    if chat_id is None or data not in ("lang:ar", "lang:en"):
+        return
+    language = data.split(":", 1)[1]
+    try:
+        set_language(chat_id, language)
+        confirmation = "Language updated." if language == "en" else "تم تغيير اللغة."
+        send_telegram_message(
+            confirmation + "\\n\\n" + main_menu_message(chat_id),
+            chat_id=chat_id,
+            reply_markup=telegram_main_keyboard(chat_id),
+        )
+    except Exception:
+        logger.exception("Unable to persist Telegram language preference.")
+        failure = "Could not save language." if language == "en" else "تعذر حفظ اللغة."
+        send_telegram_message(failure, chat_id=chat_id)
+    if callback_id and TELEGRAM_BOT_TOKEN:
+        try:
+            requests.post(
+                f"{TELEGRAM_API}/answerCallbackQuery",
+                json={"callback_query_id": callback_id},
+                timeout=10,
+            )
+        except Exception:
+            logger.exception("Unable to acknowledge Telegram language callback.")
+
+
 def handle_telegram_update(update):
     """Process supported Telegram update types."""
 
     if not isinstance(update, dict):
         return
 
-    message = update.get("message")
+    callback_query = update.get("callback_query")
+    if isinstance(callback_query, dict):
+        handle_telegram_callback(callback_query)
+        return
 
+    message = update.get("message")
     if isinstance(message, dict):
         handle_telegram_message(message)
 
