@@ -19,6 +19,9 @@ Adds:
 - Existing BUY / STRONG BUY recommendation persistence
 - Telegram connection test endpoint
 
+PROCESS MODEL:
+- Gunicorn preload_app must remain disabled; the scheduler and migration warm-up are process-local.
+
 SCHEDULER:
 - Session baseline: 09:25 New York time
 - BUY entry scans: every minute from 09:30 to 16:00
@@ -135,6 +138,7 @@ ODR_BACKTEST_LOCK = threading.Lock()
 ODR_BACKTEST_JOBS = {}
 TWELVE_DATA_IBM_TEST_LOCK = threading.Lock()
 
+# Gunicorn preload_app=False is required: this scheduler and its migration gate are process-local.
 scheduler = None
 scheduler_lock = threading.Lock()
 
