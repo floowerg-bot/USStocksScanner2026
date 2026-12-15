@@ -52,8 +52,10 @@ def initialize_alert_controls():
         """CREATE TABLE IF NOT EXISTS intraday_telegram_preferences (
             chat_id TEXT PRIMARY KEY,
             show_indicators BOOLEAN NOT NULL DEFAULT TRUE,
+            language TEXT NOT NULL DEFAULT 'ar' CHECK (language IN ('ar', 'en')),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""",
+        "ALTER TABLE intraday_telegram_preferences ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'ar'",
         """CREATE TABLE IF NOT EXISTS intraday_telegram_alert_state (
             chat_id TEXT NOT NULL,
             symbol TEXT NOT NULL,
@@ -69,20 +71,23 @@ def initialize_alert_controls():
         with conn.cursor() as cur:
             for sql in statements:
                 cur.execute(sql)
-    return {"success": True, "tables": 2}
+    return {"success": True, "tables": 2, "language_preference": True}
 
 
 def get_preferences(chat_id, default_show_indicators=True):
     with state._connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT show_indicators FROM intraday_telegram_preferences WHERE chat_id=%s",
+                "SELECT show_indicators, language FROM intraday_telegram_preferences WHERE chat_id=%s",
                 (str(chat_id),),
             )
             row = cur.fetchone()
     if row is None:
-        return {"show_indicators": bool(default_show_indicators)}
-    return {"show_indicators": bool(row["show_indicators"])}
+        return {"show_indicators": bool(default_show_indicators), "language": "ar"}
+    return {
+        "show_indicators": bool(row["show_indicators"]),
+        "language": row.get("language", "ar") or "ar",
+    }
 
 
 def set_show_indicators(chat_id, enabled):
@@ -100,6 +105,22 @@ def set_show_indicators(chat_id, enabled):
             )
     return {"saved": True, "show_indicators": enabled}
 
+
+def set_language(chat_id, language):
+    language = str(language or "").strip().lower()
+    if language not in ("ar", "en"):
+        raise ValueError("language must be 'ar' or 'en'")
+    with state._connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO intraday_telegram_preferences(chat_id, language)
+                   VALUES (%s, %s)
+                   ON CONFLICT(chat_id) DO UPDATE SET
+                     language=EXCLUDED.language,
+                     updated_at=NOW()""",
+                (str(chat_id), language),
+            )
+    return {"saved": True, "language": language}
 
 def should_emit_alert(previous, signal, now, rearm_minutes=15):
     """Pure state transition rule used by durable Telegram de-duplication."""
