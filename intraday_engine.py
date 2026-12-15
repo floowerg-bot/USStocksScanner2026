@@ -1259,7 +1259,9 @@ def _clock_datetime(value):
     if parsed.tzinfo is None:
         parsed = parsed.tz_localize("UTC")
 
-    return parsed.to_pydatetime().astimezone(NY)
+    # Alpaca timestamps may carry nanoseconds; Python datetime supports microseconds.
+    # Floor explicitly to avoid emitting a Pandas precision-loss warning per symbol.
+    return parsed.floor("us").to_pydatetime().astimezone(NY)
 
 
 def is_regular_market_open(market_clock=None):
