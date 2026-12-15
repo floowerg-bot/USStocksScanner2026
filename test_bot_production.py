@@ -830,8 +830,8 @@ class ProductionScannerTests(unittest.TestCase):
             self.assertFalse(bot.remove_admin("admin-1"))
         self.assertEqual(admins, ["admin-1", "admin-2"])
 
-    def test_language_callback_rolls_back_when_persistence_fails(self):
-        languages = {"chat-1": "ar"}
+    def test_legacy_language_callback_keeps_arabic_without_persisting(self):
+        languages = {"chat-1": "en"}
         callback = {
             "id": "language-test",
             "message": {"chat": {"id": "chat-1"}},
@@ -839,16 +839,17 @@ class ProductionScannerTests(unittest.TestCase):
         }
         with (
             patch.object(bot, "user_languages", languages),
-            patch.object(bot, "save_json", return_value=False),
+            patch.object(bot, "save_json") as save,
             patch.object(bot, "answer_callback") as answer,
             patch.object(bot, "show_main_menu") as menu,
         ):
             bot.handle_callback(callback)
-        self.assertEqual(languages, {"chat-1": "ar"})
+        self.assertEqual(languages, {"chat-1": "en"})
+        save.assert_not_called()
         answer.assert_called_once_with(
-            "language-test", "Could not save language; try again"
+            "language-test", "تم إلغاء تغيير اللغة؛ الواجهة بالعربية."
         )
-        menu.assert_not_called()
+        menu.assert_called_once_with("chat-1")
 
     def test_daily_report_does_not_mark_delivered_when_only_photo_succeeds(self):
         original_schedule = bot.watch_schedule.copy()
