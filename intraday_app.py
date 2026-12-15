@@ -23,10 +23,10 @@ PROCESS MODEL:
 - Gunicorn preload_app must remain disabled; the scheduler and migration warm-up are process-local.
 
 SCHEDULER:
-- Session baseline: 09:25 New York time
-- BUY entry scans: every five minutes from 09:30 to 16:00
-- ODR scans: every five minutes, independently
-- Weekdays only
+- Session boundaries and early closes: Alpaca market calendar
+- Session baseline: five minutes before the official open
+- BUY and ODR scans: every five minutes from the official open until close
+- Opening and closing reports: relative to the official session
 - No overlapping scans
 - Missed jobs are not accumulated
 """
@@ -3369,12 +3369,14 @@ def health():
         "telegram_webhook_registered": TELEGRAM_WEBHOOK_REGISTERED,
         "telegram_menu_enabled": True,
         "market_timezone": "America/New_York",
-                "buy_scan_interval_minutes": 5,
+        "buy_scan_interval_minutes": 5,
         "odr_scan_interval_minutes": 5,
+        "market_calendar_source": "Alpaca /v2/calendar",
+        "dynamic_market_schedule": True,
         "scan_schedule": (
-            "BUY scans: weekdays every 5 minutes, 09:30-16:00 New York; "
-            "ODR scans: weekdays every 5 minutes, 09:30-16:00 New York; "
-            "opening report 09:56; daily report 16:15 New York"
+            "BUY/ODR scans every 5 minutes within official Alpaca session; "
+            "baseline 5 minutes before open; opening report +26 minutes; "
+            "daily report +15 minutes after actual close"
         ),
         "event_migration_ready": EVENT_MIGRATION_READY,
     })
