@@ -8,6 +8,7 @@ import unittest
 from datetime import datetime, timezone
 
 import pandas as pd
+from unittest.mock import patch
 
 import intraday_engine as engine
 import intraday_signals as signals
@@ -15,6 +16,18 @@ import intraday_signals as signals
 
 class TestOpeningSessionEntryTiming(unittest.TestCase):
     def setUp(self):
+        self.calendar_patch = patch.object(
+            engine,
+            "get_market_session",
+            return_value={
+                "date": "2026-12-08",
+                "open": datetime(2026, 12, 8, 9, 30, tzinfo=engine.NY),
+                "close": datetime(2026, 12, 8, 16, 0, tzinfo=engine.NY),
+                "source": "test_calendar",
+            },
+        )
+        self.calendar_patch.start()
+        self.addCleanup(self.calendar_patch.stop)
         self.now = datetime(2026, 12, 8, 14, 35, 5, tzinfo=timezone.utc)
         self.one_minute = pd.DataFrame(
             {"Close": [100.0]},
