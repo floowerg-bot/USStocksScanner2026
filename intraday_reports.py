@@ -34,6 +34,10 @@ def _is_opening(row):
     return bool(stamp and stamp.time().replace(tzinfo=None) <= OPENING_CUTOFF)
 
 def _performance(row):
+    # Risk-blocked signals are diagnostic candidates, not eligible strategy
+    # performance. Keep their card/status visible but never show a P&L figure.
+    if "risk_approved" in row and row.get("risk_approved") is not True:
+        return None
     status = str(row.get("status") or "ACTIVE").upper()
     entry = _num(row.get("entry_price"))
     if entry is None or entry <= 0: return None
