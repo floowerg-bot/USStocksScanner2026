@@ -1,5 +1,6 @@
 import unittest
 
+import odr_alert_delivery as odr_delivery
 from odr_alert_delivery import odr_user_alert_signal
 from intraday_odr import format_odr_alert, get_pending_odr_alerts
 
@@ -218,7 +219,28 @@ class ODRUserAlertSignalTests(unittest.TestCase):
 
 
 
+
+
+class ODRUserAlertReleaseGateTests(unittest.TestCase):
+    def test_user_alerts_remain_disabled_until_strategy_release_gate_passes(self):
+        self.assertFalse(odr_delivery.ODR_USER_ALERTS_ENABLED)
+
 class ODRDeliveryPipelineTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        self._alert_gate = patch.object(odr_delivery, "ODR_USER_ALERTS_ENABLED", True)
+        self._alert_gate.start()
+        self.addCleanup(self._alert_gate.stop)
+
+    def test_release_gate_suppresses_valid_confirmed_setup(self):
+        from unittest.mock import patch
+        with patch.object(odr_delivery, "ODR_USER_ALERTS_ENABLED", False):
+            result, calls, logger = self._run()
+        self.assertEqual(result["state"], "SUPPRESSED")
+        self.assertEqual(calls, [])
+        logger.warning.assert_called_once()
+        self.assertIn("release_gate_closed", logger.warning.call_args[0][0])
+
     def _run(self, alert=None, *, claim_ok=True, send_ok=True, claim_error=None, send_error=None, finalize=True, record=None):
         from unittest.mock import Mock
         from datetime import date
