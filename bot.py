@@ -608,25 +608,45 @@ def telegram_request(method, payload):
     if not TELEGRAM_TOKEN:
         return None
 
-    try:
-        response = requests.post(
-            f"{TELEGRAM_API}/{method}",
-            json=payload,
-            timeout=25
-        )
+    # Retry only when the TCP connection was never established. Retrying
+    # timeouts or HTTP errors could duplicate a message already accepted by
+    # Telegram, so those remain single-attempt failures.
+    for attempt in range(3):
+        try:
+            response = requests.post(
+                f"{TELEGRAM_API}/{method}",
+                json=payload,
+                timeout=25
+            )
 
-        response.raise_for_status()
+            response.raise_for_status()
 
-        result = response.json()
+            result = response.json()
 
-        if not result.get("ok"):
-            logger.error("Telegram API error: %s", result)
+            if not result.get("ok"):
+                logger.error("Telegram API error: %s", result)
 
-        return result
+            return result
 
-    except Exception:
-        logger.exception("Telegram request failed")
-        return None
+        except requests.exceptions.ConnectionError as error:
+            network_unreachable = "[Errno 101] Network is unreachable" in str(error)
+            if network_unreachable and attempt < 2:
+                delay = attempt + 1
+                logger.warning(
+                    "Telegram connection unavailable before send; retrying in %ss "
+                    "(attempt %s/3)",
+                    delay, attempt + 1
+                )
+                time.sleep(delay)
+                continue
+            logger.exception("Telegram request failed")
+            return None
+
+        except Exception:
+            logger.exception("Telegram request failed")
+            return None
+
+    return None
 
 
 def send_message(chat_id, message, reply_markup=None, parse_mode=None):
