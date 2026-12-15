@@ -704,6 +704,48 @@ def _summarize_odr_exit_variants(variant_trades):
     return summary
 
 
+
+
+def _summarize_odr_signal_filter(trades):
+    """Summarize a diagnostic subset of identical historical entries and exits."""
+    resolved = [x for x in trades if x.get("status") in ("TARGET_HIT", "STOP_HIT")]
+    returns = [float(x["return_pct"]) for x in trades if x.get("return_pct") is not None]
+    cumulative = peak = max_drawdown = 0.0
+    for trade in sorted(trades, key=lambda x: (x.get("session_date", ""), x.get("signal_at", ""), x.get("symbol", ""))):
+        cumulative += float(trade.get("return_pct") or 0.0)
+        peak = max(peak, cumulative)
+        max_drawdown = min(max_drawdown, cumulative - peak)
+    targets = sum(x.get("status") == "TARGET_HIT" for x in resolved)
+    return {
+        "trades": len(trades),
+        "resolved": len(resolved),
+        "targets": targets,
+        "stops": sum(x.get("status") == "STOP_HIT" for x in resolved),
+        "win_rate_pct": round(targets / len(resolved) * 100, 3) if resolved else None,
+        "average_net_return_pct": round(sum(returns) / len(returns), 5) if returns else None,
+        "expectancy_resolved_pct": round(sum(float(x["return_pct"]) for x in resolved) / len(resolved), 5) if resolved else None,
+        "average_mfe_pct": round(sum(float(x.get("mfe_pct") or 0) for x in trades) / len(trades), 5) if trades else None,
+        "average_mae_pct": round(sum(float(x.get("mae_pct") or 0) for x in trades) / len(trades), 5) if trades else None,
+        "max_drawdown_pct": round(max_drawdown, 5),
+        "symbols": len({x.get("symbol") for x in trades}),
+        "sessions": len({x.get("session_date") for x in trades}),
+    }
+
+
+def _odr_signal_filter_analysis(trades):
+    """Paired, exploratory signal-filter study; never changes production eligibility."""
+    filters = {
+        "baseline_all_confirmed": lambda x: True,
+        "trend_5m_bullish": lambda x: x.get("trend_bullish_5m_at_signal") is True,
+        "rsi_at_most_65": lambda x: x.get("rsi_at_signal") is not None and float(x["rsi_at_signal"]) <= 65,
+        "rsi_at_most_70": lambda x: x.get("rsi_at_signal") is not None and float(x["rsi_at_signal"]) <= 70,
+        "trend_5m_and_rsi_at_most_65": lambda x: x.get("trend_bullish_5m_at_signal") is True and x.get("rsi_at_signal") is not None and float(x["rsi_at_signal"]) <= 65,
+        "trend_5m_and_rsi_at_most_70": lambda x: x.get("trend_bullish_5m_at_signal") is True and x.get("rsi_at_signal") is not None and float(x["rsi_at_signal"]) <= 70,
+    }
+    return {name: _summarize_odr_signal_filter([trade for trade in trades if predicate(trade)])
+            for name, predicate in filters.items()}
+
+
 def backtest_odr_symbol(symbol, frame, progress_callback=None):
     """Six-month simulation with optional per-session progress; trading rules remain unchanged."""
     df=_clean(frame,history=True)
@@ -831,6 +873,7 @@ def backtest_odr_symbol(symbol, frame, progress_callback=None):
         emit_session_progress(day_date,session_index)
     return {"symbol":symbol,"trades":trades,
             "exit_variant_analysis":_summarize_odr_exit_variants(variant_trades),
+            "signal_filter_analysis":_odr_signal_filter_analysis(trades),
             "sessions":int(temp["_session"].nunique()),"bars":len(df)}
 
 
@@ -1014,6 +1057,7 @@ def run_odr_six_month_backtest(symbols, now=None, progress_callback=None, feed=N
         "average_time_to_target_minutes":round(sum(target_times)/len(target_times),2) if target_times else None,
         "confidence_breakdown":confidence,
         "exit_variant_analysis":_merge_odr_exit_variant_summaries(per),
+        "signal_filter_analysis":_odr_signal_filter_analysis(trades),
         "slippage_bps_per_side":SLIPPAGE_BPS,
         "fee_bps_per_side":FEE_BPS,
         "trades":trades,"per_symbol":per,
