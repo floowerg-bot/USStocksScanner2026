@@ -219,7 +219,7 @@ class ODRUserAlertSignalTests(unittest.TestCase):
 
 
 class ODRDeliveryPipelineTests(unittest.TestCase):
-    def _run(self, alert=None, *, claim=True, send=True, claim_error=None, send_error=None, finalize=True, record=None):
+    def _run(self, alert=None, *, claim_ok=True, send_ok=True, claim_error=None, send_error=None, finalize=True, record=None):
         from unittest.mock import Mock
         from datetime import date
         from odr_alert_delivery import process_odr_alert_delivery
@@ -228,11 +228,11 @@ class ODRDeliveryPipelineTests(unittest.TestCase):
         def claim(symbol):
             calls.append(("claim", symbol))
             if claim_error: raise claim_error
-            return claim
+            return claim_ok
         def send(message):
             calls.append(("send", message))
             if send_error: raise send_error
-            return send
+            return send_ok
         def finish(symbol, state, **kwargs):
             calls.append(("finish", symbol, state, kwargs))
             if isinstance(finalize, Exception): raise finalize
@@ -266,12 +266,12 @@ class ODRDeliveryPipelineTests(unittest.TestCase):
         self.assertEqual([x[0] for x in calls], ["claim"])
 
     def test_duplicate_claim_never_sends(self):
-        result, calls, _ = self._run(claim=False)
+        result, calls, _ = self._run(claim_ok=False)
         self.assertEqual(result["state"], "DUPLICATE")
         self.assertEqual([x[0] for x in calls], ["claim"])
 
     def test_telegram_false_finalizes_unknown_without_retry(self):
-        result, calls, _ = self._run(send=False)
+        result, calls, _ = self._run(send_ok=False)
         self.assertEqual(result["state"], "UNKNOWN")
         self.assertEqual([x[0] for x in calls], ["claim", "send", "finish"])
         self.assertEqual(calls[-1][2], "UNKNOWN")
