@@ -90,6 +90,8 @@ class FakeCursor:
                     "signal": signal,
                     "signal_at": signal_at,
                     "session_date": session_date,
+                    "event_type": self.last_params[19],
+                    "parent_recommendation_id": self.last_params[20],
                 }
 
                 self.database.rows.append(row)
@@ -98,7 +100,7 @@ class FakeCursor:
         elif normalized.startswith("SELECT pg_advisory_xact_lock"):
             self.database.current_row = None
 
-        elif normalized.startswith("SELECT id, signal, status, signal_at FROM intraday_recommendations"):
+        elif normalized.startswith("SELECT id, signal, status, signal_at, event_type FROM intraday_recommendations"):
             account_scope, session_date, symbol = self.last_params
             matches = [
                 row for row in self.database.rows
@@ -497,29 +499,20 @@ class TestIntradayRecommendations(unittest.TestCase):
 
         self.assertIsNone(prepared)
 
-    def test_buy_and_strong_buy_are_separate(self):
-        buy = self.valid_recommendation(
-            signal="BUY"
-        )
-
-        strong = self.valid_recommendation(
-            signal="STRONG BUY"
-        )
+    def test_buy_to_strong_buy_is_a_linked_promotion_not_a_second_entry(self):
+        buy = self.valid_recommendation(signal="BUY")
+        strong = self.valid_recommendation(signal="STRONG BUY")
 
         result = recommendations.save_intraday_recommendations(
             [buy, strong],
             scan_timestamp=self.timestamp,
         )
 
-        self.assertEqual(result["inserted"], 1)
-        self.assertEqual(result["suppressed_same_symbol_session"], 1)
-
-        signals = {
-            row["signal"]
-            for row in self.database.rows
-        }
-
-        self.assertEqual(signals, {"BUY"})
+        self.assertEqual(result["inserted"], 2)
+        self.assertEqual(result["suppressed_same_symbol_session"], 0)
+        self.assertEqual(self.database.rows[0]["event_type"], "ENTRY")
+        self.assertEqual(self.database.rows[1]["event_type"], "PROMOTION")
+        self.assertEqual(self.database.rows[1]["parent_recommendation_id"], 1)
 
     def test_rejects_invalid_results_container(self):
         with self.assertRaises(ValueError):
