@@ -189,11 +189,11 @@ def telegram_main_keyboard(chat_id=None):
     by_action = {action: label for label, action in labels.items()}
     return {
         "keyboard": [
-            [by_action["scan"], by_action["recommendations"]],
-            [by_action["analyze"], by_action["positions"]],
-            [by_action["history"], by_action["performance"]],
-            [by_action["watchlist"], by_action["settings"]],
-            [by_action["daily_report"], by_action["system"]],
+            [{"text": by_action["scan"]}, {"text": by_action["recommendations"]}],
+            [{"text": by_action["analyze"]}, {"text": by_action["positions"]}],
+            [{"text": by_action["history"]}, {"text": by_action["performance"]}],
+            [{"text": by_action["watchlist"]}, {"text": by_action["settings"]}],
+            [{"text": by_action["daily_report"]}, {"text": by_action["system"]}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
