@@ -1749,7 +1749,7 @@ def run_odr_scan(source="scheduled"):
 
         # Recover persisted confirmations after restarts using immutable
         # signal_metrics, not mutable metrics from later WATCH scans.
-        pending_alerts = get_pending_odr_alerts(session_date=scan_time.date())
+        pending_alerts = get_pending_odr_alerts(session_date=scan_time.date(), now=scan_time)
         alert_by_symbol = {
             str(item.get("symbol") or "").strip().upper(): item
             for item in result.get("alerts", [])
