@@ -296,5 +296,25 @@ class ODRDeliveryPipelineTests(unittest.TestCase):
         self.assertEqual(result["state"], "SENT_UNRECORDED")
 
 
+
+class ODRSignalFilterAnalysisTests(unittest.TestCase):
+    def test_filter_variants_use_entry_snapshot_and_report_coverage(self):
+        from intraday_odr import _odr_signal_filter_analysis
+        trades = [
+            {"symbol":"AAPL","session_date":"2026-01-02","signal_at":"10:00","status":"TARGET_HIT",
+             "return_pct":1.0,"mfe_pct":1.2,"mae_pct":-0.2,"rsi_at_signal":60,
+             "trend_bullish_5m_at_signal":True},
+            {"symbol":"MSFT","session_date":"2026-01-02","signal_at":"10:05","status":"STOP_HIT",
+             "return_pct":-0.5,"mfe_pct":0.1,"mae_pct":-0.6,"rsi_at_signal":72,
+             "trend_bullish_5m_at_signal":False},
+        ]
+        result = _odr_signal_filter_analysis(trades)
+        self.assertEqual(result["baseline_all_confirmed"]["trades"], 2)
+        self.assertEqual(result["trend_5m_bullish"]["trades"], 1)
+        self.assertEqual(result["rsi_at_most_65"]["trades"], 1)
+        self.assertEqual(result["rsi_at_most_70"]["trades"], 1)
+        self.assertEqual(result["trend_5m_and_rsi_at_most_65"]["win_rate_pct"], 100.0)
+        self.assertEqual(result["trend_5m_and_rsi_at_most_65"]["symbols"], 1)
+
 if __name__ == "__main__":
     unittest.main()
