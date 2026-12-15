@@ -1,6 +1,9 @@
 """Fail-closed Telegram delivery policy for ODR alerts."""
 import math
 
+# Full-universe SIP validation is negative; keep user-facing ODR alerts fail-closed.
+ODR_USER_ALERTS_ENABLED = False
+
 
 def odr_user_alert_signal(obs):
     """Return BUY/STRONG BUY only for fully confirmed, risk-valid ODR setups."""
@@ -36,6 +39,12 @@ def process_odr_alert_delivery(
     signal_at = alert.get("signal_at") or alert.get("observed_at") or "unknown"
     session = session_date.isoformat() if hasattr(session_date, "isoformat") else str(session_date)
     correlation_id = f"{session}:{symbol}:{signal_at}"
+    if not ODR_USER_ALERTS_ENABLED:
+        logger.warning(
+            "ODR alert decision correlation_id=%s eligible=false reason=release_gate_closed",
+            correlation_id,
+        )
+        return {"state": "SUPPRESSED", "correlation_id": correlation_id}
     signal = odr_user_alert_signal(alert)
     if signal is None:
         logger.info(
