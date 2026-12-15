@@ -1645,15 +1645,21 @@ def filter_regular_session_history(df, now=None):
 # ==========================================================
 
 def get_historical_bars(symbol, timeframe, now=None):
-    now = _as_utc(now)
+    """Fetch one bounded page of recent bars for signal indicators.
 
-    start = now - timedelta(days=30)
+    The signal model needs at least 25 candles and uses short EMA/RSI/
+    breakout lookbacks. Pulling and paginating 30 days of 1-minute data
+    for every watchlist symbol multiplied requests into the thousands
+    per scan and triggered Alpaca HTTP 429 rate limits. The latest
+    HISTORY_LIMIT candles are sufficient for the model and keep each
+    timeframe to one market-data request per symbol.
+    """
+    now = _as_utc(now)
 
     bars = get_stock_bars(
         symbol=symbol,
         timeframe=timeframe,
         limit=HISTORY_LIMIT,
-        start=start.isoformat(),
         end=now.isoformat(),
     )
 

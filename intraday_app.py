@@ -3289,7 +3289,14 @@ def health():
         "telegram_webhook_registered": TELEGRAM_WEBHOOK_REGISTERED,
         "telegram_menu_enabled": True,
         "market_timezone": "America/New_York",
-        "scan_schedule": "Weekdays, every 5 minutes, 09:30-16:00; daily report 16:15 New York",
+                "buy_scan_interval_minutes": 1,
+        "odr_scan_interval_minutes": 5,
+        "scan_schedule": (
+            "BUY scans: weekdays every minute, 09:30-16:00 New York; "
+            "ODR scans: weekdays every 5 minutes, 09:30-16:00 New York; "
+            "opening report 09:56; daily report 16:15 New York"
+        ),
+        "event_migration_ready": EVENT_MIGRATION_READY,
     })
 
 
