@@ -750,7 +750,8 @@ def broadcast(message):
 
 
 def language_of(chat_id):
-    return user_languages.get(str(chat_id), "ar")
+    # The Telegram interface is Arabic-only; language switching was removed.
+    return "ar"
 
 
 # ==========================================================
@@ -2850,28 +2851,7 @@ def show_main_menu(chat_id):
 
 def handle_start(chat_id):
     register_chat(chat_id)
-
-    if str(chat_id) not in user_languages:
-
-        send_message(
-            chat_id,
-            "اختر اللغة / Choose your language",
-            {
-                "inline_keyboard": [[
-                    {
-                        "text": "🇸🇦 العربية",
-                        "callback_data": "lang:ar"
-                    },
-                    {
-                        "text": "🇬🇧 English",
-                        "callback_data": "lang:en"
-                    }
-                ]]
-            }
-        )
-
-    else:
-        show_main_menu(chat_id)
+    show_main_menu(chat_id)
 
 
 def request_stock_analysis(chat_id):
@@ -2940,19 +2920,7 @@ def handle_callback(callback):
         return
 
     if data in ("lang:ar", "lang:en"):
-        key = str(chat)
-        previous = user_languages.get(key)
-        user_languages[key] = data.split(":")[1]
-
-        if not save_json(LANGUAGE_FILE, user_languages):
-            if previous is None:
-                user_languages.pop(key, None)
-            else:
-                user_languages[key] = previous
-            answer_callback(callback_id, "Could not save language; try again")
-            return
-
-        answer_callback(callback_id, "Language updated")
+        answer_callback(callback_id, "تم إلغاء تغيير اللغة؛ الواجهة بالعربية.")
         show_main_menu(chat)
         return
 
@@ -3099,18 +3067,7 @@ def handle_update(update):
             return
 
         if text in ("⚙️ الإعدادات", "⚙️ Settings"):
-            english = language_of(chat) == "en"
-            send_message(
-                chat,
-                "⚙️ Settings — choose your language."
-                if english else "⚙️ الإعدادات — اختر لغة الواجهة.",
-                {
-                    "inline_keyboard": [[
-                        {"text": "🇸🇦 العربية", "callback_data": "lang:ar"},
-                        {"text": "🇬🇧 English", "callback_data": "lang:en"}
-                    ]]
-                }
-            )
+            send_message(chat, "⚙️ الإعدادات\\nلغة الواجهة: العربية\\nوضع التداول: متابعة فقط — لا توجد أوامر تداول فعلية.")
             return
 
         if (
@@ -3242,24 +3199,7 @@ def handle_update(update):
             return
 
         if text in ("🌐 English", "🌐 العربية"):
-
-            send_message(
-                chat,
-                "اختر اللغة / Choose your language",
-                {
-                    "inline_keyboard": [[
-                        {
-                            "text": "🇸🇦 العربية",
-                            "callback_data": "lang:ar"
-                        },
-                        {
-                            "text": "🇬🇧 English",
-                            "callback_data": "lang:en"
-                        }
-                    ]]
-                }
-            )
-
+            send_message(chat, "تم إلغاء تغيير اللغة؛ الواجهة بالعربية.", reply_markup=main_menu_keyboard(chat))
             return
 
         pending_key = str(chat)
