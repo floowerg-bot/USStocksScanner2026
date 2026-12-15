@@ -1992,6 +1992,7 @@ def monitor_intraday_recommendation_outcomes(expire_at_close=False):
     active = get_intraday_recommendations(
         status="ACTIVE",
         limit=1000,
+        event_type="ENTRY",
     )
     if not active:
         return {
@@ -2108,7 +2109,11 @@ def _report_timestamp(value):
 
 def _recommendation_details_text(session_date, report_time=None):
     """Build per-symbol outcome diagnostics without changing strategy logic."""
-    rows = get_intraday_recommendations(session_date=session_date, limit=1000)
+    rows = get_intraday_recommendations(
+        session_date=session_date,
+        limit=1000,
+        event_type="ENTRY",
+    )
     lines = [
         "📋 RECOMMENDATION DETAILS",
         "━━━━━━━━━━━━━━━━━━━━",
