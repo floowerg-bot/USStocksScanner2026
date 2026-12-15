@@ -2662,7 +2662,8 @@ def send_intraday_daily_report():
         return {"success": False, "reason": "Weekend"}
 
     session_date = now.date()
-    finalized = (now.hour * 60 + now.minute) >= (16 * 60 + 10)
+    session = get_market_session(session_date)
+    finalized = bool(session and now >= session["close"])
     monitor_result = monitor_intraday_recommendation_outcomes(
         expire_at_close=finalized,
     )
