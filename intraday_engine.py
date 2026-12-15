@@ -1319,6 +1319,7 @@ def get_stock_bars(
     limit=HISTORY_LIMIT,
     start=None,
     end=None,
+    max_pages=50,
 ):
     symbol = _valid_symbol(symbol)
 
@@ -1332,6 +1333,13 @@ def get_stock_bars(
 
     if not 1 <= limit <= 1000:
         raise ValueError("Bar limit must be between 1 and 1000")
+
+    try:
+        max_pages = int(max_pages)
+    except (TypeError, ValueError):
+        raise ValueError("Invalid maximum page count")
+    if not 1 <= max_pages <= 50:
+        raise ValueError("Maximum page count must be between 1 and 50")
 
     url = (
         f"{ALPACA_DATA_URL}/v2/stocks/"
@@ -1380,9 +1388,14 @@ def get_stock_bars(
             raise ValueError("Alpaca bars pagination token did not advance")
 
         page_count += 1
-        if page_count >= 50:
-            raise ValueError("Alpaca bars history exceeded the safe page limit")
+        if page_count + 1 >= max_pages:
+            logger.info(
+                "Alpaca bars page cap reached symbol=%s timeframe=%s pages=%s",
+                symbol, timeframe, page_count + 1,
+            )
+            break
 
+        page_count += 1
         previous_page_token = next_page_token
         page_token = next_page_token
 
@@ -1661,6 +1674,7 @@ def get_historical_bars(symbol, timeframe, now=None):
         timeframe=timeframe,
         limit=HISTORY_LIMIT,
         end=now.isoformat(),
+        max_pages=1,
     )
 
     return filter_regular_session_history(

@@ -22,6 +22,26 @@ class HistoricalBarsWindowTests(unittest.TestCase):
         self.assertEqual(kwargs["limit"], intraday_engine.HISTORY_LIMIT)
         self.assertEqual(kwargs["end"], now.isoformat())
         self.assertNotIn("start", kwargs)
+        self.assertEqual(kwargs["max_pages"], 1)
+
+
+    def test_single_page_cap_does_not_follow_alpaca_next_page_token(self):
+        payload = {
+            "bars": [{
+                "o": 100, "h": 101, "l": 99, "c": 100.5,
+                "v": 1000, "t": "2026-12-15T15:29:00Z",
+            }],
+            "next_page_token": "older-page",
+        }
+
+        with patch.object(intraday_engine, "_get", return_value=payload) as request:
+            frame = intraday_engine.get_stock_bars(
+                "AAPL", "1Min", limit=200, max_pages=1,
+            )
+
+        request.assert_called_once()
+        self.assertEqual(len(frame), 1)
+        self.assertEqual(float(frame.iloc[0]["Close"]), 100.5)
 
 
 if __name__ == "__main__":
