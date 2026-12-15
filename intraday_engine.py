@@ -26,7 +26,7 @@ SECURITY:
 - Technical analysis continues when Neon is unavailable.
 - Analytical trade levels are calculated before risk approval.
 - Session baseline is captured only by the dedicated
-  function during 09:25-09:30 New York time.
+  function during the five minutes before the official market open.
 - No automatic order submission.
 """
 
@@ -40,7 +40,7 @@ import pandas as pd
 from concurrent.futures import ThreadPoolExecutor
 from threading import local
 
-from datetime import datetime, timedelta, time as dt_time
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from intraday_signals import analyze_intraday_signal
@@ -102,8 +102,6 @@ DEFAULT_SYMBOLS = [
     "MU", "LRCX", "ADI", "PANW", "VRTX",
 ]
 
-MARKET_OPEN = dt_time(9, 30)
-REGULAR_MARKET_CLOSE = dt_time(16, 0)
 
 OPENING_RANGE_MINUTES = 15
 HISTORY_LIMIT = 200
@@ -1606,7 +1604,7 @@ def validate_candle_freshness(
         now_ny = now.astimezone(NY)
         latest_close_ny = latest_close.astimezone(NY)
         if (
-            now_ny.time() < dt_time(9, 45)
+            is_opening_range_period(now_ny)
             and latest_close_ny.date() < now_ny.date()
         ):
             max_age = PRIOR_SESSION_15M_MAX_AGE_SECONDS
@@ -1700,11 +1698,20 @@ def filter_regular_session_history(df, now=None):
     result = df.copy()
     result.index = result.index.tz_convert(NY)
 
-    result = result[
-        (result.index.time >= MARKET_OPEN)
-        & (result.index.time < REGULAR_MARKET_CLOSE)
-    ]
+    # Apply each trading date's own official open/close. This removes
+    # pre/post-market bars and correctly clips early-close sessions.
+    session_mask = pd.Series(False, index=result.index)
+    for session_date in set(result.index.date):
+        session = get_market_session(session_date)
+        if not session:
+            continue
+        session_mask |= (
+            (result.index.date == session_date)
+            & (result.index >= session["open"])
+            & (result.index < session["close"])
+        )
 
+    result = result[session_mask.to_numpy()]
     result = result[
         result.index.tz_convert(UTC) <= now_utc
     ]
@@ -2126,7 +2133,7 @@ def analyze_stock(
         )
 
     allow_prior_session_15m = bool(
-        now.time() < dt_time(9, 45)
+        is_opening_range_period(now)
         and not bars_15m.empty
         and bars_15m.index[-1].tz_convert(NY).date() < now.date()
     )

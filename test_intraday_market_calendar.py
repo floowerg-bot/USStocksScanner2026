@@ -48,6 +48,41 @@ class IntradayMarketCalendarTests(unittest.TestCase):
                     datetime.fromisoformat("2026-11-27T13:00:00-05:00")
                 ))
 
+    def test_historical_bars_are_clipped_to_each_official_session(self):
+        index = [
+            "2026-11-27T14:25:00Z",  # pre-market
+            "2026-11-27T14:30:00Z",  # early-close session open
+            "2026-11-27T17:55:00Z",  # before early close
+            "2026-11-27T18:05:00Z",  # after early close
+        ]
+        frame = intraday_engine.pd.DataFrame(
+            {"close": [1, 2, 3, 4]},
+            index=intraday_engine.pd.DatetimeIndex(index),
+        )
+        early = {
+            "open": datetime.fromisoformat("2026-11-27T09:30:00-05:00"),
+            "close": datetime.fromisoformat("2026-11-27T13:00:00-05:00"),
+        }
+        with patch.object(intraday_engine, "get_market_session", return_value=early):
+            filtered = intraday_engine.filter_regular_session_history(
+                frame,
+                now=datetime.fromisoformat("2026-11-27T13:00:00-05:00"),
+            )
+        self.assertEqual(list(filtered["close"]), [2, 3])
+
+    def test_opening_range_uses_actual_calendar_open(self):
+        session = {
+            "open": datetime.fromisoformat("2026-11-27T09:30:00-05:00"),
+            "close": datetime.fromisoformat("2026-11-27T13:00:00-05:00"),
+        }
+        with patch.object(intraday_engine, "get_market_session", return_value=session):
+            self.assertTrue(intraday_engine.is_opening_range_period(
+                datetime.fromisoformat("2026-11-27T09:40:00-05:00")
+            ))
+            self.assertFalse(intraday_engine.is_opening_range_period(
+                datetime.fromisoformat("2026-11-27T09:46:00-05:00")
+            ))
+
 
 if __name__ == "__main__":
     unittest.main()

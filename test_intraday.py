@@ -33,6 +33,20 @@ class TestOpeningEntryTiming(unittest.TestCase):
 
     NY = ZoneInfo("America/New_York")
 
+    def setUp(self):
+        def session_for(day):
+            return {
+                "date": day.isoformat(),
+                "open": datetime.combine(day, datetime.strptime("09:30", "%H:%M").time(), tzinfo=self.NY),
+                "close": datetime.combine(day, datetime.strptime("16:00", "%H:%M").time(), tzinfo=self.NY),
+                "source": "test_calendar",
+            }
+        self.calendar_patch = patch.object(
+            intraday_engine, "get_market_session", side_effect=session_for
+        )
+        self.calendar_patch.start()
+        self.addCleanup(self.calendar_patch.stop)
+
     def make_bars(self, start, periods, freq):
         index = pd.date_range(start, periods=periods, freq=freq, tz="UTC")
         return pd.DataFrame(
@@ -763,6 +777,16 @@ class TestDynamicTargetEngineIntegration(unittest.TestCase):
         with (
             patch.object(intraday_engine, "is_regular_session", return_value=True),
             patch.object(intraday_engine, "is_closing_window", return_value=False),
+            patch.object(
+                intraday_engine,
+                "get_market_session",
+                return_value={
+                    "date": "2026-12-09",
+                    "open": datetime(2026, 12, 9, 9, 30, tzinfo=ny),
+                    "close": datetime(2026, 12, 9, 16, 0, tzinfo=ny),
+                    "source": "test_calendar",
+                },
+            ),
             patch.object(
                 intraday_engine,
                 "get_historical_bars",
