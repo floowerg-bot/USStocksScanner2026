@@ -2700,6 +2700,7 @@ def send_intraday_daily_report():
 
     # ODR is an independent analytical stream; keep its results visible
     # without mixing them into the core risk-approved recommendation ledger.
+    odr_rows = []
     try:
         odr_rows = get_odr_observations(session_date=session_date, limit=1000)
         odr_rows = [
