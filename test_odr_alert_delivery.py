@@ -98,7 +98,8 @@ class ODRPendingAlertRecoveryTests(unittest.TestCase):
         from unittest.mock import patch
         import sys
         from types import SimpleNamespace
-        from datetime import date
+        from datetime import date, datetime
+        from zoneinfo import ZoneInfo
         snapshot = {
             "status": "CONFIRMED", "higher_low": True, "vwap_reclaimed": True,
             "breakout": True, "momentum_up": True, "entry_price": 100.0,
@@ -116,7 +117,7 @@ class ODRPendingAlertRecoveryTests(unittest.TestCase):
             def cursor(self): return Cursor()
         fake = SimpleNamespace(_connect=lambda: Connection(), _account_scope=lambda: "test")
         with patch.dict(sys.modules, {"intraday_state": fake}):
-            alerts = get_pending_odr_alerts(session_date=date(2026, 12, 15))
+            alerts = get_pending_odr_alerts(session_date=date(2026, 12, 15), now=datetime(2026, 12, 15, 12, 5, tzinfo=ZoneInfo('America/New_York')))
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]["symbol"], "ADBE")
         self.assertEqual(alerts[0]["score"], 85)
@@ -125,6 +126,8 @@ class ODRPendingAlertRecoveryTests(unittest.TestCase):
         self.assertIn("o.signal_metrics IS NOT NULL", captured["sql"])
         self.assertIn("NOT EXISTS", captured["sql"])
         self.assertEqual(captured["params"][1], date(2026, 12, 15))
+        self.assertEqual(captured["params"][3], 10)
+        self.assertIn("o.signal_at >=", captured["sql"])
 
     def test_pending_alert_skips_missing_or_invalid_snapshots(self):
         from unittest.mock import patch
