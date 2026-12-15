@@ -60,6 +60,8 @@ from intraday_report_archive import (
     new_report_access_token,
     save_report_archive,
     get_report_archive,
+    claim_report_delivery,
+    complete_report_delivery,
 )
 
 from intraday_engine import (
@@ -2631,7 +2633,7 @@ def _odr_recommendation_details_text(odr_rows):
     return lines
 
 
-def send_intraday_opening_report():
+def _send_intraday_opening_report_unclaimed():
     """Send and archive the first-session recommendation set."""
     now = datetime.now(NEW_YORK)
     if now.weekday() >= 5:
@@ -2648,7 +2650,71 @@ def send_intraday_opening_report():
         return {"success": False, "reason": str(exc)[:500]}
 
 
+
+def send_intraday_opening_report():
+    """Deliver the opening report once per session, across process restarts."""
+    now = datetime.now(NEW_YORK)
+    if now.weekday() >= 5:
+        return {"success": False, "reason": "Weekend"}
+    report_id = f"IN-{now.date().strftime('%Y%m%d')}-OPEN"
+    try:
+        claimed = claim_report_delivery(report_id)
+    except Exception:
+        logger.exception("Could not claim Intraday opening report delivery; send suppressed.")
+        return {"success": False, "reason": "delivery_claim_unavailable"}
+    if not claimed:
+        logger.info("Intraday opening report duplicate suppressed: %s", report_id)
+        return {"success": True, "duplicate_suppressed": True, "report_id": report_id}
+    try:
+        result = _send_intraday_opening_report_unclaimed()
+    except Exception:
+        try:
+            complete_report_delivery(report_id, "FAILED")
+        except Exception:
+            logger.exception("Could not persist failed opening report delivery: %s", report_id)
+        raise
+    status = "SENT" if result.get("photo_sent") else "FAILED"
+    try:
+        if not complete_report_delivery(report_id, status):
+            logger.error("Opening report delivery state was not finalized: %s", report_id)
+    except Exception:
+        logger.exception("Could not persist opening report delivery state: %s", report_id)
+    return {**result, "delivery_state": status}
+
+
 def send_intraday_daily_report():
+    """Deliver the closing report once per session, across process restarts."""
+    now = datetime.now(NEW_YORK)
+    if now.weekday() >= 5:
+        return {"success": False, "reason": "Weekend"}
+    report_id = f"IN-{now.date().strftime('%Y%m%d')}-CLOSE"
+    try:
+        claimed = claim_report_delivery(report_id)
+    except Exception:
+        logger.exception("Could not claim Intraday closing report delivery; send suppressed.")
+        return {"success": False, "reason": "delivery_claim_unavailable"}
+    if not claimed:
+        logger.info("Intraday closing report duplicate suppressed: %s", report_id)
+        return {"success": True, "duplicate_suppressed": True, "report_id": report_id}
+    try:
+        result = _send_intraday_daily_report_unclaimed()
+    except Exception:
+        try:
+            complete_report_delivery(report_id, "FAILED")
+        except Exception:
+            logger.exception("Could not persist failed closing report delivery: %s", report_id)
+        raise
+    delivered = bool(result.get("photo_sent") or result.get("message_sent"))
+    status = "SENT" if delivered else "FAILED"
+    try:
+        if not complete_report_delivery(report_id, status):
+            logger.error("Closing report delivery state was not finalized: %s", report_id)
+    except Exception:
+        logger.exception("Could not persist closing report delivery state: %s", report_id)
+    return {**result, "report_id": report_id, "delivery_state": status}
+
+
+def _send_intraday_daily_report_unclaimed():
     """Finalize today's checked outcomes and send the daily Telegram report."""
     now = datetime.now(NEW_YORK)
     if now.weekday() >= 5:
