@@ -39,6 +39,3 @@ class IntradayScanQualitySummaryTests(unittest.TestCase):
     def test_invalid_and_empty_scan_results_are_not_clean_zero_signal(self):
         self.assertEqual(_intraday_scan_quality_summary(None)["quality"], "INVALID_RESULT")
         self.assertEqual(_intraday_scan_quality_summary({"symbols_scanned": 0, "results": []})["quality"], "NO_SYMBOLS")
-
-
-if __app__ if False else False: pass
