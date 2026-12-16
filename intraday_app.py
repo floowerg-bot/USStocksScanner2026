@@ -66,6 +66,7 @@ from intraday_report_archive import (
 
 from intraday_engine import (
     scan_watchlist,
+    summarize_scan_coverage,
     capture_intraday_session_start,
     get_stock_bars,
     remove_unclosed_candle,
@@ -1768,69 +1769,6 @@ def run_odr_scan(source="scheduled"):
 # SCAN
 # ==========================================================
 
-def _intraday_scan_quality_summary(scan_result):
-    """Summarize per-symbol coverage so empty signals cannot hide failed data fetches."""
-    if not isinstance(scan_result, dict):
-        return {
-            "quality": "INVALID_RESULT",
-            "symbols_attempted": 0,
-            "symbols_returned": 0,
-            "data_errors": 0,
-            "analysis_errors": 0,
-            "buy_signals": 0,
-            "strong_buy_signals": 0,
-        }
-
-    rows = scan_result.get("results")
-    rows = rows if isinstance(rows, list) else []
-    try:
-        attempted = max(0, int(scan_result.get("symbols_scanned") or len(rows)))
-    except (TypeError, ValueError, OverflowError):
-        attempted = len(rows)
-
-    data_errors = sum(
-        1 for row in rows
-        if isinstance(row, dict) and str(row.get("status") or "").upper() == "DATA_ERROR"
-    )
-    analysis_errors = sum(
-        1 for row in rows
-        if isinstance(row, dict) and str(row.get("status") or "").upper() == "ANALYSIS_ERROR"
-    )
-    returned = len(rows)
-    missing = max(0, attempted - returned)
-    buys = sum(
-        1 for row in rows
-        if isinstance(row, dict) and str(row.get("signal") or "").upper().replace("_", " ") == "BUY"
-        and row.get("status") not in ("DATA_ERROR", "ANALYSIS_ERROR")
-    )
-    strong_buys = sum(
-        1 for row in rows
-        if isinstance(row, dict) and str(row.get("signal") or "").upper().replace("_", " ") == "STRONG BUY"
-        and row.get("status") not in ("DATA_ERROR", "ANALYSIS_ERROR")
-    )
-    if attempted == 0:
-        quality = "NO_SYMBOLS"
-    elif data_errors or analysis_errors or missing:
-        quality = "INCOMPLETE"
-    else:
-        quality = "COMPLETE"
-
-    return {
-        "quality": quality,
-        "symbols_attempted": attempted,
-        "symbols_returned": returned,
-        "symbols_missing": missing,
-        "data_errors": data_errors,
-        "analysis_errors": analysis_errors,
-        "buy_signals": buys,
-        "strong_buy_signals": strong_buys,
-        "coverage_pct": round((returned - data_errors - analysis_errors) / attempted * 100, 1) if attempted else 0.0,
-        "scan_timestamp": scan_result.get("timestamp"),
-        "data_feed": scan_result.get("data_feed"),
-    }
-
-
-
 def run_intraday_scan(source="automatic"):
 
     if not EVENT_MIGRATION_READY:
@@ -1870,7 +1808,7 @@ def run_intraday_scan(source="automatic"):
             odr_result = run_odr_scan(source=source)
 
         result = scan_watchlist()
-        scan_quality = _intraday_scan_quality_summary(result)
+        scan_quality = summarize_scan_coverage(result)
         logger.info("Intraday scan quality: %s", scan_quality)
         if scan_quality["quality"] != "COMPLETE":
             logger.warning(
