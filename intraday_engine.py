@@ -91,15 +91,213 @@ DATA_FEED = os.getenv(
     "iex"
 ).strip().lower()
 
-MAX_SYMBOLS = 30
+MAX_SYMBOLS = 200
+MARKET_DATA_BATCH_SIZE = 50
+MAX_ANALYSIS_WORKERS = 4
 
+# Curated liquid US equities universe. Every symbol in this list receives
+# the same full 1m/5m/15m technical analysis; this is not a pre-filtered shortlist.
 DEFAULT_SYMBOLS = [
-    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL",
-    "META", "AVGO", "TSLA", "COST", "NFLX",
-    "AMD", "ADBE", "PEP", "CSCO", "QCOM",
-    "INTC", "AMGN", "TXN", "INTU", "HON",
-    "AMAT", "BKNG", "SBUX", "GILD", "ISRG",
-    "MU", "LRCX", "ADI", "PANW", "VRTX",
+    "AAPL",
+    "MSFT",
+    "NVDA",
+    "AMZN",
+    "GOOGL",
+    "META",
+    "AVGO",
+    "TSLA",
+    "COST",
+    "NFLX",
+    "AMD",
+    "ADBE",
+    "PEP",
+    "CSCO",
+    "QCOM",
+    "INTC",
+    "AMGN",
+    "TXN",
+    "INTU",
+    "HON",
+    "AMAT",
+    "BKNG",
+    "SBUX",
+    "GILD",
+    "ISRG",
+    "MU",
+    "LRCX",
+    "ADI",
+    "PANW",
+    "VRTX",
+    "ABNB",
+    "ACN",
+    "AIG",
+    "ALL",
+    "AMT",
+    "ANET",
+    "AON",
+    "APH",
+    "APP",
+    "ARM",
+    "ASML",
+    "AXON",
+    "BA",
+    "BAC",
+    "BAX",
+    "BBY",
+    "BDX",
+    "BEN",
+    "BIIB",
+    "BK",
+    "BLK",
+    "BMY",
+    "BR",
+    "BSX",
+    "C",
+    "CARR",
+    "CAT",
+    "CB",
+    "CBOE",
+    "CCI",
+    "CCL",
+    "CDNS",
+    "CEG",
+    "CHD",
+    "CI",
+    "CINF",
+    "CL",
+    "CME",
+    "CMCSA",
+    "CMG",
+    "CMI",
+    "CNP",
+    "COF",
+    "COP",
+    "COR",
+    "CRM",
+    "CRWD",
+    "CSX",
+    "CTAS",
+    "CTSH",
+    "CVS",
+    "CVX",
+    "DASH",
+    "DE",
+    "DECK",
+    "DELL",
+    "DG",
+    "DHI",
+    "DHR",
+    "DIS",
+    "DLR",
+    "DOV",
+    "DOW",
+    "DPZ",
+    "DTE",
+    "DUOL",
+    "EBAY",
+    "ECL",
+    "EL",
+    "EMR",
+    "EOG",
+    "EQIX",
+    "ETN",
+    "ETSY",
+    "EXC",
+    "F",
+    "FAST",
+    "FCX",
+    "FDX",
+    "FI",
+    "FIS",
+    "FITB",
+    "FSLR",
+    "GD",
+    "GE",
+    "GEV",
+    "GPN",
+    "GS",
+    "HCA",
+    "HD",
+    "HES",
+    "HIG",
+    "HLT",
+    "HPE",
+    "HPQ",
+    "HUM",
+    "IBM",
+    "ICE",
+    "IDXX",
+    "IFF",
+    "ITW",
+    "JCI",
+    "JPM",
+    "KDP",
+    "KHC",
+    "KKR",
+    "KLAC",
+    "KMB",
+    "KMI",
+    "KO",
+    "KR",
+    "LLY",
+    "LOW",
+    "LULU",
+    "LVS",
+    "MA",
+    "MAR",
+    "MCD",
+    "MCHP",
+    "MDT",
+    "MELI",
+    "MMC",
+    "MMM",
+    "MO",
+    "MPC",
+    "MRK",
+    "MRNA",
+    "MS",
+    "MSI",
+    "NEE",
+    "NEM",
+    "NKE",
+    "NOW",
+    "NRG",
+    "NSC",
+    "NTAP",
+    "NTRS",
+    "NUE",
+    "NXPI",
+    "O",
+    "ODFL",
+    "OKE",
+    "ORCL",
+    "ORLY",
+    "OTIS",
+    "OXY",
+    "PLD",
+    "PLTR",
+    "PM",
+    "PNC",
+    "PPG",
+    "PRU",
+    "PYPL",
+    "RBLX",
+    "REGN",
+    "ROK",
+    "ROST",
+    "RTX",
+    "SRE",
+    "SCHW",
+    "SHW",
+    "SLB",
+    "SMCI",
+    "SNPS",
+    "SO",
+    "SPGI",
+    "STX",
+    "SYK",
+    "T",
+    "TEAM",
 ]
 
 
@@ -116,7 +314,6 @@ MAX_CANDLE_AGE_SECONDS = {
 }
 
 MIN_SESSION_BARS = 1
-MAX_ANALYSIS_WORKERS = 4
 PRIOR_SESSION_15M_MAX_AGE_SECONDS = 5 * 24 * 60 * 60
 
 CLOSE_BEFORE_MARKET_END_MINUTES = 10
@@ -1751,6 +1948,174 @@ def get_historical_bars(symbol, timeframe, now=None):
     )
 
 
+def _alpaca_bars_to_frame(bars):
+    """Convert Alpaca compact bar records into a validated OHLCV frame."""
+    if not bars:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(bars)
+    df = df.rename(columns={
+        "o": "Open",
+        "h": "High",
+        "l": "Low",
+        "c": "Close",
+        "v": "Volume",
+        "t": "Timestamp",
+    })
+
+    required = ["Open", "High", "Low", "Close", "Volume", "Timestamp"]
+    if not all(column in df.columns for column in required):
+        raise ValueError("Unexpected Alpaca multi-symbol bar format")
+
+    df["Timestamp"] = pd.to_datetime(df["Timestamp"], utc=True, errors="coerce")
+    for column in ("Open", "High", "Low", "Close", "Volume"):
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+
+    df = df.dropna(subset=required)
+    df = df[
+        (df["Open"] > 0)
+        & (df["High"] > 0)
+        & (df["Low"] > 0)
+        & (df["Close"] > 0)
+        & (df["Volume"] >= 0)
+        & (df["High"] >= df["Low"])
+        & (df["High"] >= df["Open"])
+        & (df["High"] >= df["Close"])
+        & (df["Low"] <= df["Open"])
+        & (df["Low"] <= df["Close"])
+    ]
+    df = df.sort_values("Timestamp").drop_duplicates("Timestamp", keep="last")
+    return df.set_index("Timestamp")[["Open", "High", "Low", "Close", "Volume"]]
+
+
+def get_multi_stock_bars(symbols, timeframe, now=None, limit_per_symbol=HISTORY_LIMIT):
+    """
+    Fetch bounded OHLCV history for a batch of symbols in one Alpaca request
+    stream. Alpaca's multi-symbol limit is aggregate, so batches are sized
+    to keep the expected response below 10,000 bars per page.
+    """
+    clean = [_valid_symbol(symbol) for symbol in symbols]
+    if not clean:
+        return {}
+    if timeframe not in ("1Min", "5Min", "15Min"):
+        raise ValueError("Unsupported timeframe")
+
+    now = _as_utc(now)
+    collected = {symbol: [] for symbol in clean}
+    url = f"{ALPACA_DATA_URL}/v2/stocks/bars"
+    params = {
+        "symbols": ",".join(clean),
+        "timeframe": timeframe,
+        "limit": min(10000, len(clean) * int(limit_per_symbol)),
+        "feed": DATA_FEED,
+        "adjustment": "raw",
+        "sort": "desc",
+        "end": now.isoformat(),
+    }
+
+    page_token = None
+    previous_page_token = None
+    for page_number in range(20):
+        request_params = dict(params)
+        if page_token:
+            request_params["page_token"] = page_token
+        payload = _get(url, params=request_params)
+        bars_by_symbol = payload.get("bars") or {}
+        if not isinstance(bars_by_symbol, dict):
+            raise ValueError("Unexpected Alpaca multi-symbol bars response")
+
+        for returned_symbol, rows in bars_by_symbol.items():
+            normalized = str(returned_symbol).strip().upper()
+            if normalized in collected and isinstance(rows, list):
+                collected[normalized].extend(rows)
+
+        next_page_token = payload.get("next_page_token")
+        if not next_page_token:
+            break
+        if next_page_token == previous_page_token:
+            raise ValueError("Alpaca multi-symbol pagination token did not advance")
+        if page_number == 19:
+            raise ValueError("Alpaca multi-symbol pagination page cap reached")
+        previous_page_token = next_page_token
+        page_token = next_page_token
+
+    return {
+        symbol: filter_regular_session_history(
+            _alpaca_bars_to_frame(rows),
+            now=now,
+        )
+        for symbol, rows in collected.items()
+    }
+
+
+def fetch_watchlist_market_data(symbols, now=None):
+    """
+    Fetch all three analysis timeframes for every watchlist symbol.
+    Four batches of 50 symbols require 12 market-data request streams for
+    the 200-symbol universe, rather than hundreds of per-symbol requests.
+    """
+    now = _as_ny(now)
+    output = {
+        symbol: {
+            "bars_1m": pd.DataFrame(),
+            "bars_5m": pd.DataFrame(),
+            "bars_15m": pd.DataFrame(),
+            "session_bars_5m": pd.DataFrame(),
+            "error": None,
+        }
+        for symbol in symbols
+    }
+    request_count = 0
+
+    for offset in range(0, len(symbols), MARKET_DATA_BATCH_SIZE):
+        batch = symbols[offset:offset + MARKET_DATA_BATCH_SIZE]
+        for timeframe, key in (
+            ("1Min", "bars_1m"),
+            ("5Min", "bars_5m"),
+            ("15Min", "bars_15m"),
+        ):
+            request_count += 1
+            try:
+                frames = get_multi_stock_bars(
+                    batch,
+                    timeframe,
+                    now=now,
+                    limit_per_symbol=HISTORY_LIMIT,
+                )
+            except Exception as exc:
+                logger.exception(
+                    "Batch market-data fetch failed timeframe=%s batch_start=%s",
+                    timeframe,
+                    offset,
+                )
+                for symbol in batch:
+                    output[symbol]["error"] = (
+                        f"{timeframe} batch data request failed: {str(exc)[:250]}"
+                    )
+                break
+
+            for symbol in batch:
+                output[symbol][key] = frames.get(symbol, pd.DataFrame())
+
+    market_clock = None
+    try:
+        market_clock = get_market_clock()
+    except Exception:
+        logger.exception("Unable to read market clock while preparing session bars")
+
+    for symbol in symbols:
+        item = output[symbol]
+        if item["error"]:
+            continue
+        item["session_bars_5m"] = filter_current_session_bars(
+            item["bars_5m"],
+            now=now,
+            market_close=get_market_close_time(market_clock) if market_clock else None,
+        )
+
+    return output, request_count
+
+
 # ==========================================================
 # TIMEFRAME SYNCHRONIZATION
 # ==========================================================
@@ -1901,6 +2266,7 @@ def analyze_stock(
     daily_pnl_display=None,
     daily_pnl_verified=False,
     risk_usable=False,
+    market_data=None,
 ):
     """
     Analyze one symbol.
@@ -2078,15 +2444,19 @@ def analyze_stock(
     # Fetch market data
     # ------------------------------------------------------
 
-    bars_1m = get_historical_bars(symbol, "1Min", now)
-    bars_5m = get_historical_bars(symbol, "5Min", now)
-    bars_15m = get_historical_bars(symbol, "15Min", now)
-
-    session_bars_5m = get_session_bars(
-        symbol,
-        "5Min",
-        now,
-    )
+    if market_data is not None:
+        if market_data.get("error"):
+            raise requests.RequestException(market_data["error"])
+        bars_1m = market_data.get("bars_1m", pd.DataFrame())
+        bars_5m = market_data.get("bars_5m", pd.DataFrame())
+        bars_15m = market_data.get("bars_15m", pd.DataFrame())
+        session_bars_5m = market_data.get("session_bars_5m", pd.DataFrame())
+    else:
+        # Standalone Analyze Stock keeps its single-symbol data path.
+        bars_1m = get_historical_bars(symbol, "1Min", now)
+        bars_5m = get_historical_bars(symbol, "5Min", now)
+        bars_15m = get_historical_bars(symbol, "15Min", now)
+        session_bars_5m = get_session_bars(symbol, "5Min", now)
 
     bars_1m = remove_unclosed_candle(
         bars_1m, "1Min", now
@@ -2601,7 +2971,7 @@ def scan_watchlist(
     now=None,
 ):
     """
-    Scan up to 30 symbols.
+    Scan and fully analyze up to 200 symbols.
 
     Production baseline and P/L are read from Neon.
 
@@ -2700,6 +3070,7 @@ def scan_watchlist(
                 account=account,
                 positions=positions,
                 market_clock=market_clock,
+                market_data=market_data_by_symbol.get(symbol),
             )
         except requests.RequestException as exc:
             logger.exception("Alpaca request failed for %s", symbol)
@@ -2723,6 +3094,14 @@ def scan_watchlist(
                 "execution_mode": "READ_ONLY",
                 "error": str(exc)[:300],
             }
+
+    market_data_by_symbol = {}
+    market_data_requests = 0
+    if is_regular_session(scan_now, market_clock) and not is_closing_window(scan_now, market_clock):
+        market_data_by_symbol, market_data_requests = fetch_watchlist_market_data(
+            symbols,
+            now=scan_now,
+        )
 
     # Analyze symbols concurrently with a bounded worker count. Results are
     # reassembled in watchlist order so report ordering remains deterministic.
@@ -2749,6 +3128,8 @@ def scan_watchlist(
         "symbols_scanned": len(symbols),
         "scan_duration_seconds": scan_duration_seconds,
         "analysis_workers": min(MAX_ANALYSIS_WORKERS, len(symbols)) if symbols else 0,
+        "market_data_request_streams": market_data_requests,
+        "market_data_batch_size": MARKET_DATA_BATCH_SIZE,
 
         "current_account_equity": account["equity"],
         "session_start_equity": session_start,
