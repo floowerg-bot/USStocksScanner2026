@@ -66,13 +66,14 @@ from intraday_report_archive import (
 
 from intraday_engine import (
     scan_watchlist,
+    summarize_scan_coverage,
     capture_intraday_session_start,
     get_stock_bars,
     remove_unclosed_candle,
     DEFAULT_SYMBOLS,
     get_market_session,
 )
-from odr_alert_delivery import process_odr_alert_delivery, odr_user_alert_signal, ODR_USER_ALERTS_ENABLED
+from odr_alert_delivery import (process_odr_alert_delivery, odr_user_alert_signal, ODR_USER_ALERTS_ENABLED, odr_report_visible_rows)
 from intraday_odr import (
     initialize_odr_storage,
     scan_odr_market,
@@ -1807,6 +1808,13 @@ def run_intraday_scan(source="automatic"):
             odr_result = run_odr_scan(source=source)
 
         result = scan_watchlist()
+        scan_quality = summarize_scan_coverage(result)
+        logger.info("Intraday scan quality: %s", scan_quality)
+        if scan_quality["quality"] != "COMPLETE":
+            logger.warning(
+                "Intraday scan coverage degraded; do not interpret this cycle as a clean no-signal session: %s",
+                scan_quality,
+            )
         recommendation_storage = {
             "success": True,
             "inserted": 0,
@@ -1912,6 +1920,7 @@ def run_intraday_scan(source="automatic"):
             "telegram_delivery": telegram_delivery,
             "recommendation_storage": recommendation_storage,
             "odr": odr_result,
+            "scan_quality": scan_quality,
             "result": result,
         }
 
@@ -2578,7 +2587,7 @@ def _archive_intraday_report(report_type, session_date, recommendations, summary
 
 def _odr_recommendation_details_text(odr_rows):
     """Format ODR outcomes from their independent ledger and immutable signal snapshots."""
-    rows = [row for row in (odr_rows or []) if isinstance(row, dict) and row.get("entry_price") is not None and row.get("target_price") is not None and row.get("stop_loss") is not None]
+    rows = odr_report_visible_rows(odr_rows)
     lines = [
         "📋 ODR RECOMMENDATION DETAILS — INDEPENDENT LEDGER",
         "━━━━━━━━━━━━━━━━━━━━",
@@ -2587,7 +2596,7 @@ def _odr_recommendation_details_text(odr_rows):
         "ODR outcomes are not included in core risk-approved Intraday performance.",
         "",
     ]
-    status_labels = {"TARGET_HIT": "🎯 TARGET HIT", "STOP_HIT": "🛑 STOP HIT", "CONFIRMED": "🟡 ACTIVE / UNRESOLVED", "EXPIRED": "⌛ EXPIRED", "WATCH": "INTERNAL WATCH — NOT A USER ALERT"}
+    status_labels = {"TARGET_HIT": "🎯 TARGET HIT", "STOP_HIT": "🛑 STOP HIT", "CONFIRMED": "🟡 ACTIVE / UNRESOLVED", "EXPIRED": "⌛ EXPIRED"}
     for row in sorted(rows, key=lambda item: _report_timestamp(item.get("signal_at")) or _report_timestamp(item.get("observed_at")) or datetime.min.replace(tzinfo=NEW_YORK)):
         symbol = str(row.get("symbol") or "N/A").strip().upper()
         status = str(row.get("status") or "N/A").strip().upper()
