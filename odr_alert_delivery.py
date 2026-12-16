@@ -5,6 +5,22 @@ import math
 ODR_USER_ALERTS_ENABLED = False
 
 
+def odr_report_visible_rows(rows):
+    """Keep WATCH/PRE-BUY and every non-confirmed state out of user-facing reports."""
+    allowed = {"CONFIRMED", "TARGET_HIT", "STOP_HIT", "EXPIRED"}
+    visible = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        status = str(row.get("status") or "").strip().upper()
+        if status not in allowed:
+            continue
+        if any(row.get(key) is None for key in ("entry_price", "target_price", "stop_loss")):
+            continue
+        visible.append(row)
+    return visible
+
+
 def odr_user_alert_signal(obs):
     """Return BUY/STRONG BUY only for fully confirmed, risk-valid ODR setups."""
     if not isinstance(obs, dict) or str(obs.get("status") or "").upper() != "CONFIRMED":
