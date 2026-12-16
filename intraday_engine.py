@@ -2566,7 +2566,7 @@ def summarize_scan_coverage(scan_result):
     buys = sum(
         1 for row in rows
         if isinstance(row, dict) and str(row.get("signal") or "").upper().replace("_", " ") == "BUY"
-        and row.get("status") not in ("DATA_ERROR", "ANALYSIS_ERROR")
+        and str(row.get("status") or "").upper() not in ("DATA_ERROR", "ANALYSIS_ERROR")
     )
     strong_buys = sum(
         1 for row in rows
