@@ -8,6 +8,7 @@ on:
       - "gunicorn.conf.py"
       - "test_gunicorn_config.py"
       - "test_intraday_scan_schedule.py"
+      - "test_intraday_scan_quality.py"
       - "intraday_scheduler_monitor.py"
       - "test_intraday_scheduler_monitor.py"
       - "intraday_alert_controls.py"
@@ -98,6 +99,7 @@ jobs:
           python -m unittest \
             test_gunicorn_config.py \
             test_intraday_scan_schedule.py \
+            test_intraday_scan_quality.py \
             test_intraday_scheduler_monitor.py \
             test_intraday_alert_controls.py \
             test_intraday_reports.py \
