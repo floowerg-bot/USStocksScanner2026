@@ -2048,7 +2048,7 @@ def get_multi_stock_bars(symbols, timeframe, now=None, limit_per_symbol=HISTORY_
     }
 
 
-def fetch_watchlist_market_data(symbols, now=None):
+def fetch_watchlist_market_data(symbols, now=None, market_clock=None):
     """
     Fetch all three analysis timeframes for every watchlist symbol.
     Four batches of 50 symbols require 12 market-data request streams for
@@ -2096,12 +2096,6 @@ def fetch_watchlist_market_data(symbols, now=None):
 
             for symbol in batch:
                 output[symbol][key] = frames.get(symbol, pd.DataFrame())
-
-    market_clock = None
-    try:
-        market_clock = get_market_clock()
-    except Exception:
-        logger.exception("Unable to read market clock while preparing session bars")
 
     for symbol in symbols:
         item = output[symbol]
@@ -3101,6 +3095,7 @@ def scan_watchlist(
         market_data_by_symbol, market_data_requests = fetch_watchlist_market_data(
             symbols,
             now=scan_now,
+            market_clock=market_clock,
         )
 
     # Analyze symbols concurrently with a bounded worker count. Results are
