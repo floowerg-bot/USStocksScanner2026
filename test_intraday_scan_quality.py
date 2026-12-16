@@ -1,11 +1,11 @@
 import unittest
 
-from intraday_app import _intraday_scan_quality_summary
+from intraday_engine import summarize_scan_coverage
 
 
 class IntradayScanQualitySummaryTests(unittest.TestCase):
     def test_complete_scan_with_no_signals_is_clean_zero_signal(self):
-        result = _intraday_scan_quality_summary({
+        result = summarize_scan_coverage({
             "symbols_scanned": 30,
             "timestamp": "2026-12-16T11:35:00-05:00",
             "data_feed": "iex",
@@ -22,14 +22,14 @@ class IntradayScanQualitySummaryTests(unittest.TestCase):
             {"symbol": "ERR1", "status": "DATA_ERROR", "signal": "AVOID"},
             {"symbol": "ERR2", "status": "ANALYSIS_ERROR", "signal": "AVOID"},
         ])
-        result = _intraday_scan_quality_summary({"symbols_scanned": 30, "results": rows})
+        result = summarize_scan_coverage({"symbols_scanned": 30, "results": rows})
         self.assertEqual(result["quality"], "INCOMPLETE")
         self.assertEqual(result["data_errors"], 1)
         self.assertEqual(result["analysis_errors"], 1)
         self.assertAlmostEqual(result["coverage_pct"], 93.3, places=1)
 
     def test_missing_symbol_results_mark_scan_incomplete(self):
-        result = _intraday_scan_quality_summary({
+        result = summarize_scan_coverage({
             "symbols_scanned": 30,
             "results": [{"symbol": f"S{i}", "status": "OK", "signal": "WAIT"} for i in range(29)],
         })
@@ -37,5 +37,5 @@ class IntradayScanQualitySummaryTests(unittest.TestCase):
         self.assertEqual(result["symbols_missing"], 1)
 
     def test_invalid_and_empty_scan_results_are_not_clean_zero_signal(self):
-        self.assertEqual(_intraday_scan_quality_summary(None)["quality"], "INVALID_RESULT")
-        self.assertEqual(_intraday_scan_quality_summary({"symbols_scanned": 0, "results": []})["quality"], "NO_SYMBOLS")
+        self.assertEqual(summarize_scan_coverage(None)["quality"], "INVALID_RESULT")
+        self.assertEqual(summarize_scan_coverage({"symbols_scanned": 0, "results": []})["quality"], "NO_SYMBOLS")
