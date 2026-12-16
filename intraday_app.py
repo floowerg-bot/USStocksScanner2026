@@ -72,7 +72,7 @@ from intraday_engine import (
     DEFAULT_SYMBOLS,
     get_market_session,
 )
-from odr_alert_delivery import process_odr_alert_delivery, odr_user_alert_signal, ODR_USER_ALERTS_ENABLED
+from odr_alert_delivery import (process_odr_alert_delivery, odr_user_alert_signal, ODR_USER_ALERTS_ENABLED, odr_report_visible_rows)
 from intraday_odr import (
     initialize_odr_storage,
     scan_odr_market,
@@ -1768,6 +1768,69 @@ def run_odr_scan(source="scheduled"):
 # SCAN
 # ==========================================================
 
+def _intraday_scan_quality_summary(scan_result):
+    """Summarize per-symbol coverage so empty signals cannot hide failed data fetches."""
+    if not isinstance(scan_result, dict):
+        return {
+            "quality": "INVALID_RESULT",
+            "symbols_attempted": 0,
+            "symbols_returned": 0,
+            "data_errors": 0,
+            "analysis_errors": 0,
+            "buy_signals": 0,
+            "strong_buy_signals": 0,
+        }
+
+    rows = scan_result.get("results")
+    rows = rows if isinstance(rows, list) else []
+    try:
+        attempted = max(0, int(scan_result.get("symbols_scanned") or len(rows)))
+    except (TypeError, ValueError, OverflowError):
+        attempted = len(rows)
+
+    data_errors = sum(
+        1 for row in rows
+        if isinstance(row, dict) and str(row.get("status") or "").upper() == "DATA_ERROR"
+    )
+    analysis_errors = sum(
+        1 for row in rows
+        if isinstance(row, dict) and str(row.get("status") or "").upper() == "ANALYSIS_ERROR"
+    )
+    returned = len(rows)
+    missing = max(0, attempted - returned)
+    buys = sum(
+        1 for row in rows
+        if isinstance(row, dict) and str(row.get("signal") or "").upper().replace("_", " ") == "BUY"
+        and row.get("status") not in ("DATA_ERROR", "ANALYSIS_ERROR")
+    )
+    strong_buys = sum(
+        1 for row in rows
+        if isinstance(row, dict) and str(row.get("signal") or "").upper().replace("_", " ") == "STRONG BUY"
+        and row.get("status") not in ("DATA_ERROR", "ANALYSIS_ERROR")
+    )
+    if attempted == 0:
+        quality = "NO_SYMBOLS"
+    elif data_errors or analysis_errors or missing:
+        quality = "INCOMPLETE"
+    else:
+        quality = "COMPLETE"
+
+    return {
+        "quality": quality,
+        "symbols_attempted": attempted,
+        "symbols_returned": returned,
+        "symbols_missing": missing,
+        "data_errors": data_errors,
+        "analysis_errors": analysis_errors,
+        "buy_signals": buys,
+        "strong_buy_signals": strong_buys,
+        "coverage_pct": round((returned - data_errors - analysis_errors) / attempted * 100, 1) if attempted else 0.0,
+        "scan_timestamp": scan_result.get("timestamp"),
+        "data_feed": scan_result.get("data_feed"),
+    }
+
+
+
 def run_intraday_scan(source="automatic"):
 
     if not EVENT_MIGRATION_READY:
@@ -1807,6 +1870,13 @@ def run_intraday_scan(source="automatic"):
             odr_result = run_odr_scan(source=source)
 
         result = scan_watchlist()
+        scan_quality = _intraday_scan_quality_summary(result)
+        logger.info("Intraday scan quality: %s", scan_quality)
+        if scan_quality["quality"] != "COMPLETE":
+            logger.warning(
+                "Intraday scan coverage degraded; do not interpret this cycle as a clean no-signal session: %s",
+                scan_quality,
+            )
         recommendation_storage = {
             "success": True,
             "inserted": 0,
@@ -1912,6 +1982,7 @@ def run_intraday_scan(source="automatic"):
             "telegram_delivery": telegram_delivery,
             "recommendation_storage": recommendation_storage,
             "odr": odr_result,
+            "scan_quality": scan_quality,
             "result": result,
         }
 
@@ -2578,7 +2649,7 @@ def _archive_intraday_report(report_type, session_date, recommendations, summary
 
 def _odr_recommendation_details_text(odr_rows):
     """Format ODR outcomes from their independent ledger and immutable signal snapshots."""
-    rows = [row for row in (odr_rows or []) if isinstance(row, dict) and row.get("entry_price") is not None and row.get("target_price") is not None and row.get("stop_loss") is not None]
+    rows = odr_report_visible_rows(odr_rows)
     lines = [
         "📋 ODR RECOMMENDATION DETAILS — INDEPENDENT LEDGER",
         "━━━━━━━━━━━━━━━━━━━━",
@@ -2587,7 +2658,7 @@ def _odr_recommendation_details_text(odr_rows):
         "ODR outcomes are not included in core risk-approved Intraday performance.",
         "",
     ]
-    status_labels = {"TARGET_HIT": "🎯 TARGET HIT", "STOP_HIT": "🛑 STOP HIT", "CONFIRMED": "🟡 ACTIVE / UNRESOLVED", "EXPIRED": "⌛ EXPIRED", "WATCH": "INTERNAL WATCH — NOT A USER ALERT"}
+    status_labels = {"TARGET_HIT": "🎯 TARGET HIT", "STOP_HIT": "🛑 STOP HIT", "CONFIRMED": "🟡 ACTIVE / UNRESOLVED", "EXPIRED": "⌛ EXPIRED"}
     for row in sorted(rows, key=lambda item: _report_timestamp(item.get("signal_at")) or _report_timestamp(item.get("observed_at")) or datetime.min.replace(tzinfo=NEW_YORK)):
         symbol = str(row.get("symbol") or "N/A").strip().upper()
         status = str(row.get("status") or "N/A").strip().upper()
