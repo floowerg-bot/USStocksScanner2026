@@ -221,6 +221,37 @@ class ODRUserAlertSignalTests(unittest.TestCase):
 
 
 
+class ODRReportVisibilityTests(unittest.TestCase):
+    def test_watch_rows_with_stale_levels_are_excluded(self):
+        rows = [
+            {"symbol": "AAPL", "status": "WATCH", "entry_price": 100,
+             "target_price": 103, "stop_loss": 98},
+            {"symbol": "MSFT", "status": "CONFIRMED", "entry_price": 100,
+             "target_price": 103, "stop_loss": 98},
+        ]
+        visible = odr_delivery.odr_report_visible_rows(rows)
+        self.assertEqual([row["symbol"] for row in visible], ["MSFT"])
+
+    def test_pre_buy_and_unknown_states_are_excluded(self):
+        rows = [
+            {"symbol": "AAPL", "status": "PRE-BUY", "entry_price": 100,
+             "target_price": 103, "stop_loss": 98},
+            {"symbol": "MSFT", "status": "UNKNOWN", "entry_price": 100,
+             "target_price": 103, "stop_loss": 98},
+        ]
+        self.assertEqual(odr_delivery.odr_report_visible_rows(rows), [])
+
+    def test_confirmed_and_resolved_rows_require_complete_levels(self):
+        rows = [
+            {"symbol": "AAPL", "status": "TARGET_HIT", "entry_price": 100,
+             "target_price": 103, "stop_loss": 98},
+            {"symbol": "MSFT", "status": "STOP_HIT", "entry_price": 100,
+             "target_price": None, "stop_loss": 98},
+        ]
+        visible = odr_delivery.odr_report_visible_rows(rows)
+        self.assertEqual([row["symbol"] for row in visible], ["AAPL"])
+
+
 class ODRUserAlertReleaseGateTests(unittest.TestCase):
     def test_user_alerts_remain_disabled_until_strategy_release_gate_passes(self):
         self.assertFalse(odr_delivery.ODR_USER_ALERTS_ENABLED)
