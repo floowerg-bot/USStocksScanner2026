@@ -45,7 +45,7 @@ class IntradayUniverseBatchTests(unittest.TestCase):
         self.assertEqual(kwargs["params"]["timeframe"], "1Min")
         self.assertEqual(
             kwargs["params"]["start"],
-            (now - pd.Timedelta(days=1)).isoformat(),
+            (now - pd.Timedelta(hours=12)).isoformat(),
         )
 
     def test_full_universe_is_fetched_and_analyzed_in_50_symbol_batches(self):
@@ -100,8 +100,10 @@ class IntradayUniverseBatchTests(unittest.TestCase):
         self.assertEqual(request.call_args_list[1].kwargs["params"]["page_token"], "page-2")
 
     def test_timeframe_lookbacks_cover_previous_sessions(self):
-        self.assertEqual(intraday_engine.HISTORY_LOOKBACK_DAYS, {
-            "1Min": 1, "5Min": 2, "15Min": 5,
+        self.assertEqual(intraday_engine.HISTORY_LOOKBACK, {
+            "1Min": pd.Timedelta(hours=12),
+            "5Min": pd.Timedelta(days=5),
+            "15Min": pd.Timedelta(days=5),
         })
 
 
