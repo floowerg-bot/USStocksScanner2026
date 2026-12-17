@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+import pandas_market_calendars as mcal
 
 from intraday_volume_profile import calculate_session_volume_profile
 import requests
@@ -248,11 +249,13 @@ def fetch_alpaca_1m_bars(
 
 
 def _regular_session_only(frame: pd.DataFrame) -> pd.DataFrame:
+    """Keep bars inside actual NYSE sessions, including holidays and early closes."""
+    empty = pd.DataFrame(
+        columns=["Open", "High", "Low", "Close", "Volume"],
+        index=pd.DatetimeIndex([], tz="UTC"),
+    )
     if frame is None or frame.empty:
-        return pd.DataFrame(
-            columns=["Open", "High", "Low", "Close", "Volume"],
-            index=pd.DatetimeIndex([], tz="UTC"),
-        )
+        return empty
 
     if (
         not isinstance(frame.index, pd.DatetimeIndex)
@@ -260,19 +263,35 @@ def _regular_session_only(frame: pd.DataFrame) -> pd.DataFrame:
     ):
         raise ValueError("Bar index must be timezone-aware")
 
-    local = frame.copy()
-    ny = local.index.tz_convert(NY)
-    minute_of_day = ny.hour * 60 + ny.minute
+    local = frame.copy().sort_index()
+    utc_index = local.index.tz_convert(UTC)
+    ny = utc_index.tz_convert(NY)
+    first_day = ny.min().date()
+    last_day = ny.max().date()
 
-    local = local.loc[
-        (ny.weekday < 5)
-        & (minute_of_day >= 570)
-        & (minute_of_day < 960)
-    ]
+    calendar = mcal.get_calendar("NYSE")
+    schedule = calendar.schedule(
+        start_date=first_day,
+        end_date=last_day,
+    )
+    if schedule.empty:
+        return empty
 
-    return local.sort_index().loc[
-        ~local.index.duplicated(keep="last")
-    ]
+    session_dates = pd.Series(ny.date, index=local.index)
+    keep = pd.Series(False, index=local.index)
+    for session_label, session in schedule.iterrows():
+        session_day = session_label.date()
+        market_open = pd.Timestamp(session["market_open"]).tz_convert(UTC)
+        market_close = pd.Timestamp(session["market_close"]).tz_convert(UTC)
+        keep |= (
+            (session_dates == session_day)
+            & (utc_index >= market_open)
+            & (utc_index < market_close)
+        )
+
+    result = local.loc[keep.to_numpy()].copy()
+    result.index = utc_index[keep.to_numpy()]
+    return result.loc[~result.index.duplicated(keep="last")]
 
 
 def load_symbol_data(
