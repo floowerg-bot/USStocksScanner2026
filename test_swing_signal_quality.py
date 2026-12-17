@@ -65,6 +65,16 @@ class SwingSignalQualityTests(unittest.TestCase):
     def test_no_location_points_for_empty_room_below_resistance(self):
         self.assertEqual(location_score(257.23, 278.37, 0.04), 0)
 
+    def test_card_levels_never_fabricate_percentage_fallbacks(self):
+        with self.assertRaises(ValueError):
+            recommendation_card_levels({"entry_price": 100}, 100)
+        levels = recommendation_card_levels({
+            "entry_price": 100, "target_price": 120, "stop_price": 90
+        })
+        self.assertEqual(levels, {
+            "entry_price": 100.0, "target_price": 120.0, "stop_price": 90.0
+        })
+
     def test_structural_levels_use_overhead_resistance_and_recent_support(self):
         close = [100 + index * 0.1 for index in range(70)]
         high = [value + 1 for value in close]
