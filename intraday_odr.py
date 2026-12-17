@@ -624,6 +624,18 @@ def scan_odr_market(symbols, now=None):
             frame,_=fetch_alpaca_bars(symbol,start,now,page_limit=1000,max_pages=2)
             if len(frame): frame=frame.loc[frame.index+pd.Timedelta(minutes=1)<=pd.Timestamp(now).tz_convert("UTC")]
             obs=analyze_odr(frame,now=now); obs["symbol"]=symbol; obs["data_bars"]=len(frame)
+            log.info(
+                "ODR symbol diagnostic symbol=%s status=%s reason=%s data_bars=%s "
+                "timestamp=%s dip_pct=%s bars_after_low=%s higher_low=%s "
+                "vwap_reclaimed=%s breakout=%s momentum_up=%s trend_bullish_5m=%s "
+                "score=%s risk_reward=%s entry=%s target=%s stop=%s",
+                symbol, obs.get("status"), obs.get("reason"), obs.get("data_bars"),
+                obs.get("timestamp"), obs.get("dip_pct"), obs.get("bars_after_low"),
+                obs.get("higher_low"), obs.get("vwap_reclaimed"), obs.get("breakout"),
+                obs.get("momentum_up"), obs.get("trend_bullish_5m"), obs.get("score"),
+                obs.get("risk_reward"), obs.get("entry_price"), obs.get("target_price"),
+                obs.get("stop_loss"),
+            )
             if obs["status"] in ("WATCH","CONFIRMED"):
                 saved=save_odr_observation(symbol,obs,now)
                 if saved.get("alert_required"): alerts.append(obs)
