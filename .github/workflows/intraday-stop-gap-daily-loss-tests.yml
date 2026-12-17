@@ -8,6 +8,13 @@ on:
       - "intraday_backtest.py"
       - "test_intraday_stop_gap_daily_loss.py"
       - ".github/workflows/intraday-stop-gap-daily-loss-tests.yml"
+  pull_request:
+    branches:
+      - "intraday-production"
+    paths:
+      - "intraday_backtest.py"
+      - "test_intraday_stop_gap_daily_loss.py"
+      - ".github/workflows/intraday-stop-gap-daily-loss-tests.yml"
 
 jobs:
   regression-tests:
