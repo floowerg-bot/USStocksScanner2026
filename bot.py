@@ -901,12 +901,30 @@ def check_sharia(symbol):
                 SHARIA_UNKNOWN_CACHE_HOURS,
             )
         else:
-            logger.exception("Mizan HTTP request failed for %s", symbol)
+            sharia_cache[symbol] = {
+                "status": "UNKNOWN",
+                "timestamp": now
+            }
+            save_json(SHARIA_CACHE_FILE, sharia_cache)
+            logger.warning(
+                "Mizan HTTP request failed for %s (HTTP %s); "
+                "caching fail-closed UNKNOWN for %s hour",
+                symbol, status_code, SHARIA_UNKNOWN_CACHE_HOURS
+            )
 
         return "UNKNOWN"
 
-    except Exception:
-        logger.exception("Mizan check failed for %s", symbol)
+    except Exception as error:
+        sharia_cache[symbol] = {
+            "status": "UNKNOWN",
+            "timestamp": now
+        }
+        save_json(SHARIA_CACHE_FILE, sharia_cache)
+        logger.warning(
+            "Mizan unavailable for %s (%s); "
+            "caching fail-closed UNKNOWN for %s hour",
+            symbol, type(error).__name__, SHARIA_UNKNOWN_CACHE_HOURS
+        )
         return "UNKNOWN"
 
 
@@ -2074,6 +2092,16 @@ def send_recommendation_card(chat_id, item):
 # MARKET SCAN
 # ==========================================================
 
+def filter_persisted_scan_recommendations(candidates):
+    """Only return candidates backed by a persisted ACTIVE recommendation."""
+    return [
+        item for item in candidates
+        if isinstance(item, dict)
+        and item.get("entry_allowed") is True
+        and item.get("entry_from_record") is True
+    ]
+
+
 def scan_market():
     global latest_results
 
@@ -2327,10 +2355,23 @@ def scan_market():
             x for x in halal_early
             if x["entry_allowed"] and not x.get("entry_quote_blocked")
         ]
+        alert_candidates = halal_strong + halal_medium + confirmed_early
         eligible = sorted(
-            halal_strong + halal_medium + confirmed_early,
+            filter_persisted_scan_recommendations(alert_candidates),
             key=lambda x: (x["score"], x["entry_allowed"]),
             reverse=True
+        )
+        excluded_unpersisted = [
+            item for item in alert_candidates
+            if not (
+                isinstance(item, dict)
+                and item.get("entry_allowed") is True
+                and item.get("entry_from_record") is True
+            )
+        ]
+        logger.info(
+            "Swing scan delivery filter: persisted=%s excluded_unpersisted=%s",
+            len(eligible), len(excluded_unpersisted)
         )
 
         return report, eligible[:MAX_ALERTS]

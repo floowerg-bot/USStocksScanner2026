@@ -480,6 +480,31 @@ class ProductionScannerTests(unittest.TestCase):
         add.assert_called_once_with(12345, "NVDA")
         self.assertIn("لم يتم تأكيد الإضافة", send.call_args.args[1])
 
+    def test_scan_delivery_excludes_candidates_without_persisted_records(self):
+        candidates = [
+            {"symbol": "AAA", "entry_allowed": True, "entry_from_record": True},
+            {"symbol": "BBB", "entry_allowed": True},  # e.g. MEDIUM, not persisted
+            {"symbol": "CCC", "entry_allowed": False, "entry_from_record": True},
+            {"symbol": "DDD", "entry_allowed": True, "entry_from_record": True},
+        ]
+        result = bot.filter_persisted_scan_recommendations(candidates)
+        self.assertEqual([item["symbol"] for item in result], ["AAA", "DDD"])
+
+    def test_mizan_timeout_caches_unknown_and_fails_closed(self):
+        original = bot.sharia_cache.copy()
+        bot.sharia_cache.pop("TEST_TIMEOUT", None)
+        try:
+            with (
+                patch.object(bot.requests, "get", side_effect=bot.requests.Timeout("read timeout")),
+                patch.object(bot, "save_json", return_value=True) as save,
+            ):
+                self.assertEqual(bot.check_sharia("TEST_TIMEOUT"), "UNKNOWN")
+            self.assertEqual(bot.sharia_cache["TEST_TIMEOUT"]["status"], "UNKNOWN")
+            save.assert_called_once_with(bot.SHARIA_CACHE_FILE, bot.sharia_cache)
+        finally:
+            bot.sharia_cache.clear()
+            bot.sharia_cache.update(original)
+
     def test_incomplete_universe_scan_does_not_issue_recommendations(self):
         universe = {symbol: ["NASDAQ-100"] for symbol in ["AAA", "BBB", "CCC", "DDD", "EEE"]}
         analyzed = {
