@@ -6,6 +6,8 @@ on:
     paths:
       - "intraday_backtest.py"
       - "test_intraday_backtest.py"
+      - "intraday_volume_profile.py"
+      - "test_intraday_volume_profile.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-backtest-tests.yml"
 
@@ -31,8 +33,8 @@ jobs:
 
       - name: Check backtest syntax
         run: |
-          python -m py_compile intraday_backtest.py
+          python -m py_compile intraday_backtest.py intraday_volume_profile.py
 
       - name: Run historical backtest tests
         run: |
-          python -m unittest test_intraday_backtest -v
+          python -m unittest test_intraday_backtest test_intraday_volume_profile -v
