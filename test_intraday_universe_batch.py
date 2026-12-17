@@ -78,7 +78,7 @@ class IntradayUniverseBatchTests(unittest.TestCase):
         self.assertTrue(all(not item["session_bars_5m"].empty for item in data.values()))
 
     def test_multi_symbol_history_paginates_then_caps_each_symbol(self):
-        now = datetime(2026, 12, 16, 15, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 16, 20, 0, tzinfo=timezone.utc)
         def make_bars(start_minute, count):
             return [{
                 "t": (pd.Timestamp("2026-12-16T14:30:00Z") + pd.Timedelta(minutes=i)).isoformat(),
