@@ -69,11 +69,13 @@ def calculate_session_volume_profile(
         target = total * float(value_area_fraction)
 
         while covered < target:
-            lower = low_bucket - 1
-            upper = high_bucket + 1
-            lower_volume = volume_by_bin.get(lower, 0.0)
-            upper_volume = volume_by_bin.get(upper, 0.0)
-            if lower_volume == 0 and upper_volume == 0:
+            lower_candidates = [key for key in volume_by_bin if key < low_bucket]
+            upper_candidates = [key for key in volume_by_bin if key > high_bucket]
+            lower = max(lower_candidates) if lower_candidates else None
+            upper = min(upper_candidates) if upper_candidates else None
+            lower_volume = volume_by_bin.get(lower, 0.0) if lower is not None else -1.0
+            upper_volume = volume_by_bin.get(upper, 0.0) if upper is not None else -1.0
+            if lower is None and upper is None:
                 break
             if upper_volume > lower_volume:
                 high_bucket = upper
