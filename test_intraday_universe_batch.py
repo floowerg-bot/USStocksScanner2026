@@ -43,6 +43,10 @@ class IntradayUniverseBatchTests(unittest.TestCase):
         self.assertEqual(kwargs["params"]["symbols"], "AAPL,MSFT")
         self.assertEqual(kwargs["params"]["limit"], 400)
         self.assertEqual(kwargs["params"]["timeframe"], "1Min")
+        self.assertEqual(
+            kwargs["params"]["start"],
+            (now - pd.Timedelta(days=1)).isoformat(),
+        )
 
     def test_full_universe_is_fetched_and_analyzed_in_50_symbol_batches(self):
         symbols = intraday_engine.DEFAULT_SYMBOLS
@@ -72,6 +76,33 @@ class IntradayUniverseBatchTests(unittest.TestCase):
         self.assertTrue(all(not item["bars_5m"].empty for item in data.values()))
         self.assertTrue(all(not item["bars_15m"].empty for item in data.values()))
         self.assertTrue(all(not item["session_bars_5m"].empty for item in data.values()))
+
+    def test_multi_symbol_history_paginates_then_caps_each_symbol(self):
+        now = datetime(2026, 12, 16, 15, 0, tzinfo=timezone.utc)
+        def make_bars(start_minute, count):
+            return [{
+                "t": (pd.Timestamp("2026-12-16T14:00:00Z") + pd.Timedelta(minutes=i)).isoformat(),
+                "o": 100, "h": 101, "l": 99, "c": 100.5, "v": 1000,
+            } for i in range(start_minute, start_minute + count)]
+
+        first_page = {"bars": {"AAPL": make_bars(0, 200)}, "next_page_token": "page-2"}
+        second_page = {"bars": {"AAPL": make_bars(200, 100)}}
+        with patch.object(intraday_engine, "_get", side_effect=[first_page, second_page]) as request, patch.object(
+            intraday_engine, "filter_regular_session_history", side_effect=lambda frame, now=None: frame
+        ):
+            result = intraday_engine.get_multi_stock_bars(
+                ["AAPL"], "1Min", now=now, limit_per_symbol=200
+            )
+
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(len(result["AAPL"]), 200)
+        self.assertEqual(result["AAPL"].index[-1], pd.Timestamp("2026-12-16T18:59:00Z"))
+        self.assertEqual(request.call_args_list[1].kwargs["params"]["page_token"], "page-2")
+
+    def test_timeframe_lookbacks_cover_previous_sessions(self):
+        self.assertEqual(intraday_engine.HISTORY_LOOKBACK_DAYS, {
+            "1Min": 1, "5Min": 2, "15Min": 5,
+        })
 
 
 if __name__ == "__main__":
