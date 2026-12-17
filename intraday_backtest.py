@@ -4,6 +4,8 @@ Standalone research tool. It does not import or modify the live engine and
 never submits, modifies, or cancels an order.
 
 Strategy: long-only hybrid of Opening Range Breakout (ORB) and VWAP Pullback.
+Optional Volume Profile filtering is a shadow-only comparison path; it is
+disabled for baseline runs and never changes production signal generation.
 Base data: Alpaca 1-minute bars; 5m/15m bars are resampled locally so all
 signals share one clock and can be evaluated without future candles.
 
@@ -27,6 +29,9 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+import pandas_market_calendars as mcal
+
+from intraday_volume_profile import calculate_session_volume_profile
 import requests
 
 LOG = logging.getLogger("intraday_backtest")
@@ -244,11 +249,13 @@ def fetch_alpaca_1m_bars(
 
 
 def _regular_session_only(frame: pd.DataFrame) -> pd.DataFrame:
+    """Keep bars inside actual NYSE sessions, including holidays and early closes."""
+    empty = pd.DataFrame(
+        columns=["Open", "High", "Low", "Close", "Volume"],
+        index=pd.DatetimeIndex([], tz="UTC"),
+    )
     if frame is None or frame.empty:
-        return pd.DataFrame(
-            columns=["Open", "High", "Low", "Close", "Volume"],
-            index=pd.DatetimeIndex([], tz="UTC"),
-        )
+        return empty
 
     if (
         not isinstance(frame.index, pd.DatetimeIndex)
@@ -256,19 +263,35 @@ def _regular_session_only(frame: pd.DataFrame) -> pd.DataFrame:
     ):
         raise ValueError("Bar index must be timezone-aware")
 
-    local = frame.copy()
-    ny = local.index.tz_convert(NY)
-    minute_of_day = ny.hour * 60 + ny.minute
+    local = frame.copy().sort_index()
+    utc_index = local.index.tz_convert(UTC)
+    ny = utc_index.tz_convert(NY)
+    first_day = ny.min().date()
+    last_day = ny.max().date()
 
-    local = local.loc[
-        (ny.weekday < 5)
-        & (minute_of_day >= 570)
-        & (minute_of_day < 960)
-    ]
+    calendar = mcal.get_calendar("NYSE")
+    schedule = calendar.schedule(
+        start_date=first_day,
+        end_date=last_day,
+    )
+    if schedule.empty:
+        return empty
 
-    return local.sort_index().loc[
-        ~local.index.duplicated(keep="last")
-    ]
+    session_dates = pd.Series(ny.date, index=local.index)
+    keep = pd.Series(False, index=local.index)
+    for session_label, session in schedule.iterrows():
+        session_day = session_label.date()
+        market_open = pd.Timestamp(session["market_open"]).tz_convert(UTC)
+        market_close = pd.Timestamp(session["market_close"]).tz_convert(UTC)
+        keep |= (
+            (session_dates == session_day)
+            & (utc_index >= market_open)
+            & (utc_index < market_close)
+        )
+
+    result = local.loc[keep.to_numpy()].copy()
+    result.index = utc_index[keep.to_numpy()]
+    return result.loc[~result.index.duplicated(keep="last")]
 
 
 def load_symbol_data(
@@ -461,6 +484,7 @@ def _resample_session(
 def _build_signal_frame(
     raw: pd.DataFrame,
     config: BacktestConfig,
+    volume_profile_filter: bool = False,
 ) -> pd.DataFrame:
     """Create point-in-time BUY candidates using only fully closed candles."""
     bars = _regular_session_only(raw)
@@ -469,6 +493,9 @@ def _build_signal_frame(
         return pd.DataFrame()
 
     one = bars.copy()
+    if volume_profile_filter:
+        # Cumulative levels use only bars available through each 1m close.
+        one = one.join(calculate_session_volume_profile(one))
     one_ny = one.index.tz_convert(NY)
 
     day_key = pd.Series(one_ny.date, index=one.index)
@@ -658,6 +685,7 @@ def _build_signal_frame(
         merged["Close"] > merged["VWAP"]
     )
 
+
     # ORB breakout comparison is reset at every NY session.
     previous_close = merged["Close"].groupby(
         session_key,
@@ -724,6 +752,26 @@ def _build_signal_frame(
         ["ORB", "VWAP_PULLBACK"],
         default="",
     )
+
+    if volume_profile_filter:
+        profile_breakout = (
+            (merged["Close"] > merged["VAH"])
+            & (merged["Close"] > merged["POC"])
+        )
+        profile_pullback = (
+            (merged["Low"] <= merged["POC"] + merged["5M_ATR"] * 0.25)
+            & (merged["Close"] > merged["POC"])
+        )
+        profile_ok = np.where(
+            merged["SETUP"].eq("ORB"),
+            profile_breakout,
+            np.where(
+                merged["SETUP"].eq("VWAP_PULLBACK"),
+                profile_pullback,
+                False,
+            ),
+        )
+        merged.loc[~profile_ok, "SETUP"] = ""
 
     merged["SIGNAL"] = np.where(
         merged["SETUP"].ne("")
@@ -1007,6 +1055,7 @@ def run_backtest(
     symbol_frames: Dict[str, pd.DataFrame],
     config: Optional[BacktestConfig] = None,
     session_policy: str = "close",
+    volume_profile_filter: bool = False,
 ) -> dict:
     """Run one portfolio simulation. session_policy is 'close' or 'hold'."""
     config = config or BacktestConfig()
@@ -1060,7 +1109,9 @@ def run_backtest(
             )
             continue
 
-        prepared = _build_signal_frame(frame, config)
+        prepared = _build_signal_frame(
+            frame, config, volume_profile_filter=volume_profile_filter
+        )
 
         if prepared.empty:
             LOG.warning(
@@ -1645,18 +1696,21 @@ def run_comparison(
     symbol_frames: Dict[str, pd.DataFrame],
     config: Optional[BacktestConfig] = None,
 ) -> dict:
+    """Compare baseline and Volume Profile filter under identical execution rules."""
     config = config or BacktestConfig()
 
     return {
-        "close_at_session_end": run_backtest(
-            symbol_frames,
-            config,
-            "close",
+        "baseline_close_at_session_end": run_backtest(
+            symbol_frames, config, "close", volume_profile_filter=False
         ),
-        "hold_overnight_until_target_or_stop": run_backtest(
-            symbol_frames,
-            config,
-            "hold",
+        "baseline_hold_overnight": run_backtest(
+            symbol_frames, config, "hold", volume_profile_filter=False
+        ),
+        "volume_profile_close_at_session_end": run_backtest(
+            symbol_frames, config, "close", volume_profile_filter=True
+        ),
+        "volume_profile_hold_overnight": run_backtest(
+            symbol_frames, config, "hold", volume_profile_filter=True
         ),
     }
 
