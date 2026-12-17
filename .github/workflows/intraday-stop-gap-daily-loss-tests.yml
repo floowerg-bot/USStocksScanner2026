@@ -1,0 +1,35 @@
+name: Intraday STOP_GAP and Daily Loss Regression Tests
+
+on:
+  push:
+    branches:
+      - "test/intraday-stop-gap-daily-loss-regressions"
+    paths:
+      - "intraday_backtest.py"
+      - "test_intraday_stop_gap_daily_loss.py"
+      - ".github/workflows/intraday-stop-gap-daily-loss-tests.yml"
+
+jobs:
+  regression-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pandas requests
+
+      - name: Check syntax
+        run: |
+          python -m py_compile intraday_backtest.py test_intraday_stop_gap_daily_loss.py
+
+      - name: Run STOP_GAP and Daily Loss regressions
+        run: |
+          python -m unittest -v test_intraday_stop_gap_daily_loss
