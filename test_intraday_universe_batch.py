@@ -14,7 +14,7 @@ class IntradayUniverseBatchTests(unittest.TestCase):
         self.assertEqual(len(set(intraday_engine.DEFAULT_SYMBOLS)), 200)
 
     def test_multi_symbol_request_uses_batched_endpoint_and_aggregate_limit(self):
-        now = datetime(2026, 12, 16, 15, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 16, 20, 0, tzinfo=timezone.utc)
         bars = [{
             "t": "2026-12-16T14:59:00Z",
             "o": 100,
@@ -81,7 +81,7 @@ class IntradayUniverseBatchTests(unittest.TestCase):
         now = datetime(2026, 12, 16, 15, 0, tzinfo=timezone.utc)
         def make_bars(start_minute, count):
             return [{
-                "t": (pd.Timestamp("2026-12-16T14:00:00Z") + pd.Timedelta(minutes=i)).isoformat(),
+                "t": (pd.Timestamp("2026-12-16T14:30:00Z") + pd.Timedelta(minutes=i)).isoformat(),
                 "o": 100, "h": 101, "l": 99, "c": 100.5, "v": 1000,
             } for i in range(start_minute, start_minute + count)]
 
@@ -96,7 +96,7 @@ class IntradayUniverseBatchTests(unittest.TestCase):
 
         self.assertEqual(request.call_count, 2)
         self.assertEqual(len(result["AAPL"]), 200)
-        self.assertEqual(result["AAPL"].index[-1], pd.Timestamp("2026-12-16T18:59:00Z"))
+        self.assertEqual(result["AAPL"].index[-1], pd.Timestamp("2026-12-16T19:29:00Z"))
         self.assertEqual(request.call_args_list[1].kwargs["params"]["page_token"], "page-2")
 
     def test_timeframe_lookbacks_cover_previous_sessions(self):
