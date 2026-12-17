@@ -202,8 +202,8 @@ def _rsi(s, n=14):
     return out.mask((dn==0)&(up>0),100).mask((up==0)&(dn>0),0)
 
 
-def _is_vwap_reclaim(previous_close, close, previous_vwap, current_vwap):
-    """True only when each close is compared with its own cumulative session VWAP."""
+def _is_vwap_reclaim(previous_close, close, previous_vwap, current_vwap, prior_reclaim=False):
+    """A reclaim remains valid while price holds above VWAP after crossing it."""
     try:
         previous_close, close, previous_vwap, current_vwap = map(
             float, (previous_close, close, previous_vwap, current_vwap)
@@ -211,7 +211,11 @@ def _is_vwap_reclaim(previous_close, close, previous_vwap, current_vwap):
     except (TypeError, ValueError, OverflowError):
         return False
     values = (previous_close, close, previous_vwap, current_vwap)
-    return all(math.isfinite(value) for value in values) and previous_close <= previous_vwap and close > current_vwap
+    return (
+        all(math.isfinite(value) for value in values)
+        and close > current_vwap
+        and (bool(prior_reclaim) or previous_close <= previous_vwap)
+    )
 
 
 def _higher_low(df, from_idx):
@@ -256,7 +260,18 @@ def analyze_odr(data, now=None):
     vwap=float(vwap_series.iloc[-1]) if pd.notna(vwap_series.iloc[-1]) else None
     previous_vwap=float(vwap_series.iloc[-2]) if len(vwap_series)>1 and pd.notna(vwap_series.iloc[-2]) else None
     previous_close=float(df.Close.iloc[-2])
-    vwap_reclaim=_is_vwap_reclaim(previous_close, close, previous_vwap, vwap)
+    reclaim_start=max(1,li+1)
+    prior_reclaim=any(
+        _is_vwap_reclaim(
+            df.Close.iloc[i-1], df.Close.iloc[i],
+            vwap_series.iloc[i-1], vwap_series.iloc[i]
+        )
+        for i in range(reclaim_start, len(df)-1)
+        if pd.notna(vwap_series.iloc[i-1]) and pd.notna(vwap_series.iloc[i])
+    )
+    vwap_reclaim=_is_vwap_reclaim(
+        previous_close, close, previous_vwap, vwap, prior_reclaim=prior_reclaim
+    )
     swing=float(df.High.iloc[-6:-1].max())
     breakout=close>swing
     rnow=float(rsis.iloc[-1]) if pd.notna(rsis.iloc[-1]) else None
@@ -309,7 +324,9 @@ def analyze_odr(data, now=None):
         "opening_price":round(op,6),"opening_low":round(opening_low,6),"dip_pct":round(dip*100,4),
         "bars_after_low":bars_after,"higher_low":bool(higher),"latest_pivot_low":pivot,
         "last_price":round(close,6),"vwap":round(vwap,6) if vwap else None,
-        "vwap_reclaimed":vwap_reclaim,"swing_high":round(swing,6),"breakout":bool(breakout),
+        "vwap_reclaimed":vwap_reclaim,"vwap_reclaim_prior_event":prior_reclaim,
+        "vwap_holding":bool(vwap is not None and close>vwap),
+        "swing_high":round(swing,6),"breakout":bool(breakout),
         "rsi":round(rnow,3) if rnow is not None else None,"momentum_up":momentum,
         "trend_bullish_5m":trend,"atr":round(atr,6),"ifvg_reclaimed":ifvg,"ifvg_zone":zone,
         "seller_absorption_estimate":absorption_proxy,
