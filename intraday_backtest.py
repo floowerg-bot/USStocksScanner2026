@@ -4,6 +4,8 @@ Standalone research tool. It does not import or modify the live engine and
 never submits, modifies, or cancels an order.
 
 Strategy: long-only hybrid of Opening Range Breakout (ORB) and VWAP Pullback.
+Optional Volume Profile filtering is a shadow-only comparison path; it is
+disabled for baseline runs and never changes production signal generation.
 Base data: Alpaca 1-minute bars; 5m/15m bars are resampled locally so all
 signals share one clock and can be evaluated without future candles.
 
