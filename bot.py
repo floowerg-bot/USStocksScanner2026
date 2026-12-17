@@ -31,6 +31,7 @@ from swing_signal_quality import (
     validate_entry_quote,
     recommendation_card_levels,
     standard_entry_allowed,
+    structural_trade_levels,
 )
 
 
@@ -1205,6 +1206,7 @@ def analyze_stock(symbol):
         support = float(low.iloc[-21:-1].min())
         price_action = price_action_confirmation(close, high, low)
         rebound_guard = reject_sharp_selloff_rebound(close)
+        structural_levels = structural_trade_levels(price, high, low, close)
 
         if min(price, resistance, support) <= 0:
             return None
@@ -1316,7 +1318,10 @@ def analyze_stock(symbol):
             "near_resistance": near_resistance,
             "extended": extended,
             "price_action": price_action,
-            "rebound_guard": rebound_guard
+            "rebound_guard": rebound_guard,
+            "target_price": structural_levels["target_price"] if structural_levels else None,
+            "stop_price": structural_levels["stop_price"] if structural_levels else None,
+            "structural_levels": structural_levels
         }
 
     except Exception:
@@ -2025,8 +2030,8 @@ def recommendation_keyboard(symbol):
 def send_recommendation_card(chat_id, item):
     symbol = item["symbol"]
     price = float(item["price"])
-    target_price = float(item.get("target_price") or price * 1.10)
-    stop_price = float(item.get("stop_price") or price * 0.95)
+    target_price = float(item["target_price"])
+    stop_price = float(item["stop_price"])
     price_label_en = "Entry" if item.get("entry_from_record") else "Price"
     price_label_ar = "الدخول" if item.get("entry_from_record") else "السعر"
 
@@ -2211,7 +2216,15 @@ def scan_market():
         ready = [
             x for x in halal_strong + halal_early
             if x["entry_allowed"]
+            and (x["signal"] == "EARLY OPPORTUNITY"
+                 or isinstance(x.get("structural_levels"), dict))
         ]
+        for item in halal_strong:
+            if item["entry_allowed"] and not isinstance(item.get("structural_levels"), dict):
+                item["entry_allowed"] = False
+                item["entry_quote_blocked"] = True
+                item["entry_block_reason"] = "NO_VALID_STRUCTURAL_LEVELS"
+                logger.info("Entry blocked for %s: no structural target with minimum 2R", item["symbol"])
         validated_ready_count = 0
 
         for item in ready:

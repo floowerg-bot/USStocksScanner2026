@@ -124,12 +124,16 @@ def location_score(price, resistance, distance_ema):
     return 15 if price > resistance and distance_ema <= 0.08 else 0
 
 
-def recommendation_card_levels(record, fallback_price):
-    """Return Telegram entry/target/stop from the persisted virtual position."""
-    fallback = float(fallback_price or 0)
-    entry = float(record.get("entry_price") or record.get("entry") or fallback)
-    target = float(record.get("target_price") or record.get("target") or entry * 1.10)
-    stop = float(record.get("stop_price") or record.get("stop") or entry * 0.95)
+def recommendation_card_levels(record, fallback_price=None):
+    """Return only persisted trade levels; never fabricate percentage fallbacks."""
+    try:
+        entry = float(record.get("entry_price") or record.get("entry") or 0)
+        target = float(record.get("target_price") or record.get("target") or 0)
+        stop = float(record.get("stop_price") or record.get("stop") or 0)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Persisted recommendation levels are invalid")
+    if not (entry > 0 and target > entry > stop > 0):
+        raise ValueError("Persisted recommendation lacks valid structural levels")
     return {"entry_price": entry, "target_price": target, "stop_price": stop}
 
 
@@ -156,3 +160,61 @@ def standard_entry_allowed(score, trend, bullish, rsi, volume_ratio,
         and isinstance(price_action, dict)
         and price_action.get("confirmed") is True
     )
+
+
+
+def structural_trade_levels(entry, high, low, close, lookback=60,
+                            support_lookback=10, atr_period=14,
+                            min_reward_risk=2.0):
+    """Build target/stop from overhead daily resistance and recent support."""
+    try:
+        entry = float(entry)
+        highs = [float(value) for value in high]
+        lows = [float(value) for value in low]
+        closes = [float(value) for value in close]
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+    required = max(lookback + 1, support_lookback + 1, atr_period + 1)
+    if (not entry > 0 or min(len(highs), len(lows), len(closes)) < required
+            or any(value <= 0 for value in highs + lows + closes)):
+        return None
+
+    true_ranges = [
+        max(highs[index] - lows[index],
+            abs(highs[index] - closes[index - 1]),
+            abs(lows[index] - closes[index - 1]))
+        for index in range(1, len(closes))
+    ]
+    atr = sum(true_ranges[-atr_period:]) / atr_period
+    if atr <= 0:
+        return None
+
+    # Exclude the current signal candle from structural reference levels.
+    prior_highs = highs[-(lookback + 1):-1]
+    overhead = sorted(value for value in prior_highs if value > entry)
+    if not overhead:
+        return None
+
+    target = overhead[0]
+    support = min(lows[-(support_lookback + 1):-1])
+    stop = support - 0.25 * atr
+    if not (target > entry > stop > 0):
+        return None
+
+    risk = entry - stop
+    reward = target - entry
+    ratio = reward / risk if risk > 0 else 0
+    if ratio < min_reward_risk:
+        return None
+
+    return {
+        "target_price": round(target, 4),
+        "stop_price": round(stop, 4),
+        "structural_resistance": round(target, 4),
+        "structural_support": round(support, 4),
+        "atr": round(atr, 4),
+        "reward_risk": round(ratio, 4),
+        "target_basis": "nearest_overhead_daily_high",
+        "stop_basis": "recent_10_session_support_minus_0.25_ATR",
+    }

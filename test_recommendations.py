@@ -151,6 +151,8 @@ class RecommendationTests(unittest.TestCase):
             "sharia": "HALAL",
             "score": 90,
             "markets": ["Nasdaq"],
+            "target_price": 110,
+            "stop_price": 95,
         }
 
     def tearDown(self):
@@ -280,6 +282,14 @@ class RecommendationTests(unittest.TestCase):
 
         self.assertIsNone(record)
         self.assertEqual(result, "NOT_HALAL")
+
+    def test_reject_standard_recommendation_without_structural_levels(self):
+        item = dict(self.item)
+        item.pop("target_price")
+        item.pop("stop_price")
+        record, status = rec.create_recommendation(item)
+        self.assertIsNone(record)
+        self.assertEqual(status, "INVALID_STRUCTURAL_LEVELS")
 
     def test_reject_invalid_price(self):
         item = dict(self.item)

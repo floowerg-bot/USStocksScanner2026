@@ -10,6 +10,7 @@ from swing_signal_quality import (
     validate_entry_quote,
     recommendation_card_levels,
     standard_entry_allowed,
+    structural_trade_levels,
 )
 
 NY = ZoneInfo("America/New_York")
@@ -63,6 +64,34 @@ class SwingSignalQualityTests(unittest.TestCase):
 
     def test_no_location_points_for_empty_room_below_resistance(self):
         self.assertEqual(location_score(257.23, 278.37, 0.04), 0)
+
+    def test_card_levels_never_fabricate_percentage_fallbacks(self):
+        with self.assertRaises(ValueError):
+            recommendation_card_levels({"entry_price": 100}, 100)
+        levels = recommendation_card_levels({
+            "entry_price": 100, "target_price": 120, "stop_price": 90
+        })
+        self.assertEqual(levels, {
+            "entry_price": 100.0, "target_price": 120.0, "stop_price": 90.0
+        })
+
+    def test_structural_levels_use_overhead_resistance_and_recent_support(self):
+        close = [100 + index * 0.1 for index in range(70)]
+        high = [value + 1 for value in close]
+        low = [value - 1 for value in close]
+        high[-20] = 125
+        low[-10:-1] = [108, 108.2, 108.1, 108.3, 108.0, 108.4, 108.2, 108.1, 108.3]
+        levels = structural_trade_levels(110, high, low, close)
+        self.assertIsNotNone(levels)
+        self.assertEqual(levels["target_price"], 125)
+        self.assertLess(levels["stop_price"], 108)
+        self.assertGreaterEqual(levels["reward_risk"], 2.0)
+
+    def test_structural_levels_fail_closed_without_overhead_resistance(self):
+        close = [100 + index * 0.1 for index in range(70)]
+        high = [value + 1 for value in close]
+        low = [value - 1 for value in close]
+        self.assertIsNone(structural_trade_levels(120, high, low, close))
 
     def test_location_points_require_real_resistance_breakout(self):
         self.assertEqual(location_score(250, 248, 0.05), 15)
