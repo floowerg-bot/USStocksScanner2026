@@ -309,10 +309,14 @@ SESSION_LIMIT = 1000
 # is omitted. Include recent completed sessions so the 15Min trend has enough
 # history, while keeping each timeframe's request below Alpaca's 10k aggregate
 # page limit for a 50-symbol batch.
-HISTORY_LOOKBACK_DAYS = {
-    "1Min": 1,
-    "5Min": 2,
-    "15Min": 5,
+HISTORY_LOOKBACK = {
+    # Keep 1Min scoped to the current session's recent window. Its 25-bar
+    # minimum is intentionally met from today's live candles, not yesterday.
+    "1Min": timedelta(hours=12),
+    # Trend frames include prior regular sessions so early-session analysis
+    # does not fail merely because today's 5m/15m candles have not accumulated.
+    "5Min": timedelta(days=5),
+    "15Min": timedelta(days=5),
 }
 
 CANDLE_CLOSE_BUFFER_SECONDS = 2
@@ -2020,7 +2024,7 @@ def get_multi_stock_bars(symbols, timeframe, now=None, limit_per_symbol=HISTORY_
         "feed": DATA_FEED,
         "adjustment": "raw",
         "sort": "desc",
-        "start": (now - timedelta(days=HISTORY_LOOKBACK_DAYS[timeframe])).isoformat(),
+        "start": (now - HISTORY_LOOKBACK[timeframe]).isoformat(),
         "end": now.isoformat(),
     }
 
