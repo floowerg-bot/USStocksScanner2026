@@ -50,13 +50,14 @@ jobs:
           python -m unittest test_intraday_backtest test_intraday_volume_profile -v
 
   historical_comparison:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_historical }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_historical) }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
       ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
       ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
       ALPACA_DATA_FEED: iex
+      BACKTEST_MONTHS: ${{ inputs.months || 6 }}
 
     steps:
       - name: Checkout repository
@@ -82,7 +83,7 @@ jobs:
 
       - name: Run six-month A/B comparison
         run: |
-          python intraday_backtest.py --months "${{ inputs.months }}" --feed iex
+          python intraday_backtest.py --months "$BACKTEST_MONTHS" --feed iex
 
       - name: Upload comparison report and trades
         if: always()
