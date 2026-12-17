@@ -1813,6 +1813,19 @@ def run_intraday_scan(source="automatic"):
         logger.info("Intraday scan quality: %s", scan_quality)
         scan_runtime = summarize_scan_runtime(result)
         logger.info("Intraday scan runtime: %s", scan_runtime)
+        # Qualified recommendations alone are persisted; rejected symbols
+        # still need concise, structured diagnostics for data-quality audits.
+        for row in result.get("results", []) if isinstance(result, dict) else []:
+            if not isinstance(row, dict):
+                continue
+            logger.info(
+                "Intraday symbol diagnostic symbol=%s status=%s reason=%s data_quality=%s history_quality=%s",
+                str(row.get("symbol") or "N/A").upper(),
+                str(row.get("status") or "UNKNOWN").upper(),
+                str(row.get("reason") or "")[:240],
+                row.get("data_quality") or {},
+                row.get("history_quality") or {},
+            )
         if scan_quality["quality"] != "COMPLETE":
             logger.warning(
                 "Intraday scan coverage degraded; do not interpret this cycle as a clean no-signal session: %s",

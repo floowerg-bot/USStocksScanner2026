@@ -75,3 +75,28 @@ class IntradayScanQualitySummaryTests(unittest.TestCase):
         self.assertEqual(result["timeframes"]["5Min"], {"checked": 2, "valid": 1, "invalid": 1})
         self.assertEqual(result["timeframes"]["15Min"], {"checked": 2, "valid": 0, "invalid": 2})
         self.assertEqual(result["analysis_status_counts"]["ANALYZED"], 1)
+
+
+    def test_runtime_summary_reports_history_counts_separately_from_freshness(self):
+        from intraday_engine import summarize_scan_runtime
+
+        result = summarize_scan_runtime({
+            "results": [{
+                "status": "INSUFFICIENT_HISTORY",
+                "data_quality": {
+                    "1Min": {"valid": True, "message": "Fresh data"},
+                    "5Min": {"valid": True, "message": "Fresh data"},
+                },
+                "history_quality": {
+                    "1Min": {"valid": True, "bars": 200, "minimum_bars": 25},
+                    "5Min": {"valid": False, "bars": 12, "minimum_bars": 25},
+                },
+            }],
+        })
+        self.assertEqual(result["timeframes"]["1Min"], {"checked": 1, "valid": 1, "invalid": 0})
+        self.assertEqual(result["history_timeframes"]["1Min"], {
+            "checked": 1, "sufficient": 1, "insufficient": 0, "bars_total": 200,
+        })
+        self.assertEqual(result["history_timeframes"]["5Min"], {
+            "checked": 1, "sufficient": 0, "insufficient": 1, "bars_total": 12,
+        })
