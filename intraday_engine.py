@@ -2958,6 +2958,50 @@ def summarize_scan_coverage(scan_result):
         "data_feed": scan_result.get("data_feed"),
     }
 
+
+def summarize_scan_runtime(scan_result):
+    """Summarize scan duration and per-timeframe freshness evidence."""
+    if not isinstance(scan_result, dict):
+        return {
+            "scan_duration_seconds": None,
+            "market_data_request_streams": 0,
+            "analysis_workers": 0,
+            "timeframes": {},
+            "analysis_status_counts": {},
+        }
+
+    rows = scan_result.get("results")
+    rows = rows if isinstance(rows, list) else []
+    timeframes = {}
+    statuses = {}
+
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        status = str(row.get("status") or "UNKNOWN").upper()
+        statuses[status] = statuses.get(status, 0) + 1
+        quality = row.get("data_quality")
+        if not isinstance(quality, dict):
+            continue
+        for timeframe, evidence in quality.items():
+            bucket = timeframes.setdefault(
+                str(timeframe),
+                {"checked": 0, "valid": 0, "invalid": 0},
+            )
+            if not isinstance(evidence, dict) or not isinstance(evidence.get("valid"), bool):
+                continue
+            bucket["checked"] += 1
+            bucket["valid" if evidence["valid"] else "invalid"] += 1
+
+    return {
+        "scan_duration_seconds": scan_result.get("scan_duration_seconds"),
+        "market_data_request_streams": scan_result.get("market_data_request_streams", 0),
+        "market_data_batch_size": scan_result.get("market_data_batch_size", 0),
+        "analysis_workers": scan_result.get("analysis_workers", 0),
+        "timeframes": timeframes,
+        "analysis_status_counts": statuses,
+    }
+
 def scan_watchlist(
     symbols=None,
     session_start_equity=None,

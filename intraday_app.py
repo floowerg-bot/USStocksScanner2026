@@ -67,6 +67,7 @@ from intraday_report_archive import (
 from intraday_engine import (
     scan_watchlist,
     summarize_scan_coverage,
+    summarize_scan_runtime,
     capture_intraday_session_start,
     get_stock_bars,
     remove_unclosed_candle,
@@ -1810,6 +1811,8 @@ def run_intraday_scan(source="automatic"):
         result = scan_watchlist()
         scan_quality = summarize_scan_coverage(result)
         logger.info("Intraday scan quality: %s", scan_quality)
+        scan_runtime = summarize_scan_runtime(result)
+        logger.info("Intraday scan runtime: %s", scan_runtime)
         if scan_quality["quality"] != "COMPLETE":
             logger.warning(
                 "Intraday scan coverage degraded; do not interpret this cycle as a clean no-signal session: %s",

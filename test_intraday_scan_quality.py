@@ -39,3 +39,39 @@ class IntradayScanQualitySummaryTests(unittest.TestCase):
     def test_invalid_and_empty_scan_results_are_not_clean_zero_signal(self):
         self.assertEqual(summarize_scan_coverage(None)["quality"], "INVALID_RESULT")
         self.assertEqual(summarize_scan_coverage({"symbols_scanned": 0, "results": []})["quality"], "NO_SYMBOLS")
+
+    def test_runtime_summary_reports_duration_and_freshness_per_timeframe(self):
+        from intraday_engine import summarize_scan_runtime
+
+        result = summarize_scan_runtime({
+            "scan_duration_seconds": 42.5,
+            "market_data_request_streams": 12,
+            "market_data_batch_size": 50,
+            "analysis_workers": 4,
+            "results": [
+                {
+                    "status": "ANALYZED",
+                    "data_quality": {
+                        "1Min": {"valid": True, "message": "Fresh data"},
+                        "5Min": {"valid": True, "message": "Fresh data"},
+                        "15Min": {"valid": False, "message": "Stale data"},
+                    },
+                },
+                {
+                    "status": "STALE_OR_MISSING_DATA",
+                    "data_quality": {
+                        "1Min": {"valid": True, "message": "Fresh data"},
+                        "5Min": {"valid": False, "message": "Stale data"},
+                        "15Min": {"valid": False, "message": "Stale data"},
+                    },
+                },
+            ],
+        })
+        self.assertEqual(result["scan_duration_seconds"], 42.5)
+        self.assertEqual(result["market_data_request_streams"], 12)
+        self.assertEqual(result["market_data_batch_size"], 50)
+        self.assertEqual(result["analysis_workers"], 4)
+        self.assertEqual(result["timeframes"]["1Min"], {"checked": 2, "valid": 2, "invalid": 0})
+        self.assertEqual(result["timeframes"]["5Min"], {"checked": 2, "valid": 1, "invalid": 1})
+        self.assertEqual(result["timeframes"]["15Min"], {"checked": 2, "valid": 0, "invalid": 2})
+        self.assertEqual(result["analysis_status_counts"]["ANALYZED"], 1)
