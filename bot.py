@@ -2126,7 +2126,35 @@ def scan_market():
 
             if not analysis:
                 failed += 1
+                logger.warning(
+                    "Swing symbol diagnostic symbol=%s outcome=ANALYSIS_UNAVAILABLE markets=%s",
+                    symbol, ",".join(markets or [])
+                )
                 continue
+
+            logger.info(
+                "Swing symbol diagnostic symbol=%s outcome=ANALYZED candle_date=%s "
+                "score=%s signal=%s entry_allowed=%s trend_up=%s macd_bullish=%s "
+                "rsi=%s volume_ratio=%s near_resistance=%s extended=%s "
+                "price_action=%s rebound_blocked=%s structural_target=%s structural_stop=%s",
+                symbol,
+                analysis.get("candle_date"),
+                analysis.get("score"),
+                analysis.get("signal"),
+                analysis.get("entry_allowed"),
+                analysis.get("trend_up"),
+                analysis.get("macd_bullish"),
+                analysis.get("rsi"),
+                analysis.get("volume_ratio"),
+                analysis.get("near_resistance"),
+                analysis.get("extended"),
+                (analysis.get("price_action") or {}).get("confirmed")
+                    if isinstance(analysis.get("price_action"), dict) else analysis.get("price_action"),
+                (analysis.get("rebound_guard") or {}).get("blocked")
+                    if isinstance(analysis.get("rebound_guard"), dict) else None,
+                analysis.get("target_price"),
+                analysis.get("stop_price"),
+            )
 
             analysis["markets"] = markets
 
