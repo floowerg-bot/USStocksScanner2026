@@ -40,6 +40,22 @@ class VolumeProfileTests(unittest.TestCase):
         isolated = calculate_session_volume_profile(next_day)
         pd.testing.assert_frame_equal(result.iloc[-2:], isolated)
 
+    def test_value_area_expands_across_empty_price_buckets(self):
+        index = pd.date_range("2026-12-04T14:30:00Z", periods=3, freq="min")
+        bars = pd.DataFrame(
+            {
+                "Open": [100.0, 100.4, 99.6],
+                "High": [100.0, 100.4, 99.6],
+                "Low": [100.0, 100.4, 99.6],
+                "Close": [100.0, 100.4, 99.6],
+                "Volume": [50, 30, 20],
+            },
+            index=index,
+        )
+        result = calculate_session_volume_profile(bars)
+        self.assertGreaterEqual(result.iloc[-1]["VAH"], 100.4)
+        self.assertLessEqual(result.iloc[-1]["VAL"], 100.0)
+
     def test_rejects_naive_timestamps_and_bad_value_area(self):
         bars = self.make_bars()
         bars.index = bars.index.tz_localize(None)
