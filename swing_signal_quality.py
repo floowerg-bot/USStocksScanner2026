@@ -124,12 +124,16 @@ def location_score(price, resistance, distance_ema):
     return 15 if price > resistance and distance_ema <= 0.08 else 0
 
 
-def recommendation_card_levels(record, fallback_price):
-    """Return Telegram entry/target/stop from the persisted virtual position."""
-    fallback = float(fallback_price or 0)
-    entry = float(record.get("entry_price") or record.get("entry") or fallback)
-    target = float(record.get("target_price") or record.get("target") or entry * 1.10)
-    stop = float(record.get("stop_price") or record.get("stop") or entry * 0.95)
+def recommendation_card_levels(record, fallback_price=None):
+    """Return only persisted trade levels; never fabricate percentage fallbacks."""
+    try:
+        entry = float(record.get("entry_price") or record.get("entry") or 0)
+        target = float(record.get("target_price") or record.get("target") or 0)
+        stop = float(record.get("stop_price") or record.get("stop") or 0)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Persisted recommendation levels are invalid")
+    if not (entry > 0 and target > entry > stop > 0):
+        raise ValueError("Persisted recommendation lacks valid structural levels")
     return {"entry_price": entry, "target_price": target, "stop_price": stop}
 
 
