@@ -2030,8 +2030,8 @@ def recommendation_keyboard(symbol):
 def send_recommendation_card(chat_id, item):
     symbol = item["symbol"]
     price = float(item["price"])
-    target_price = float(item.get("target_price") or price * 1.10)
-    stop_price = float(item.get("stop_price") or price * 0.95)
+    target_price = float(item["target_price"])
+    stop_price = float(item["stop_price"])
     price_label_en = "Entry" if item.get("entry_from_record") else "Price"
     price_label_ar = "الدخول" if item.get("entry_from_record") else "السعر"
 
