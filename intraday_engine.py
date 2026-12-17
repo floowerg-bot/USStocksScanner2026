@@ -305,6 +305,20 @@ OPENING_RANGE_MINUTES = 15
 HISTORY_LIMIT = 200
 SESSION_LIMIT = 1000
 
+# Multi-symbol bars default to the beginning of the current day when start
+# is omitted. Include recent completed sessions so the 15Min trend has enough
+# history, while keeping each timeframe's request below Alpaca's 10k aggregate
+# page limit for a 50-symbol batch.
+HISTORY_LOOKBACK = {
+    # Keep 1Min scoped to the current session's recent window. Its 25-bar
+    # minimum is intentionally met from today's live candles, not yesterday.
+    "1Min": timedelta(hours=12),
+    # Trend frames include prior regular sessions so early-session analysis
+    # does not fail merely because today's 5m/15m candles have not accumulated.
+    "5Min": timedelta(days=5),
+    "15Min": timedelta(days=5),
+}
+
 CANDLE_CLOSE_BUFFER_SECONDS = 2
 
 MAX_CANDLE_AGE_SECONDS = {
@@ -2010,6 +2024,7 @@ def get_multi_stock_bars(symbols, timeframe, now=None, limit_per_symbol=HISTORY_
         "feed": DATA_FEED,
         "adjustment": "raw",
         "sort": "desc",
+        "start": (now - HISTORY_LOOKBACK[timeframe]).isoformat(),
         "end": now.isoformat(),
     }
 
@@ -2039,13 +2054,17 @@ def get_multi_stock_bars(symbols, timeframe, now=None, limit_per_symbol=HISTORY_
         previous_page_token = next_page_token
         page_token = next_page_token
 
-    return {
-        symbol: filter_regular_session_history(
+    output = {}
+    for symbol, rows in collected.items():
+        frame = filter_regular_session_history(
             _alpaca_bars_to_frame(rows),
             now=now,
         )
-        for symbol, rows in collected.items()
-    }
+        # The API limit is aggregate across all symbols. Cap the final frame
+        # per symbol as well, so a multi-page response cannot exceed the
+        # engine's documented HISTORY_LIMIT for any one symbol.
+        output[symbol] = frame.tail(int(limit_per_symbol))
+    return output
 
 
 def fetch_watchlist_market_data(symbols, now=None, market_clock=None):
