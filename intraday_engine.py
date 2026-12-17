@@ -2927,19 +2927,36 @@ def summarize_scan_coverage(scan_result):
     )
     returned = len(rows)
     missing = max(0, attempted - returned)
+
+    # A returned row is not proof that a symbol was successfully analyzed.
+    # Keep legacy "OK" rows valid for compatibility with older tests/data,
+    # while requiring production rows to reach ANALYZED (or the explicit
+    # risk-inputs-unavailable state after technical analysis has completed).
+    analysis_ready_statuses = {
+        "OK",
+        "ANALYZED",
+        "RISK_INPUTS_UNAVAILABLE",
+    }
+    analysis_ready = sum(
+        1 for row in rows
+        if isinstance(row, dict)
+        and str(row.get("status") or "").upper() in analysis_ready_statuses
+    )
+    analysis_blocked = max(0, returned - analysis_ready)
+
     buys = sum(
         1 for row in rows
         if isinstance(row, dict) and str(row.get("signal") or "").upper().replace("_", " ") == "BUY"
-        and str(row.get("status") or "").upper() not in ("DATA_ERROR", "ANALYSIS_ERROR")
+        and str(row.get("status") or "").upper() in analysis_ready_statuses
     )
     strong_buys = sum(
         1 for row in rows
         if isinstance(row, dict) and str(row.get("signal") or "").upper().replace("_", " ") == "STRONG BUY"
-        and str(row.get("status") or "").upper() not in ("DATA_ERROR", "ANALYSIS_ERROR")
+        and str(row.get("status") or "").upper() in analysis_ready_statuses
     )
     if attempted == 0:
         quality = "NO_SYMBOLS"
-    elif data_errors or analysis_errors or missing:
+    elif data_errors or analysis_errors or missing or analysis_blocked:
         quality = "INCOMPLETE"
     else:
         quality = "COMPLETE"
@@ -2949,11 +2966,13 @@ def summarize_scan_coverage(scan_result):
         "symbols_attempted": attempted,
         "symbols_returned": returned,
         "symbols_missing": missing,
+        "symbols_analysis_ready": analysis_ready,
+        "symbols_analysis_blocked": analysis_blocked,
         "data_errors": data_errors,
         "analysis_errors": analysis_errors,
         "buy_signals": buys,
         "strong_buy_signals": strong_buys,
-        "coverage_pct": round((returned - data_errors - analysis_errors) / attempted * 100, 1) if attempted else 0.0,
+        "coverage_pct": round(analysis_ready / attempted * 100, 1) if attempted else 0.0,
         "scan_timestamp": scan_result.get("timestamp"),
         "data_feed": scan_result.get("data_feed"),
     }
