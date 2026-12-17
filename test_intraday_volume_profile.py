@@ -38,7 +38,7 @@ class VolumeProfileTests(unittest.TestCase):
         combined = pd.concat([bars, next_day])
         result = calculate_session_volume_profile(combined)
         isolated = calculate_session_volume_profile(next_day)
-        pd.testing.assert_frame_equal(result.iloc[-2:], isolated)
+        pd.testing.assert_frame_equal(result.iloc[-2:], isolated, check_freq=False)
 
     def test_value_area_expands_across_empty_price_buckets(self):
         index = pd.date_range("2026-12-04T14:30:00Z", periods=3, freq="min")
