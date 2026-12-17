@@ -67,6 +67,7 @@ from intraday_report_archive import (
 from intraday_engine import (
     scan_watchlist,
     summarize_scan_coverage,
+    summarize_scan_runtime,
     capture_intraday_session_start,
     get_stock_bars,
     remove_unclosed_candle,
