@@ -28,6 +28,33 @@ class IntradayScanQualitySummaryTests(unittest.TestCase):
         self.assertEqual(result["analysis_errors"], 1)
         self.assertAlmostEqual(result["coverage_pct"], 93.3, places=1)
 
+    def test_blocked_analysis_statuses_mark_scan_incomplete(self):
+        rows = [
+            {"symbol": "AAPL", "status": "ANALYZED", "signal": "WAIT"},
+            {"symbol": "MSFT", "status": "INSUFFICIENT_HISTORY", "signal": "AVOID"},
+            {"symbol": "NVDA", "status": "STALE_OR_MISSING_DATA", "signal": "AVOID"},
+            {"symbol": "AMZN", "status": "INSUFFICIENT_SESSION_DATA", "signal": "AVOID"},
+        ]
+        result = summarize_scan_coverage({"symbols_scanned": 4, "results": rows})
+        self.assertEqual(result["quality"], "INCOMPLETE")
+        self.assertEqual(result["symbols_analysis_ready"], 1)
+        self.assertEqual(result["symbols_analysis_blocked"], 3)
+        self.assertEqual(result["coverage_pct"], 25.0)
+        self.assertEqual(result["buy_signals"], 0)
+
+    def test_risk_inputs_unavailable_is_analysis_ready(self):
+        result = summarize_scan_coverage({
+            "symbols_scanned": 1,
+            "results": [{
+                "symbol": "AAPL",
+                "status": "RISK_INPUTS_UNAVAILABLE",
+                "signal": "WAIT",
+            }],
+        })
+        self.assertEqual(result["quality"], "COMPLETE")
+        self.assertEqual(result["symbols_analysis_ready"], 1)
+        self.assertEqual(result["symbols_analysis_blocked"], 0)
+
     def test_missing_symbol_results_mark_scan_incomplete(self):
         result = summarize_scan_coverage({
             "symbols_scanned": 30,
