@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import yfinance as yf
+from market_data import download_history
 import psycopg
 from psycopg.types.json import Jsonb
 
@@ -621,10 +622,18 @@ def create_recommendation(item):
         target_pct = round((target_price - entry_price) / entry_price, 6)
         stop_pct = round((entry_price - stop_price) / entry_price, 6)
     else:
-        target_price = round(entry_price * (1 + TARGET_PCT), 4)
-        stop_price = round(entry_price * (1 - STOP_PCT), 4)
-        target_pct = TARGET_PCT
-        stop_pct = STOP_PCT
+        if not _finite_positive(item.get("target_price")) or not _finite_positive(item.get("stop_price")):
+            return None, "INVALID_STRUCTURAL_LEVELS"
+        target_price = round(float(item["target_price"]), 4)
+        stop_price = round(float(item["stop_price"]), 4)
+        if not (target_price > entry_price > stop_price):
+            return None, "INVALID_STRUCTURAL_LEVELS"
+        modeled_reward = target_price - entry_price
+        modeled_risk = entry_price - stop_price
+        if modeled_reward / modeled_risk < 2.0:
+            return None, "STRUCTURAL_RR_BELOW_2"
+        target_pct = round((target_price - entry_price) / entry_price, 6)
+        stop_pct = round((entry_price - stop_price) / entry_price, 6)
         recommendation_type = "STANDARD"
 
     record = {
@@ -982,24 +991,15 @@ def extend_recommendation(symbol):
 # ==========================================================
 
 def _get_market_data(symbol):
-
-    ticker = yf.Ticker(symbol)
-
-    df = ticker.history(
-        period="3mo",
-        interval="1d",
-        auto_adjust=True,
+    """Use the shared cached/retrying Yahoo client for all Swing history."""
+    df = download_history(
+        symbol, period="3mo", interval="1d", auto_adjust=True
     )
-
     if df is None or df.empty:
         return None
-
     df = df.dropna(subset=["Close"])
+    return df.sort_index() if not df.empty else None
 
-    if df.empty:
-        return None
-
-    return df.sort_index()
 
 
 def _update_record(record_id, record):
