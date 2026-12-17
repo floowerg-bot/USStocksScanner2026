@@ -151,7 +151,7 @@ class RecommendationTests(unittest.TestCase):
             "sharia": "HALAL",
             "score": 90,
             "markets": ["Nasdaq"],
-            "target_price": 115,
+            "target_price": 110,
             "stop_price": 95,
         }
 
@@ -220,7 +220,7 @@ class RecommendationTests(unittest.TestCase):
 
         self.assertEqual(record["status"], "ACTIVE")
         self.assertEqual(record["entry_price"], 100)
-        self.assertEqual(record["target_price"], 115)
+        self.assertEqual(record["target_price"], 110)
         self.assertEqual(record["stop_price"], 95)
         self.assertEqual(record["validity_days"], 6)
         self.assertEqual(record["max_validity_days"], 10)
