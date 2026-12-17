@@ -274,6 +274,17 @@ def analyze_odr(data, now=None):
     watch=bars_after>=3 and recovery and no_new_low
     score=(15 if dip>=.005 else 10)+(20 if higher else 0)+(20 if vwap_reclaim else 0)+(20 if breakout else 0)+(10 if momentum else 0)+(10 if trend else 0)+(5 if ifvg else 0)
     status="WATCH" if watch else "NO_SETUP"
+    failed_conditions=[]
+    if not watch:
+        if bars_after<3: failed_conditions.append("need_three_bars_after_opening_low")
+        if not recovery: failed_conditions.append("recovery_below_half_atr")
+        if not no_new_low: failed_conditions.append("new_low_in_last_three_bars")
+    else:
+        if not higher: failed_conditions.append("higher_low_not_confirmed")
+        if not vwap_reclaim: failed_conditions.append("vwap_reclaim_not_confirmed_on_latest_bar")
+        if not breakout: failed_conditions.append("swing_high_breakout_missing")
+        if not momentum: failed_conditions.append("momentum_not_improving")
+        if score<70: failed_conditions.append("score_below_70")
     reason="Opening dip stabilised; waiting for confirmed reversal"
     entry=stop=target=rr=None
     if watch and higher and vwap_reclaim and breakout and momentum and score>=70:
@@ -286,9 +297,14 @@ def analyze_odr(data, now=None):
             rr=(target-entry)/(entry-stop)
             if rr>=2.0:
                 status="CONFIRMED"; reason="Higher low + VWAP reclaim + swing breakout + improving momentum with at least 2R"
+                failed_conditions=[]
             else:
                 entry=stop=target=rr=None
-                reason="Structure present but reward/risk below 2:1"
+                failed_conditions.append("risk_reward_below_2")
+        else:
+            failed_conditions.append("valid_structural_target_or_stop_missing")
+    if status!="CONFIRMED" and failed_conditions:
+        reason="Blocked by: "+", ".join(failed_conditions)
     return {"status":status,"reason":reason,"timestamp":df.index[-1].isoformat(),
         "opening_price":round(op,6),"opening_low":round(opening_low,6),"dip_pct":round(dip*100,4),
         "bars_after_low":bars_after,"higher_low":bool(higher),"latest_pivot_low":pivot,
@@ -298,7 +314,7 @@ def analyze_odr(data, now=None):
         "trend_bullish_5m":trend,"atr":round(atr,6),"ifvg_reclaimed":ifvg,"ifvg_zone":zone,
         "seller_absorption_estimate":absorption_proxy,
         "seller_absorption_note":"Price/volume proxy only; hidden liquidity and order-book absorption are not directly observed",
-        "score":score,"entry_price":round(entry,6) if entry else None,
+        "score":score,"failed_conditions":failed_conditions,"entry_price":round(entry,6) if entry else None,
         "stop_loss":round(stop,6) if stop else None,"target_price":round(target,6) if target else None,
         "risk_reward":round(rr,3) if rr else None,"direction":"BUY" if status=="CONFIRMED" else "NONE",
         "order_submitted":False,"execution_candidate":False,"execution_mode":"READ_ONLY"}
@@ -628,13 +644,13 @@ def scan_odr_market(symbols, now=None):
                 "ODR symbol diagnostic symbol=%s status=%s reason=%s data_bars=%s "
                 "timestamp=%s dip_pct=%s bars_after_low=%s higher_low=%s "
                 "vwap_reclaimed=%s breakout=%s momentum_up=%s trend_bullish_5m=%s "
-                "score=%s risk_reward=%s entry=%s target=%s stop=%s",
+                "score=%s risk_reward=%s failed_conditions=%s entry=%s target=%s stop=%s",
                 symbol, obs.get("status"), obs.get("reason"), obs.get("data_bars"),
                 obs.get("timestamp"), obs.get("dip_pct"), obs.get("bars_after_low"),
                 obs.get("higher_low"), obs.get("vwap_reclaimed"), obs.get("breakout"),
                 obs.get("momentum_up"), obs.get("trend_bullish_5m"), obs.get("score"),
-                obs.get("risk_reward"), obs.get("entry_price"), obs.get("target_price"),
-                obs.get("stop_loss"),
+                obs.get("risk_reward"), obs.get("failed_conditions"), obs.get("entry_price"),
+                obs.get("target_price"), obs.get("stop_loss"),
             )
             if obs["status"] in ("WATCH","CONFIRMED"):
                 saved=save_odr_observation(symbol,obs,now)
