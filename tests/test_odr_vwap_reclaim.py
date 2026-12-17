@@ -8,8 +8,14 @@ class TestODRVWAPReclaim(unittest.TestCase):
         self.assertTrue(_is_vwap_reclaim(99.9, 100.1, 100.0, 100.05))
         self.assertTrue(_is_vwap_reclaim(100.0, 100.1, 100.0, 100.05))
 
-    def test_prior_close_above_prior_vwap_is_not_a_reclaim(self):
+    def test_prior_close_above_prior_vwap_is_not_a_new_reclaim(self):
         self.assertFalse(_is_vwap_reclaim(100.2, 100.3, 100.0, 100.1))
+
+    def test_prior_reclaim_remains_valid_while_price_holds_above_vwap(self):
+        self.assertTrue(_is_vwap_reclaim(100.2, 100.3, 100.0, 100.1, prior_reclaim=True))
+
+    def test_prior_reclaim_is_invalidated_when_price_falls_below_vwap(self):
+        self.assertFalse(_is_vwap_reclaim(100.2, 99.9, 100.0, 100.0, prior_reclaim=True))
 
     def test_latest_close_must_be_above_current_vwap(self):
         self.assertFalse(_is_vwap_reclaim(99.9, 100.0, 100.0, 100.0))
