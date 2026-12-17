@@ -664,22 +664,6 @@ def _build_signal_frame(
         merged["Close"] > merged["VWAP"]
     )
 
-    if volume_profile_filter:
-        profile_breakout = (
-            (merged["Close"] > merged["VAH"])
-            & (merged["Close"] > merged["POC"])
-        )
-        profile_pullback = (
-            (merged["Low"] <= merged["POC"] + merged["5M_ATR"] * 0.25)
-            & (merged["Close"] > merged["POC"])
-        )
-        merged["PROFILE_OK"] = np.where(
-            merged["SETUP"].eq("ORB"),
-            profile_breakout,
-            np.where(merged["SETUP"].eq("VWAP_PULLBACK"), profile_pullback, False),
-        )
-    else:
-        merged["PROFILE_OK"] = True
 
     # ORB breakout comparison is reset at every NY session.
     previous_close = merged["Close"].groupby(
@@ -747,8 +731,26 @@ def _build_signal_frame(
         ["ORB", "VWAP_PULLBACK"],
         default="",
     )
+
     if volume_profile_filter:
-        merged.loc[~merged["PROFILE_OK"], "SETUP"] = ""
+        profile_breakout = (
+            (merged["Close"] > merged["VAH"])
+            & (merged["Close"] > merged["POC"])
+        )
+        profile_pullback = (
+            (merged["Low"] <= merged["POC"] + merged["5M_ATR"] * 0.25)
+            & (merged["Close"] > merged["POC"])
+        )
+        profile_ok = np.where(
+            merged["SETUP"].eq("ORB"),
+            profile_breakout,
+            np.where(
+                merged["SETUP"].eq("VWAP_PULLBACK"),
+                profile_pullback,
+                False,
+            ),
+        )
+        merged.loc[~profile_ok, "SETUP"] = ""
 
     merged["SIGNAL"] = np.where(
         merged["SETUP"].ne("")
