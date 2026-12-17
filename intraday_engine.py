@@ -2544,11 +2544,26 @@ def analyze_stock(
         frame is None or len(frame) < 25
         for frame in frames.values()
     ):
-        return _blocked_result(
+        result = _blocked_result(
             base_result,
             "INSUFFICIENT_HISTORY",
             "At least 25 closed candles per timeframe are required",
         )
+        result["data_quality"] = freshness
+        result["history_quality"] = {
+            timeframe: {
+                "valid": frame is not None and len(frame) >= 25,
+                "bars": len(frame) if frame is not None else 0,
+                "minimum_bars": 25,
+                "message": (
+                    "Sufficient closed candles"
+                    if frame is not None and len(frame) >= 25
+                    else f"Insufficient closed candles: {len(frame) if frame is not None else 0}/25"
+                ),
+            }
+            for timeframe, frame in frames.items()
+        }
+        return result
 
     # ------------------------------------------------------
     # Synchronization
@@ -2973,6 +2988,7 @@ def summarize_scan_runtime(scan_result):
     rows = scan_result.get("results")
     rows = rows if isinstance(rows, list) else []
     timeframes = {}
+    history_timeframes = {}
     statuses = {}
 
     for row in rows:
@@ -2981,17 +2997,30 @@ def summarize_scan_runtime(scan_result):
         status = str(row.get("status") or "UNKNOWN").upper()
         statuses[status] = statuses.get(status, 0) + 1
         quality = row.get("data_quality")
-        if not isinstance(quality, dict):
-            continue
-        for timeframe, evidence in quality.items():
-            bucket = timeframes.setdefault(
-                str(timeframe),
-                {"checked": 0, "valid": 0, "invalid": 0},
-            )
-            if not isinstance(evidence, dict) or not isinstance(evidence.get("valid"), bool):
-                continue
-            bucket["checked"] += 1
-            bucket["valid" if evidence["valid"] else "invalid"] += 1
+        if isinstance(quality, dict):
+            for timeframe, evidence in quality.items():
+                bucket = timeframes.setdefault(
+                    str(timeframe),
+                    {"checked": 0, "valid": 0, "invalid": 0},
+                )
+                if not isinstance(evidence, dict) or not isinstance(evidence.get("valid"), bool):
+                    continue
+                bucket["checked"] += 1
+                bucket["valid" if evidence["valid"] else "invalid"] += 1
+        history = row.get("history_quality")
+        if isinstance(history, dict):
+            for timeframe, evidence in history.items():
+                bucket = history_timeframes.setdefault(
+                    str(timeframe),
+                    {"checked": 0, "sufficient": 0, "insufficient": 0, "bars_total": 0},
+                )
+                if not isinstance(evidence, dict) or not isinstance(evidence.get("valid"), bool):
+                    continue
+                bucket["checked"] += 1
+                bucket["sufficient" if evidence["valid"] else "insufficient"] += 1
+                bars = evidence.get("bars")
+                if isinstance(bars, int) and not isinstance(bars, bool) and bars >= 0:
+                    bucket["bars_total"] += bars
 
     return {
         "scan_duration_seconds": scan_result.get("scan_duration_seconds"),
@@ -2999,6 +3028,7 @@ def summarize_scan_runtime(scan_result):
         "market_data_batch_size": scan_result.get("market_data_batch_size", 0),
         "analysis_workers": scan_result.get("analysis_workers", 0),
         "timeframes": timeframes,
+        "history_timeframes": history_timeframes,
         "analysis_status_counts": statuses,
     }
 
