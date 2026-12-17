@@ -7,8 +7,8 @@ Persistent recommendation management using Neon PostgreSQL.
 Rules:
 - STRONG BUY only.
 - AAOIFI eligible / halal only.
-- Target: +10%.
-- Stop: -5%.
+- Standard targets/stops: structural daily resistance/support with minimum 2R.
+- Early-opportunity levels: prevalidated structural levels.
 - Default validity: 6 US market sessions.
 - One conditional extension up to 10 sessions.
 - No broker connection. No orders submitted.
@@ -46,8 +46,6 @@ NY = ZoneInfo("America/New_York")
 # 15-minute finalization buffer before treating today's daily candle as final.
 DAILY_BAR_FINALIZATION_TIME = time(16, 15)
 
-TARGET_PCT = 0.10
-STOP_PCT = 0.05
 DEFAULT_VALIDITY_DAYS = 6
 MAX_VALIDITY_DAYS = 10
 
