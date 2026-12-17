@@ -50,6 +50,26 @@ class BacktestHelpersTests(unittest.TestCase):
         result = bt._regular_session_only(frame)
         self.assertEqual(list(result["Open"]), [2, 3])
 
+    def test_regular_session_filter_respects_early_close(self):
+        # Friday after Thanksgiving 2026: NYSE closes at 13:00 New York time.
+        index = pd.to_datetime([
+            "2026-11-27T17:59:00Z",  # 12:59 ET, in session
+            "2026-11-27T18:00:00Z",  # 13:00 ET, market closed
+            "2026-11-27T20:59:00Z",  # 15:59 ET, market closed
+        ], utc=True)
+        frame = pd.DataFrame(
+            {
+                "Open": [1, 2, 3],
+                "High": [1, 2, 3],
+                "Low": [1, 2, 3],
+                "Close": [1, 2, 3],
+                "Volume": [1, 1, 1],
+            },
+            index=index,
+        )
+        result = bt._regular_session_only(frame)
+        self.assertEqual(list(result["Open"]), [1])
+
     def test_regular_session_requires_timezone_aware_index(self):
         frame = pd.DataFrame(
             {
