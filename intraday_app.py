@@ -53,7 +53,7 @@ from intraday_scheduler_monitor import (
 from zoneinfo import ZoneInfo
 
 from intraday_ticker_input import parse_ticker_request
-from intraday_alert_controls import (initialize_alert_controls, get_preferences, set_show_indicators, filter_new_alerts, record_alerts_sent)
+from intraday_alert_controls import (initialize_alert_controls, get_preferences, set_show_indicators, filter_new_alerts, record_alerts_sent, is_alert_ready)
 from intraday_reports import create_opening_report_image, create_closing_report_image
 from intraday_report_archive import (
     initialize_report_archive,
@@ -1815,13 +1815,39 @@ def run_intraday_scan(source="automatic"):
         logger.info("Intraday scan runtime: %s", scan_runtime)
         # Qualified recommendations alone are persisted; rejected symbols
         # still need concise, structured diagnostics for data-quality audits.
-        for row in result.get("results", []) if isinstance(result, dict) else []:
+        scan_rows = result.get("results", []) if isinstance(result, dict) else []
+        buy_candidates = [
+            row for row in scan_rows
+            if isinstance(row, dict)
+            and str(row.get("signal") or "").upper().replace("_", " ") in ("BUY", "STRONG BUY")
+        ]
+        alert_gate_counts = {
+            "raw_buy_signals": len(buy_candidates),
+            "entry_ready": sum(row.get("entry_ready") is True for row in buy_candidates),
+            "execution_ready": sum(row.get("execution_ready") is True or row.get("execution_candidate") is True for row in buy_candidates),
+            "risk_approved": sum(isinstance(row.get("risk_check"), dict) and row["risk_check"].get("approved") is True for row in buy_candidates),
+            "valid_trade_levels": sum(isinstance(row.get("trade_levels"), dict) and row["trade_levels"].get("valid") is True for row in buy_candidates),
+            "fresh_data": sum(isinstance(row.get("data_quality"), dict) and bool(row["data_quality"]) and all(isinstance(v, dict) and v.get("valid") is True for v in row["data_quality"].values()) for row in buy_candidates),
+            "alert_ready": sum(is_alert_ready(row) for row in buy_candidates),
+        }
+        logger.info("Intraday BUY alert readiness: %s", alert_gate_counts)
+        for row in scan_rows:
             if not isinstance(row, dict):
                 continue
             logger.info(
-                "Intraday symbol diagnostic symbol=%s status=%s reason=%s data_quality=%s history_quality=%s",
+                "Intraday symbol diagnostic symbol=%s status=%s signal=%s direction=%s score=%s entry_ready=%s execution_ready=%s execution_candidate=%s risk_approved=%s risk_reasons=%s levels_valid=%s levels_reason=%s reason=%s data_quality=%s history_quality=%s",
                 str(row.get("symbol") or "N/A").upper(),
                 str(row.get("status") or "UNKNOWN").upper(),
+                str(row.get("signal") or "N/A").upper(),
+                str(row.get("direction") or "N/A").upper(),
+                row.get("score"),
+                row.get("entry_ready"),
+                row.get("execution_ready"),
+                row.get("execution_candidate"),
+                (row.get("risk_check") or {}).get("approved") if isinstance(row.get("risk_check"), dict) else None,
+                (row.get("risk_check") or {}).get("reasons") if isinstance(row.get("risk_check"), dict) else [],
+                (row.get("trade_levels") or {}).get("valid") if isinstance(row.get("trade_levels"), dict) else None,
+                (row.get("trade_levels") or {}).get("reason") if isinstance(row.get("trade_levels"), dict) else None,
                 str(row.get("reason") or "")[:240],
                 row.get("data_quality") or {},
                 row.get("history_quality") or {},
