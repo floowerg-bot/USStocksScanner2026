@@ -53,7 +53,7 @@ def initialize_intraday_diagnostics():
 
 
 def persist_intraday_scan_diagnostics(scan_result, source="automatic", scanned_at=None):
-    """Persist one diagnostic row per scanned symbol, best-effort."""
+    """Persist one diagnostic row per scanned symbol in one atomic DB batch."""
     scanned_at = scanned_at or datetime.now(NY)
     if scanned_at.tzinfo is None:
         raise ValueError("scanned_at must be timezone-aware")
@@ -67,11 +67,8 @@ def persist_intraday_scan_diagnostics(scan_result, source="automatic", scanned_a
         row for row in rows
         if isinstance(row, dict) and str(row.get("symbol") or "").strip()
     ]
-    saved = 0
-    errors = 0
     if not valid_rows:
         return {"success": True, "saved": 0, "errors": 0, "scan_id": scan_id}
-
     try:
         with state._connect() as conn:
             with conn.cursor() as cur:
@@ -88,43 +85,38 @@ def persist_intraday_scan_diagnostics(scan_result, source="automatic", scanned_a
                         "failed_conditions": row.get("failed_conditions"),
                         "status": row.get("status"),
                     }
-                    try:
-                        cur.execute(
-                            """
-                            INSERT INTO intraday_scan_diagnostics(
-                                account_scope, session_date, scan_id, scanned_at,
-                                source, symbol, status, signal, score,
-                                data_quality, history_quality, diagnostic
-                            )
-                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s::jsonb)
-                            ON CONFLICT(account_scope, scan_id, symbol) DO UPDATE SET
-                                status=EXCLUDED.status,
-                                signal=EXCLUDED.signal,
-                                score=EXCLUDED.score,
-                                data_quality=EXCLUDED.data_quality,
-                                history_quality=EXCLUDED.history_quality,
-                                diagnostic=EXCLUDED.diagnostic
-                            """,
-                            (
-                                state._account_scope(),
-                                scanned_at.astimezone(NY).date(),
-                                scan_id,
-                                scanned_at,
-                                str(source or "automatic")[:40],
-                                symbol,
-                                str(row.get("status") or "UNKNOWN")[:80],
-                                str(row.get("signal") or "")[:40],
-                                row.get("score"),
-                                json.dumps(row.get("data_quality") or {}, default=str),
-                                json.dumps(row.get("history_quality") or {}, default=str),
-                                json.dumps(diagnostic, default=str),
-                            ),
+                    cur.execute(
+                        """
+                        INSERT INTO intraday_scan_diagnostics(
+                            account_scope, session_date, scan_id, scanned_at,
+                            source, symbol, status, signal, score,
+                            data_quality, history_quality, diagnostic
                         )
-                        saved += 1
-                    except Exception:
-                        errors += 1
-                        logger.exception("Intraday diagnostic persistence failed for %s", symbol)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s::jsonb)
+                        ON CONFLICT(account_scope, scan_id, symbol) DO UPDATE SET
+                            status=EXCLUDED.status,
+                            signal=EXCLUDED.signal,
+                            score=EXCLUDED.score,
+                            data_quality=EXCLUDED.data_quality,
+                            history_quality=EXCLUDED.history_quality,
+                            diagnostic=EXCLUDED.diagnostic
+                        """,
+                        (
+                            state._account_scope(),
+                            scanned_at.astimezone(NY).date(),
+                            scan_id,
+                            scanned_at,
+                            str(source or "automatic")[:40],
+                            symbol,
+                            str(row.get("status") or "UNKNOWN")[:80],
+                            str(row.get("signal") or "")[:40],
+                            row.get("score"),
+                            json.dumps(row.get("data_quality") or {}, default=str),
+                            json.dumps(row.get("history_quality") or {}, default=str),
+                            json.dumps(diagnostic, default=str),
+                        ),
+                    )
+        return {"success": True, "saved": len(valid_rows), "errors": 0, "scan_id": scan_id}
     except Exception:
-        errors += len(valid_rows) - saved
-        logger.exception("Intraday diagnostic database connection failed.")
-    return {"success": errors == 0, "saved": saved, "errors": errors, "scan_id": scan_id}
+        logger.exception("Intraday diagnostic batch persistence failed.")
+        return {"success": False, "saved": 0, "errors": len(valid_rows), "scan_id": scan_id}
