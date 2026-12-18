@@ -75,6 +75,10 @@ from intraday_engine import (
     get_market_session,
 )
 from odr_alert_delivery import (process_odr_alert_delivery, odr_user_alert_signal, ODR_USER_ALERTS_ENABLED, odr_report_visible_rows)
+from intraday_odr_diagnostics import (
+    initialize_odr_diagnostics,
+    persist_odr_scan_diagnostics,
+)
 from intraday_odr import (
     initialize_odr_storage,
     scan_odr_market,
@@ -1724,6 +1728,13 @@ def run_odr_scan(source="scheduled"):
             logger.warning("ODR stale alert claims quarantined: %s", recovered)
         scan_time = datetime.now(NEW_YORK)
         result = scan_odr_market(DEFAULT_SYMBOLS, now=scan_time)
+        try:
+            diagnostic_storage = persist_odr_scan_diagnostics(
+                result, scanned_at=scan_time
+            )
+            logger.info("ODR persistent diagnostics: %s", diagnostic_storage)
+        except Exception:
+            logger.exception("ODR diagnostic persistence failed; ODR scan continues unchanged.")
         result["outcome_monitor"] = monitor_odr_outcomes(now=scan_time)
 
         # Recover persisted confirmations after restarts using immutable
@@ -3694,6 +3705,12 @@ try:
     logger.info("ODR storage initialization: %s", odr_storage_result)
 except Exception:
     logger.exception("ODR storage initialization failed; ODR persistence is unavailable.")
+
+try:
+    odr_diagnostic_result = initialize_odr_diagnostics()
+    logger.info("ODR diagnostics initialization: %s", odr_diagnostic_result)
+except Exception:
+    logger.exception("ODR diagnostics initialization failed; ODR scan logic remains available.")
 
 try:
     recommendations_result = initialize_intraday_recommendations()
