@@ -51,6 +51,7 @@ class SwingRootCauseDiagnosticsTests(unittest.TestCase):
             "MSFT": ["DOW JONES"],
             "NVDA": ["NASDAQ-100"],
         }
+        failures = {"BAD": "INSUFFICIENT_HISTORY_9_BARS_MIN_15"}
         analyses = {
             "AAPL": {
                 "signal": "STRONG BUY",
@@ -75,12 +76,13 @@ class SwingRootCauseDiagnosticsTests(unittest.TestCase):
         }
 
         with patch.object(bot, "db_connect", side_effect=db.connect):
-            saved = bot.persist_scan_diagnostics("scan-1", universe, analyses)
+            saved = bot.persist_scan_diagnostics("scan-1", universe, analyses, failures)
 
         self.assertEqual(saved, 4)
         self.assertEqual(len(db.rows), 4)
         rows = {row[1]: row for row in db.rows}
-        self.assertEqual(rows["BAD"][2], "ANALYSIS_UNAVAILABLE")
+        self.assertEqual(rows["BAD"][2], "INSUFFICIENT_HISTORY_9_BARS_MIN_15")
+        self.assertEqual(rows["BAD"][4].obj["analysis_failure_reason"], "INSUFFICIENT_HISTORY_9_BARS_MIN_15")
         self.assertEqual(rows["AAPL"][2], "STALE_QUOTE")
         self.assertEqual(rows["AAPL"][3], "ENTRY_VALIDATION")
         self.assertEqual(rows["MSFT"][2], "RECOMMENDATION_PERSISTED")
