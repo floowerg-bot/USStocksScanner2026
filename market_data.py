@@ -37,6 +37,7 @@ def download_history(symbol, period="6mo", interval="1d", auto_adjust=True):
             return deepcopy(data) if data is not None else None
 
         last_error = None
+        empty_retry_used = False
         for attempt in range(3):
             wait = _MIN_REQUEST_INTERVAL - (time.monotonic() - _LAST_REQUEST)
             if wait > 0:
@@ -53,6 +54,18 @@ def download_history(symbol, period="6mo", interval="1d", auto_adjust=True):
                     timeout=20,
                 )
                 if data is None or data.empty:
+                    # yfinance may return an empty frame instead of raising when
+                    # Yahoo throttles its crumb/chart request. Retry once before
+                    # caching the miss, so a transient response does not suppress
+                    # the symbol for the full empty-cache TTL.
+                    if not empty_retry_used and attempt < 2:
+                        empty_retry_used = True
+                        logger.info(
+                            "Yahoo returned empty history for %s; retrying once",
+                            key[0],
+                        )
+                        time.sleep(1.5)
+                        continue
                     _CACHE[key] = {"at": time.monotonic(), "data": None}
                     return None
                 snapshot = data.copy(deep=True)

@@ -2,7 +2,7 @@ name: Swing Production Checks
 
 on:
   push:
-    branches: [swing-production, feature/swing-root-cause-diagnostics, fix/swing-analysis-failure-reasons]
+    branches: [swing-production, feature/swing-root-cause-diagnostics, fix/swing-analysis-failure-reasons, fix/swing-empty-response-retry]
   workflow_dispatch:
 
 jobs:

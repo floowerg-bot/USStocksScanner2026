@@ -17,11 +17,24 @@ class MarketDataTests(unittest.TestCase):
         self.assertEqual(len(second), 1)
         download.assert_called_once()
 
-    def test_empty_response_is_short_cached(self):
-        with patch.object(market_data.yf, "download", return_value=pd.DataFrame()) as download:
+    def test_empty_response_is_retried_once_then_short_cached(self):
+        empty = pd.DataFrame()
+        with patch.object(
+            market_data.yf, "download", side_effect=[empty, empty]
+        ) as download, patch.object(market_data.time, "sleep"):
             self.assertIsNone(market_data.download_history("EMPTY"))
             self.assertIsNone(market_data.download_history("EMPTY"))
-        download.assert_called_once()
+        self.assertEqual(download.call_count, 2)
+
+    def test_empty_response_retries_then_succeeds(self):
+        frame = pd.DataFrame({"Close": [12.0]})
+        with patch.object(
+            market_data.yf, "download", side_effect=[pd.DataFrame(), frame]
+        ) as download, patch.object(market_data.time, "sleep"):
+            result = market_data.download_history("RECOVER")
+        self.assertIsNotNone(result)
+        self.assertEqual(float(result["Close"].iloc[0]), 12.0)
+        self.assertEqual(download.call_count, 2)
 
     def test_throttling_retries_then_succeeds(self):
         frame = pd.DataFrame({"Close": [11.0]})
