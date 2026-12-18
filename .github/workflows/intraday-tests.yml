@@ -7,8 +7,6 @@ on:
       - "intraday_app.py"
       - "intraday_diagnostics.py"
       - "test_intraday_diagnostics.py"
-      - "intraday_diagnostics.py"
-      - "test_intraday_diagnostics.py"
       - "gunicorn.conf.py"
       - "test_gunicorn_config.py"
       - "test_intraday_scan_schedule.py"
@@ -57,6 +55,8 @@ on:
       - "test_intraday_recommendations.py"
       - "test_intraday_recommendations_neon.py"
       - "intraday_app.py"
+      - "intraday_diagnostics.py"
+      - "test_intraday_diagnostics.py"
       - "gunicorn.conf.py"
       - "test_gunicorn_config.py"
       - "test_intraday_scan_schedule.py"
@@ -98,7 +98,7 @@ jobs:
 
       - name: Check Intraday app syntax
         run: |
-          python -m py_compile gunicorn.conf.py test_gunicorn_config.py test_intraday_scan_schedule.py intraday_app.py intraday_diagnostics.py intraday_scheduler_monitor.py intraday_alert_controls.py intraday_tasks.py intraday_engine.py test_intraday_universe_batch.py intraday_recommendations.py intraday_risk.py intraday_reports.py intraday_report_archive.py intraday_odr.py
+          python -m py_compile gunicorn.conf.py test_gunicorn_config.py test_intraday_scan_schedule.py intraday_app.py intraday_diagnostics.py test_intraday_diagnostics.py intraday_scheduler_monitor.py intraday_alert_controls.py intraday_tasks.py intraday_engine.py test_intraday_universe_batch.py intraday_recommendations.py intraday_risk.py intraday_reports.py intraday_report_archive.py intraday_odr.py
 
       - name: Run Intraday tests
         run: |
