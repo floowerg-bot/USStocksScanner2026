@@ -2574,7 +2574,7 @@ def scan_market():
             len(eligible), len(excluded_unpersisted)
         )
 
-        persist_scan_diagnostics(scan_id, universe, by_symbol)
+        persist_scan_diagnostics(scan_id, universe, by_symbol, analysis_failures)
         selected = eligible[:MAX_ALERTS]
         for item in selected:
             item["_diagnostic_scan_id"] = scan_id
