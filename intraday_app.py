@@ -91,6 +91,10 @@ from intraday_odr import (
 )
 from twelvedata_ibm_test import run_ibm_source_comparison
 from intraday_state import initialize_intraday_state
+from intraday_diagnostics import (
+    initialize_intraday_diagnostics,
+    persist_intraday_scan_diagnostics,
+)
 from intraday_tasks import (initialize_task_store, create_task, update_task_progress, finish_task, get_task_reference, get_task_by_reference)
 from intraday_recommendations import (
     initialize_intraday_recommendations,
@@ -1809,6 +1813,13 @@ def run_intraday_scan(source="automatic"):
             odr_result = run_odr_scan(source=source)
 
         result = scan_watchlist()
+        try:
+            diagnostic_storage = persist_intraday_scan_diagnostics(
+                result, source=source, scanned_at=datetime.now(NEW_YORK)
+            )
+            logger.info("Intraday persistent diagnostics: %s", diagnostic_storage)
+        except Exception:
+            logger.exception("Intraday diagnostic persistence failed; scan continues unchanged.")
         scan_quality = summarize_scan_coverage(result)
         logger.info("Intraday scan quality: %s", scan_quality)
         scan_runtime = summarize_scan_runtime(result)
@@ -3664,6 +3675,12 @@ try:
 
 except Exception:
     logger.exception("Intraday state initialization failed.")
+
+try:
+    diagnostic_result = initialize_intraday_diagnostics()
+    logger.info("Intraday diagnostics initialization: %s", diagnostic_result)
+except Exception:
+    logger.exception("Intraday diagnostics initialization failed; scan logic remains available.")
 
 
 try:
