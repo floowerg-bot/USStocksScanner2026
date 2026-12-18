@@ -417,16 +417,15 @@ def update_scan_delivery_diagnostic(scan_id, symbol, delivered, attempted, failu
                 SET diagnostic = diagnostic || %s,
                     outcome = CASE
                         WHEN %s THEN 'DELIVERED'
-                        WHEN %s = 0 AND %s = 0 THEN 'NOT_SENT_NO_RECIPIENTS'
-                        WHEN %s > 0 AND %s = %s THEN 'REPORT_DELIVERY_FAILED'
+                        WHEN %s > 0 AND %s = 0 THEN 'REPORT_DELIVERY_FAILED'
+                        WHEN %s = 0 THEN 'NOT_SENT_NO_RECIPIENTS'
                         ELSE 'DELIVERY_FAILED'
                     END,
                     stage = 'DELIVERY',
                     created_at = NOW()
                 WHERE scan_id = %s AND symbol = %s
             """, (
-                payload, delivered, attempted, failures, report_failures,
-                report_failures, attempted, scan_id, symbol
+                payload, delivered, report_failures, attempted, scan_id, symbol
             ))
     except Exception:
         logger.exception("Swing delivery diagnostic update failed: scan_id=%s symbol=%s", scan_id, symbol)
