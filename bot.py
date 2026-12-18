@@ -401,12 +401,13 @@ def persist_scan_diagnostics(scan_id, universe, analyses):
         return 0
 
 
-def update_scan_delivery_diagnostic(scan_id, symbol, delivered, attempted, failures):
+def update_scan_delivery_diagnostic(scan_id, symbol, delivered, attempted, failures, report_failures=0):
     try:
         payload = Jsonb({
             "delivery": {
                 "attempted_chats": attempted,
                 "failed_chats": failures,
+                "report_failures": report_failures,
                 "all_deliveries_accepted": delivered,
             }
         })
@@ -414,11 +415,19 @@ def update_scan_delivery_diagnostic(scan_id, symbol, delivered, attempted, failu
             cur.execute("""
                 UPDATE swing_scan_diagnostics
                 SET diagnostic = diagnostic || %s,
-                    outcome = CASE WHEN %s THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END,
+                    outcome = CASE
+                        WHEN %s THEN 'DELIVERED'
+                        WHEN %s = 0 AND %s = 0 THEN 'NOT_SENT_NO_RECIPIENTS'
+                        WHEN %s > 0 AND %s = %s THEN 'REPORT_DELIVERY_FAILED'
+                        ELSE 'DELIVERY_FAILED'
+                    END,
                     stage = 'DELIVERY',
                     created_at = NOW()
                 WHERE scan_id = %s AND symbol = %s
-            """, (payload, delivered, scan_id, symbol))
+            """, (
+                payload, delivered, attempted, failures, report_failures,
+                report_failures, attempted, scan_id, symbol
+            ))
     except Exception:
         logger.exception("Swing delivery diagnostic update failed: scan_id=%s symbol=%s", scan_id, symbol)
 
@@ -2375,6 +2384,8 @@ def scan_market():
         validated_ready_count = 0
 
         for item in ready:
+            quote_timestamp = None
+            quote_gap = None
             now_ny = datetime.now(NY)
             if not is_nyse_trading_day(now_ny.date()):
                 item["entry_allowed"] = False
@@ -2473,8 +2484,8 @@ def scan_market():
 
             if record:
                 item["recommendation_id"] = record.get("id")
-            item["entry_quote_timestamp"] = quote_timestamp.isoformat() if "quote_timestamp" in locals() else None
-            item["entry_quote_gap"] = quote_gap if "quote_gap" in locals() else None
+            item["entry_quote_timestamp"] = quote_timestamp.isoformat() if quote_timestamp is not None else None
+            item["entry_quote_gap"] = quote_gap
 
             logger.info(
                 "Recommendation %s: %s | card_entry=%.4f | live_quote=%.4f | reference_close=%.4f",
@@ -2541,7 +2552,10 @@ def scan_market():
         )
 
         persist_scan_diagnostics(scan_id, universe, by_symbol)
-        return report, eligible[:MAX_ALERTS]
+        selected = eligible[:MAX_ALERTS]
+        for item in selected:
+            item["_diagnostic_scan_id"] = scan_id
+        return report, selected
 
     except Exception as error:
         logger.exception("Market scan failed")
@@ -2559,14 +2573,27 @@ def send_scan_results(report, recommendations):
     """Deliver one market-scan report and its recommendation cards to all chats."""
     if not chat_ids:
         logger.warning("Market scan results not sent: no registered Telegram chats.")
+        for item in recommendations:
+            update_scan_delivery_diagnostic(
+                item.get("_diagnostic_scan_id", latest_swing_scan_id),
+                item.get("symbol"), False, 0, 0, 0,
+            )
         return False
 
     complete = True
-    delivery_by_symbol = {item.get("symbol"): {"attempted": 0, "failures": 0} for item in recommendations}
+    delivery_by_symbol = {
+        item.get("symbol"): {
+            "attempted": 0, "failures": 0, "report_failures": 0,
+            "scan_id": item.get("_diagnostic_scan_id", latest_swing_scan_id),
+        }
+        for item in recommendations
+    }
     for chat_id in list(chat_ids):
         report_result = send_message(chat_id, report)
         if not report_result or not report_result.get("ok"):
             complete = False
+            for stats in delivery_by_symbol.values():
+                stats["report_failures"] += 1
             logger.warning("Market scan report delivery failed for chat %s", chat_id)
             continue
 
@@ -2585,9 +2612,9 @@ def send_scan_results(report, recommendations):
 
     for symbol, stats in delivery_by_symbol.items():
         update_scan_delivery_diagnostic(
-            latest_swing_scan_id, symbol,
-            stats["attempted"] > 0 and stats["failures"] == 0,
-            stats["attempted"], stats["failures"],
+            stats["scan_id"], symbol,
+            stats["attempted"] > 0 and stats["failures"] == 0 and stats["report_failures"] == 0,
+            stats["attempted"], stats["failures"], stats["report_failures"],
         )
 
     return complete
