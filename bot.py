@@ -119,6 +119,7 @@ def get_nyse_market_session(day=None):
 scan_lock = threading.Lock()
 database_lock = threading.RLock()
 scheduler_started = False
+latest_swing_scan_id = None
 
 
 # ==========================================================
@@ -238,6 +239,23 @@ def initialize_database():
             ON recommendations(status)
         """)
 
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS swing_scan_diagnostics (
+                id BIGSERIAL PRIMARY KEY,
+                scan_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                diagnostic JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (scan_id, symbol)
+            )
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_swing_scan_diagnostics_symbol_created
+            ON swing_scan_diagnostics(symbol, created_at DESC)
+        """)
+
         cur.execute("SELECT COUNT(*) FROM recommendations")
         count = cur.fetchone()[0]
 
@@ -305,6 +323,104 @@ def load_recommendations():
             records.append(normalize_record(data))
 
     return records
+
+
+def persist_scan_diagnostics(scan_id, universe, analyses):
+    """Persist one auditable root-cause record for every symbol in a scan."""
+    rows = []
+    for symbol, markets in universe.items():
+        item = analyses.get(symbol)
+        if not isinstance(item, dict):
+            outcome, stage = "ANALYSIS_UNAVAILABLE", "DATA"
+            details = {"markets": markets, "analysis_available": False}
+        else:
+            signal = str(item.get("signal") or "NO SIGNAL").upper()
+            sharia = str(item.get("sharia") or "NOT_CHECKED").upper()
+            block_reason = item.get("entry_block_reason")
+            if signal not in ("STRONG BUY", "MEDIUM", "EARLY OPPORTUNITY"):
+                outcome, stage = "NO_ELIGIBLE_SIGNAL", "TECHNICAL"
+            elif sharia != "HALAL":
+                outcome = "SHARIA_" + sharia
+                stage = "SHARIA"
+            elif block_reason:
+                outcome, stage = str(block_reason), "ENTRY_VALIDATION"
+            elif item.get("entry_allowed") is not True:
+                outcome, stage = "TECHNICAL_ENTRY_RULES_NOT_MET", "TECHNICAL"
+            elif item.get("entry_from_record") is True:
+                outcome, stage = "RECOMMENDATION_PERSISTED", "PERSISTENCE"
+            else:
+                outcome = str(item.get("persistence_state") or "NOT_PERSISTED")
+                stage = "PERSISTENCE"
+
+            details = {
+                "markets": markets,
+                "analysis_available": True,
+                "candle_date": item.get("candle_date"),
+                "score": item.get("score"),
+                "signal": signal,
+                "entry_allowed": item.get("entry_allowed"),
+                "trend_up": item.get("trend_up"),
+                "macd_bullish": item.get("macd_bullish"),
+                "rsi": item.get("rsi"),
+                "volume_ratio": item.get("volume_ratio"),
+                "near_resistance": item.get("near_resistance"),
+                "extended": item.get("extended"),
+                "price_action": item.get("price_action"),
+                "rebound_guard": item.get("rebound_guard"),
+                "structural_target": item.get("target_price"),
+                "structural_stop": item.get("stop_price"),
+                "sharia": sharia,
+                "entry_block_reason": block_reason,
+                "entry_quote_blocked": item.get("entry_quote_blocked"),
+                "entry_quote_timestamp": item.get("entry_quote_timestamp"),
+                "entry_quote_gap": item.get("entry_quote_gap"),
+                "persistence_state": item.get("persistence_state"),
+                "recommendation_id": item.get("recommendation_id"),
+            }
+        rows.append((scan_id, symbol, outcome, stage, Jsonb(details)))
+
+    if not rows:
+        return 0
+    try:
+        with database_lock, db_connect() as conn, conn.cursor() as cur:
+            cur.executemany("""
+                INSERT INTO swing_scan_diagnostics
+                    (scan_id, symbol, outcome, stage, diagnostic)
+                VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT (scan_id, symbol) DO UPDATE SET
+                    outcome = EXCLUDED.outcome,
+                    stage = EXCLUDED.stage,
+                    diagnostic = EXCLUDED.diagnostic,
+                    created_at = NOW()
+            """, rows)
+        logger.info("Swing root-cause diagnostics persisted: scan_id=%s symbols=%s", scan_id, len(rows))
+        return len(rows)
+    except Exception:
+        # Diagnostics must never change or interrupt the trading-signal pipeline.
+        logger.exception("Swing root-cause diagnostics persistence failed: scan_id=%s", scan_id)
+        return 0
+
+
+def update_scan_delivery_diagnostic(scan_id, symbol, delivered, attempted, failures):
+    try:
+        payload = Jsonb({
+            "delivery": {
+                "attempted_chats": attempted,
+                "failed_chats": failures,
+                "all_deliveries_accepted": delivered,
+            }
+        })
+        with database_lock, db_connect() as conn, conn.cursor() as cur:
+            cur.execute("""
+                UPDATE swing_scan_diagnostics
+                SET diagnostic = diagnostic || %s,
+                    outcome = CASE WHEN %s THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END,
+                    stage = 'DELIVERY',
+                    created_at = NOW()
+                WHERE scan_id = %s AND symbol = %s
+            """, (payload, delivered, scan_id, symbol))
+    except Exception:
+        logger.exception("Swing delivery diagnostic update failed: scan_id=%s symbol=%s", scan_id, symbol)
 
 
 def save_recommendation(record):
@@ -2108,13 +2224,15 @@ def filter_persisted_scan_recommendations(candidates):
 
 
 def scan_market():
-    global latest_results
+    global latest_results, latest_swing_scan_id
 
     if not scan_lock.acquire(blocking=False):
         return "⏳ يوجد فحص آخر قيد التنفيذ.", []
 
     try:
         universe = get_market_universe()
+        scan_id = str(uuid.uuid4())
+        latest_swing_scan_id = scan_id
 
         results = []
         by_symbol = {}
@@ -2188,6 +2306,7 @@ def scan_market():
                 "Market scan skipped: data coverage %.1f%% (%s/%s)",
                 coverage * 100, len(results), len(universe)
             )
+            persist_scan_diagnostics(scan_id, universe, by_symbol)
             return report, []
 
         strong = [
@@ -2350,6 +2469,12 @@ def scan_market():
                 item["entry_allowed"] = False
                 item["entry_quote_blocked"] = True
                 item["entry_block_reason"] = state
+                item["persistence_state"] = state
+
+            if record:
+                item["recommendation_id"] = record.get("id")
+            item["entry_quote_timestamp"] = quote_timestamp.isoformat() if "quote_timestamp" in locals() else None
+            item["entry_quote_gap"] = quote_gap if "quote_gap" in locals() else None
 
             logger.info(
                 "Recommendation %s: %s | card_entry=%.4f | live_quote=%.4f | reference_close=%.4f",
@@ -2415,6 +2540,7 @@ def scan_market():
             len(eligible), len(excluded_unpersisted)
         )
 
+        persist_scan_diagnostics(scan_id, universe, by_symbol)
         return report, eligible[:MAX_ALERTS]
 
     except Exception as error:
@@ -2436,6 +2562,7 @@ def send_scan_results(report, recommendations):
         return False
 
     complete = True
+    delivery_by_symbol = {item.get("symbol"): {"attempted": 0, "failures": 0} for item in recommendations}
     for chat_id in list(chat_ids):
         report_result = send_message(chat_id, report)
         if not report_result or not report_result.get("ok"):
@@ -2444,12 +2571,24 @@ def send_scan_results(report, recommendations):
             continue
 
         for item in recommendations:
+            symbol = item.get("symbol")
+            if symbol in delivery_by_symbol:
+                delivery_by_symbol[symbol]["attempted"] += 1
             if not send_recommendation_card(chat_id, item):
                 complete = False
+                if symbol in delivery_by_symbol:
+                    delivery_by_symbol[symbol]["failures"] += 1
                 logger.warning(
                     "Market scan recommendation delivery failed: chat=%s symbol=%s",
-                    chat_id, item.get("symbol")
+                    chat_id, symbol
                 )
+
+    for symbol, stats in delivery_by_symbol.items():
+        update_scan_delivery_diagnostic(
+            latest_swing_scan_id, symbol,
+            stats["attempted"] > 0 and stats["failures"] == 0,
+            stats["attempted"], stats["failures"],
+        )
 
     return complete
 
