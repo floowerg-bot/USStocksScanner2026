@@ -63,61 +63,68 @@ def persist_intraday_scan_diagnostics(scan_result, source="automatic", scanned_a
         or scanned_at.astimezone(NY).isoformat()
     )
     rows = scan_result.get("results", []) if isinstance(scan_result, dict) else []
+    valid_rows = [
+        row for row in rows
+        if isinstance(row, dict) and str(row.get("symbol") or "").strip()
+    ]
     saved = 0
     errors = 0
-    for row in rows:
-        if not isinstance(row, dict) or not row.get("symbol"):
-            continue
-        symbol = str(row["symbol"]).strip().upper()
-        if not symbol:
-            continue
-        diagnostic = {
-            "direction": row.get("direction"),
-            "reason": row.get("reason"),
-            "entry_ready": row.get("entry_ready"),
-            "execution_ready": row.get("execution_ready"),
-            "execution_candidate": row.get("execution_candidate"),
-            "risk_check": row.get("risk_check"),
-            "trade_levels": row.get("trade_levels"),
-            "failed_conditions": row.get("failed_conditions"),
-            "status": row.get("status"),
-        }
-        try:
-            with state._connect() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO intraday_scan_diagnostics(
-                            account_scope, session_date, scan_id, scanned_at,
-                            source, symbol, status, signal, score,
-                            data_quality, history_quality, diagnostic
+    if not valid_rows:
+        return {"success": True, "saved": 0, "errors": 0, "scan_id": scan_id}
+
+    try:
+        with state._connect() as conn:
+            with conn.cursor() as cur:
+                for row in valid_rows:
+                    symbol = str(row["symbol"]).strip().upper()
+                    diagnostic = {
+                        "direction": row.get("direction"),
+                        "reason": row.get("reason"),
+                        "entry_ready": row.get("entry_ready"),
+                        "execution_ready": row.get("execution_ready"),
+                        "execution_candidate": row.get("execution_candidate"),
+                        "risk_check": row.get("risk_check"),
+                        "trade_levels": row.get("trade_levels"),
+                        "failed_conditions": row.get("failed_conditions"),
+                        "status": row.get("status"),
+                    }
+                    try:
+                        cur.execute(
+                            """
+                            INSERT INTO intraday_scan_diagnostics(
+                                account_scope, session_date, scan_id, scanned_at,
+                                source, symbol, status, signal, score,
+                                data_quality, history_quality, diagnostic
+                            )
+                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s::jsonb)
+                            ON CONFLICT(account_scope, scan_id, symbol) DO UPDATE SET
+                                status=EXCLUDED.status,
+                                signal=EXCLUDED.signal,
+                                score=EXCLUDED.score,
+                                data_quality=EXCLUDED.data_quality,
+                                history_quality=EXCLUDED.history_quality,
+                                diagnostic=EXCLUDED.diagnostic
+                            """,
+                            (
+                                state._account_scope(),
+                                scanned_at.astimezone(NY).date(),
+                                scan_id,
+                                scanned_at,
+                                str(source or "automatic")[:40],
+                                symbol,
+                                str(row.get("status") or "UNKNOWN")[:80],
+                                str(row.get("signal") or "")[:40],
+                                row.get("score"),
+                                json.dumps(row.get("data_quality") or {}, default=str),
+                                json.dumps(row.get("history_quality") or {}, default=str),
+                                json.dumps(diagnostic, default=str),
+                            ),
                         )
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s::jsonb)
-                        ON CONFLICT(account_scope, scan_id, symbol) DO UPDATE SET
-                            status=EXCLUDED.status,
-                            signal=EXCLUDED.signal,
-                            score=EXCLUDED.score,
-                            data_quality=EXCLUDED.data_quality,
-                            history_quality=EXCLUDED.history_quality,
-                            diagnostic=EXCLUDED.diagnostic
-                        """,
-                        (
-                            state._account_scope(),
-                            scanned_at.astimezone(NY).date(),
-                            scan_id,
-                            scanned_at,
-                            str(source or "automatic")[:40],
-                            symbol,
-                            str(row.get("status") or "UNKNOWN")[:80],
-                            str(row.get("signal") or "")[:40],
-                            row.get("score"),
-                            json.dumps(row.get("data_quality") or {}, default=str),
-                            json.dumps(row.get("history_quality") or {}, default=str),
-                            json.dumps(diagnostic, default=str),
-                        ),
-                    )
-            saved += 1
-        except Exception:
-            errors += 1
-            logger.exception("Intraday diagnostic persistence failed for %s", symbol)
+                        saved += 1
+                    except Exception:
+                        errors += 1
+                        logger.exception("Intraday diagnostic persistence failed for %s", symbol)
+    except Exception:
+        errors += len(valid_rows) - saved
+        logger.exception("Intraday diagnostic database connection failed.")
     return {"success": errors == 0, "saved": saved, "errors": errors, "scan_id": scan_id}
