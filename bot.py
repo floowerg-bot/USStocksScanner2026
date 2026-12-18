@@ -120,6 +120,7 @@ scan_lock = threading.Lock()
 database_lock = threading.RLock()
 scheduler_started = False
 latest_swing_scan_id = None
+analysis_failure_reasons = {}
 
 
 # ==========================================================
@@ -325,14 +326,20 @@ def load_recommendations():
     return records
 
 
-def persist_scan_diagnostics(scan_id, universe, analyses):
+def persist_scan_diagnostics(scan_id, universe, analyses, analysis_failures=None):
     """Persist one auditable root-cause record for every symbol in a scan."""
     rows = []
+    analysis_failures = analysis_failures or {}
     for symbol, markets in universe.items():
         item = analyses.get(symbol)
         if not isinstance(item, dict):
-            outcome, stage = "ANALYSIS_UNAVAILABLE", "DATA"
-            details = {"markets": markets, "analysis_available": False}
+            failure_reason = analysis_failures.get(symbol, "ANALYSIS_UNAVAILABLE")
+            outcome, stage = str(failure_reason), "DATA"
+            details = {
+                "markets": markets,
+                "analysis_available": False,
+                "analysis_failure_reason": failure_reason,
+            }
         else:
             signal = str(item.get("signal") or "NO SIGNAL").upper()
             sharia = str(item.get("sharia") or "NOT_CHECKED").upper()
@@ -1275,24 +1282,37 @@ def classify_rsi(value):
 
 
 def analyze_stock(symbol):
+    analysis_failure_reasons.pop(symbol, None)
     try:
-        df = download_history(
+        raw_df = download_history(
             symbol, period="6mo", interval="1d", auto_adjust=True
         )
 
-        df = normalize_data(df)
+        if raw_df is None or raw_df.empty:
+            analysis_failure_reasons[symbol] = "NO_HISTORY_DATA"
+            return None
 
-        if df is None or len(df) < 15:
+        df = normalize_data(raw_df)
+        if df is None:
+            analysis_failure_reasons[symbol] = "INVALID_OHLCV_SCHEMA_OR_EMPTY_CANDLES"
+            return None
+
+        if len(df) < 15:
+            analysis_failure_reasons[symbol] = f"INSUFFICIENT_HISTORY_{len(df)}_BARS_MIN_15"
             return None
 
         df = get_completed_data(df)
-
         if df is None or len(df) < 15:
+            count = 0 if df is None else len(df)
+            analysis_failure_reasons[symbol] = f"INSUFFICIENT_COMPLETED_HISTORY_{count}_BARS_MIN_15"
             return None
 
         if len(df) < 60:
             from swing_early_opportunity import analyze_early_opportunity
-            return analyze_early_opportunity(symbol, df, calculate_rsi)
+            early_result = analyze_early_opportunity(symbol, df, calculate_rsi)
+            if early_result is None:
+                analysis_failure_reasons[symbol] = "EARLY_ANALYSIS_RETURNED_NO_RESULT"
+            return early_result
 
         close = df["Close"].astype(float)
         high = df["High"].astype(float)
@@ -1333,6 +1353,7 @@ def analyze_stock(symbol):
         structural_levels = structural_trade_levels(price, high, low, close)
 
         if min(price, resistance, support) <= 0:
+            analysis_failure_reasons[symbol] = "INVALID_PRICE_OR_SUPPORT_RESISTANCE"
             return None
 
         trend = price > e20 and e20 > e50
@@ -1448,7 +1469,8 @@ def analyze_stock(symbol):
             "structural_levels": structural_levels
         }
 
-    except Exception:
+    except Exception as error:
+        analysis_failure_reasons[symbol] = f"ANALYSIS_EXCEPTION_{type(error).__name__}"
         logger.exception("Analysis failed for %s", symbol)
         return None
 
@@ -2245,6 +2267,7 @@ def scan_market():
         results = []
         by_symbol = {}
         failed = 0
+        analysis_failures = {}
 
         for symbol, markets in universe.items():
 
@@ -2252,9 +2275,10 @@ def scan_market():
 
             if not analysis:
                 failed += 1
+                analysis_failures[symbol] = analysis_failure_reasons.get(symbol, "ANALYSIS_UNAVAILABLE")
                 logger.warning(
-                    "Swing symbol diagnostic symbol=%s outcome=ANALYSIS_UNAVAILABLE markets=%s",
-                    symbol, ",".join(markets or [])
+                    "Swing symbol diagnostic symbol=%s outcome=%s markets=%s",
+                    symbol, analysis_failures[symbol], ",".join(markets or [])
                 )
                 continue
 
@@ -2314,7 +2338,7 @@ def scan_market():
                 "Market scan skipped: data coverage %.1f%% (%s/%s)",
                 coverage * 100, len(results), len(universe)
             )
-            persist_scan_diagnostics(scan_id, universe, by_symbol)
+            persist_scan_diagnostics(scan_id, universe, by_symbol, analysis_failures)
             return report, []
 
         strong = [
