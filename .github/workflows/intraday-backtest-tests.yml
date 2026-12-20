@@ -7,6 +7,8 @@ on:
       - "test_intraday_backtest.py"
       - "intraday_volume_profile.py"
       - "test_intraday_volume_profile.py"
+      - "intraday_failed_breakout_retest.py"
+      - "test_intraday_failed_breakout_retest.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-backtest-tests.yml"
 
@@ -43,11 +45,11 @@ jobs:
 
       - name: Check backtest syntax
         run: |
-          python -m py_compile intraday_backtest.py intraday_volume_profile.py
+          python -m py_compile intraday_backtest.py intraday_volume_profile.py intraday_failed_breakout_retest.py
 
       - name: Run historical backtest tests
         run: |
-          python -m unittest test_intraday_backtest test_intraday_volume_profile -v
+          python -m unittest test_intraday_backtest test_intraday_volume_profile test_intraday_failed_breakout_retest -v
 
   historical_comparison:
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_historical) }}
@@ -81,17 +83,22 @@ jobs:
             exit 1
           fi
 
-      - name: Run six-month A/B comparison
+      - name: Run six-month baseline and Volume Profile A/B comparison
         run: |
           python intraday_backtest.py --months "$BACKTEST_MONTHS" --feed iex
 
-      - name: Upload comparison report and trades
+      - name: Run failed-breakout retest research on the same cached bars
+        run: |
+          python intraday_failed_breakout_retest.py --months "$BACKTEST_MONTHS" --feed iex
+
+      - name: Upload comparison reports and trades
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: intraday-volume-profile-ab-results
+          name: intraday-research-comparison-results
           path: |
             intraday_backtest_output/*.json
             intraday_backtest_output/*.csv
+            intraday_failed_breakout_output/*.json
           if-no-files-found: warn
           retention-days: 14
