@@ -93,6 +93,12 @@ class ProductionParityReplayTests(unittest.TestCase):
         bars = parity.bt._regular_session_only(raw)
         one_full = parity._ORIGINAL_ADD_INDICATORS(bars)
         five_full = parity._ORIGINAL_ADD_INDICATORS(parity.bt._resample_session(bars, 5))
+        session_keys = pd.Series(five_full.index.tz_convert(parity.NY).date, index=five_full.index)
+        typical = (five_full["High"] + five_full["Low"] + five_full["Close"]) / 3
+        five_full["SESSION_VWAP"] = (
+            (typical * five_full["Volume"]).groupby(session_keys).cumsum()
+            / five_full["Volume"].groupby(session_keys).cumsum().replace(0, float("nan"))
+        )
         fifteen_full = parity._ORIGINAL_ADD_INDICATORS(parity.bt._resample_session(bars, 15))
 
         # Compare several completed 5m evaluation points late in the second session.
@@ -111,7 +117,10 @@ class ProductionParityReplayTests(unittest.TestCase):
             session5 = five_closed.loc[session_mask]
 
             # Original/reference path: full history at the same point in time.
-            with patch.object(parity.live, "_add_indicators", parity._ORIGINAL_ADD_INDICATORS):
+            with (
+                patch.object(parity.live, "_add_indicators", parity._ORIGINAL_ADD_INDICATORS),
+                patch.object(parity.live, "calculate_session_vwap", parity._ORIGINAL_SESSION_VWAP),
+            ):
                 reference = parity.live.analyze_intraday_signal(
                     bars_1m=bars.iloc[:pos + 1],
                     bars_5m=five_closed,
@@ -119,7 +128,10 @@ class ProductionParityReplayTests(unittest.TestCase):
                     session_bars_5m=session5,
                 )
             # Optimized path: precomputed indicator columns and bounded tails.
-            with patch.object(parity.live, "_add_indicators", parity._reuse_precomputed_indicators):
+            with (
+                patch.object(parity.live, "_add_indicators", parity._reuse_precomputed_indicators),
+                patch.object(parity.live, "calculate_session_vwap", parity._reuse_precomputed_session_vwap),
+            ):
                 optimized = parity.live.analyze_intraday_signal(
                     bars_1m=one_full.iloc[max(0, pos - 24):pos + 1],
                     bars_5m=five_closed.iloc[-25:],
