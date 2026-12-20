@@ -68,7 +68,7 @@ def replay_symbol(
     one_all, five_all, fifteen_all = _prepare_symbol_frames(raw)
     if len(one_all) < 100 or five_all.empty or fifteen_all.empty:
         if stats is not None:
-            stats.update({"evaluations": 0, "candidate_count": 0})
+            stats.update({"evaluations": 0, "candidate_count": 0, "signal_candidates": 0, "level_rejected_count": 0, "level_rejections": []})
         return []
 
     # Install the reuse wrapper only inside this research process. Production
@@ -234,7 +234,10 @@ def replay_symbol(
     if stats is not None:
         stats.update({
             "evaluations": evaluations,
-            "candidate_count": evaluations if False else len(events),
+            "candidate_count": len(events),
+            "signal_candidates": signal_candidates,
+            "level_rejected_count": len(level_rejections),
+            "level_rejections": level_rejections,
             "elapsed_seconds": round(time.perf_counter() - started, 3),
         })
     return events
