@@ -250,5 +250,18 @@ class ProductionParityReplayTests(unittest.TestCase):
             self.assertEqual(len(events), 1)
             self.assertEqual(stats["evaluations"], 12)
 
+    def test_symbol_checkpoint_is_written_independently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = parity._write_symbol_checkpoint(
+                tmp, "TEST", "COMPLETE",
+                [{"symbol": "TEST", "signal": "BUY"}],
+                {"evaluations": 25},
+            )
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["symbol"], "TEST")
+            self.assertEqual(payload["status"], "COMPLETE")
+            self.assertEqual(payload["stats"]["evaluations"], 25)
+            self.assertEqual(len(payload["events"]), 1)
+
 if __name__ == "__main__":
     unittest.main()
