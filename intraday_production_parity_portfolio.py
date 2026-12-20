@@ -114,7 +114,8 @@ def run(report: dict, bars: dict, starting_equity: float = 100000.0):
                 continue
 
             # The parity report exports these normalized keys explicitly.
-            entry = float(event["entry"]) * (1 + SLIPPAGE)
+            signal_entry = float(event["entry"])
+            entry = float(event.get("entry_price_raw", signal_entry)) * (1 + SLIPPAGE)
             stop = float(event["stop_loss"])
             target = float(event["target"])
             sizing = calculate_position_size(
@@ -148,6 +149,7 @@ def run(report: dict, bars: dict, starting_equity: float = 100000.0):
             cash -= notional
             positions[symbol] = {
                 "entry_time": ts.isoformat(), "entry": entry,
+                "signal_entry": signal_entry,
                 "stop": stop, "target": target, "shares": shares,
                 "notional": notional, "initial_risk": risk_amount,
                 "signal": event["signal"], "score": event["score"],
@@ -210,7 +212,7 @@ def run(report: dict, bars: dict, starting_equity: float = 100000.0):
         "equity_curve": equity_curve,
         "limitations": [
             "Research-only synthetic $100,000 starting equity; historical production account equity and verified cash flows are unavailable.",
-            "Entry uses next 1m open plus 5 bps; stop/target use explicit parity research assumptions, not reconstructed historical broker fills.",
+            "Stop and target are the production dynamic structural levels; fill is assumed at next 1m open plus 5 bps and is not a historical broker fill.",
             "Exit uses 5 bps adverse slippage; spread, halts and partial fills are not modeled.",
             "Daily loss guard uses simulated marked-to-market equity.",
             "Data-end liquidation is not a normal strategy exit.",
