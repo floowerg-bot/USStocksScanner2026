@@ -1,6 +1,7 @@
 import unittest
 import json
 import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -262,6 +263,21 @@ class ProductionParityReplayTests(unittest.TestCase):
             self.assertEqual(payload["status"], "COMPLETE")
             self.assertEqual(payload["stats"]["evaluations"], 25)
             self.assertEqual(len(payload["events"]), 1)
+
+    def test_process_pool_can_run_cache_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with ProcessPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(
+                    parity._replay_cached_symbol,
+                    "MISSING",
+                    str(Path(tmp) / "missing.csv"),
+                    str(Path(tmp) / "missing.json"),
+                    "iex",
+                    False,
+                )
+                result = future.result(timeout=15)
+        self.assertEqual(result[0], "MISSING")
+        self.assertEqual(result[3], "CACHE_MISSING")
 
 if __name__ == "__main__":
     unittest.main()
