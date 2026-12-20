@@ -326,6 +326,7 @@ def main() -> int:
         "feed": args.feed.upper(),
         "indicator_strategy": "full_history_once_then_bounded_windows",
         "window_bars": WINDOW_BARS,
+        "workers": args.workers,
     }), flush=True)
 
 
@@ -377,7 +378,7 @@ def main() -> int:
     all_events.sort(key=lambda row: (row["entry_time"], row["symbol"]))
     report = {
         "mode": "READ_ONLY_PRODUCTION_PARITY_SIGNAL_REPLAY",
-        "algorithm_version": "optimized_precompute_bounded_windows_production_levels_v2",
+        "algorithm_version": "optimized_precompute_bounded_windows_production_levels_v3_parallel",
         "feed": args.feed.upper(),
         "symbols_requested": len(symbols),
         "workers": args.workers,
@@ -426,6 +427,8 @@ def main() -> int:
     path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps({k: v for k, v in report.items() if k != "events"}, indent=2), flush=True)
     print(f"Saved report: {path}", flush=True)
+    if report["symbols_failed"]:
+        raise RuntimeError(f"Production parity incomplete for symbols: {report['symbols_failed']}")
     return 0
 
 
