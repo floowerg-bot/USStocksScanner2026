@@ -185,5 +185,27 @@ class ProductionParityReplayTests(unittest.TestCase):
         self.assertEqual(stats["signal_candidates"], 1)
         self.assertEqual(stats["level_rejected_count"], 0)
 
+    def test_real_production_level_helper_uses_confirmed_15m_resistance(self):
+        idx = pd.date_range("2026-12-01T14:30:00Z", periods=7, freq="15min")
+        bars_15m = pd.DataFrame({
+            "Open": [99, 101, 103, 102, 100, 101, 100],
+            "High": [100, 102, 105, 103, 101, 102, 101],
+            "Low": [98, 100, 102, 100, 99, 100, 99],
+            "Close": [99, 101, 104, 101, 100, 101, 100],
+            "Volume": [1000] * 7,
+        }, index=idx)
+        candidates = parity.engine._target_resistance_candidates(bars_15m, 100.0)
+        self.assertEqual(candidates, [105.0])
+        levels = parity.calculate_trade_levels(
+            direction="BUY", entry_price=100.0, atr=1.0,
+            support=95.0, resistance=None, risk_reward=2.0,
+            target_candidates=candidates, dynamic_target=True,
+            volume_ratio=1.2, trend_aligned=True, breakout=True, rsi=55.0,
+        )
+        self.assertTrue(levels["valid"])
+        self.assertEqual(levels["target_method"], "NEAREST_15M_SWING_RESISTANCE")
+        self.assertEqual(levels["target_resistance"], 105.0)
+        self.assertGreaterEqual(levels["risk_reward"], 2.0)
+
 if __name__ == "__main__":
     unittest.main()
