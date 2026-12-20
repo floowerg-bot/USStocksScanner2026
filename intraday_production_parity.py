@@ -77,6 +77,7 @@ def replay_symbol(
 
     events: list[dict] = []
     level_rejections: list[dict] = []
+    signal_candidates = 0
     last_key = None
     evaluations = 0
     started = time.perf_counter()
@@ -153,6 +154,7 @@ def replay_symbol(
         if entry_time.tz_convert(NY).date() != one_all.index[pos].tz_convert(NY).date():
             continue
 
+        signal_candidates += 1
         next_bar = one_all.iloc[pos + 1]
         fill_entry_raw = float(next_bar["Open"])
         signal_entry = float(result["entry_price"])
@@ -251,6 +253,7 @@ def main() -> int:
     all_events: list[dict] = []
     coverage: dict[str, int] = {}
     per_symbol: dict[str, dict] = {}
+    all_level_rejections: list[dict] = []
     run_started = time.perf_counter()
 
     print(json.dumps({
@@ -284,7 +287,8 @@ def main() -> int:
                 )
                 coverage[symbol] = len(events)
                 all_events.extend(events)
-                per_symbol[symbol] = {"status": "COMPLETE", **stats}
+                all_level_rejections.extend(stats.get("level_rejections", []))
+                per_symbol[symbol] = {"status": "COMPLETE", **{k: v for k, v in stats.items() if k != "level_rejections"}}
 
         elapsed = time.perf_counter() - symbol_started
         completed_elapsed = time.perf_counter() - run_started
@@ -304,7 +308,7 @@ def main() -> int:
     all_events.sort(key=lambda row: (row["entry_time"], row["symbol"]))
     report = {
         "mode": "READ_ONLY_PRODUCTION_PARITY_SIGNAL_REPLAY",
-        "algorithm_version": "optimized_precompute_bounded_windows_v1",
+        "algorithm_version": "optimized_precompute_bounded_windows_production_levels_v2",
         "feed": args.feed.upper(),
         "symbols_requested": len(symbols),
         "symbols_with_candidates": sum(v > 0 for v in coverage.values()),
@@ -330,10 +334,14 @@ def main() -> int:
             for label in ("BUY", "STRONG BUY")
         },
         "level_valid_signal_counts": {
+            label: sum(row["signal"] == label for row in all_events) + sum(x["signal"] == label for x in all_level_rejections)
+            for label in ("BUY", "STRONG BUY")
+        },
+        "level_valid_signal_counts": {
             label: sum(row["signal"] == label for row in all_events)
             for label in ("BUY", "STRONG BUY")
         },
-        "level_rejections": level_rejections,
+        "level_rejections": all_level_rejections,
         "limitations": [
             "The live analyze_intraday_signal function remains the scoring source; this replay precomputes its EMA/RSI/ATR/volume columns once over full history and passes bounded tails with those exact values.",
             "Entries are next 1-minute bar opens; exits and portfolio constraints are simulated separately.",
