@@ -158,7 +158,12 @@ def analyze(one: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         entry_ts = triggered.index[0]
         trigger = float(conf.High)
         entry = float(bar.Open) if float(bar.Open) > trigger else trigger + 0.01
-        # Only bars after activation minute are used for pre-target MAE; the trigger minute is kept separately.
+        # If the first target is already below the executable entry, it cannot be counted as a post-entry target.
+        if entry >= target:
+            rec = {"Date":str(day),"P0":p0,"Delta":delta,"Release":release,"Target1":target,"confirmation":"YES","confirmation_time":conf_ts.isoformat(),"confirmation_open":float(conf.Open),"confirmation_high":float(conf.High),"confirmation_low":float(conf.Low),"confirmation_close":float(conf.Close),"entry_triggered":"YES","entry_time":entry_ts.isoformat(),"entry_price":entry,"target_hit":"NO","target_time":None,"mae_low_before_target":None,"mae_dollars":None,"touch_P0_before_target":None,"touch_P0_minus_Delta_before_target":None,"touch_P0_minus_2Delta_before_target":None,"target_minute_low":None,"intrabar_order_ambiguous":False,"status":"TARGET_ALREADY_BEHIND_ENTRY"}
+            daily.append(rec)
+            rows.append(rec)
+            continue
         # Include the trigger minute for target detection; its intraminute low/high order is unknown.
         future = d.loc[d.index >= entry_ts]
         target_hits = future[future.High >= target]
