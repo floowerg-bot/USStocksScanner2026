@@ -207,6 +207,8 @@ class ProductionParityReplayTests(unittest.TestCase):
             "Volume": [1000] * 7,
         }, index=idx)
         candidates = parity.engine._target_resistance_candidates(bars_15m, 100.0)
+        cached_all = parity.engine._target_resistance_candidates(bars_15m, 0.000001)
+        self.assertEqual([x for x in cached_all if x > 100.0], candidates)
         self.assertEqual(candidates, [105.0])
         levels = parity.calculate_trade_levels(
             direction="BUY", entry_price=100.0, atr=1.0,
