@@ -11,6 +11,7 @@ from swing_signal_quality import (
     recommendation_card_levels,
     standard_entry_allowed,
     structural_trade_levels,
+    early_structural_trade_levels,
 )
 
 NY = ZoneInfo("America/New_York")
@@ -74,6 +75,43 @@ class SwingSignalQualityTests(unittest.TestCase):
         self.assertEqual(levels, {
             "entry_price": 100.0, "target_price": 120.0, "stop_price": 90.0
         })
+
+    def test_early_levels_use_confirmed_overhead_pivot_and_support(self):
+        close = [110.0] * 20
+        high = [112.0] * 20
+        low = [108.0] * 20
+        high[5] = 125.0
+        high[4] = 113.0
+        high[6] = 113.0
+        low[12] = 105.0
+        low[11] = 107.0
+        low[13] = 107.0
+        levels = early_structural_trade_levels(110, high, low, close)
+        self.assertIsNotNone(levels)
+        self.assertEqual(levels["target_price"], 125.0)
+        self.assertLess(levels["stop_price"], 105.0)
+        self.assertGreaterEqual(levels["reward_risk"], 2.0)
+        self.assertEqual(levels["target_basis"], "nearest_confirmed_daily_pivot_high")
+
+    def test_early_levels_reject_unconfirmed_last_pivot(self):
+        close = [110.0] * 20
+        high = [112.0] * 20
+        low = [108.0] * 20
+        # This apparent resistance has not had its two right-hand bars complete.
+        high[18] = 130.0
+        low[12] = 105.0
+        low[11] = 107.0
+        low[13] = 107.0
+        self.assertIsNone(early_structural_trade_levels(110, high, low, close))
+
+    def test_early_levels_fail_closed_when_no_confirmed_resistance(self):
+        close = [110.0] * 20
+        high = [112.0] * 20
+        low = [108.0] * 20
+        low[12] = 105.0
+        low[11] = 107.0
+        low[13] = 107.0
+        self.assertIsNone(early_structural_trade_levels(110, high, low, close))
 
     def test_structural_levels_use_overhead_resistance_and_recent_support(self):
         close = [100 + index * 0.1 for index in range(70)]
