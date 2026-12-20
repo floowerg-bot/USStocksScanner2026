@@ -3,6 +3,7 @@
 These pure functions are deliberately independent of the bot and database so
 that price-action and quote-freshness rules can be regression-tested.
 """
+import math
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
