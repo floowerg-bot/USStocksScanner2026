@@ -43,6 +43,11 @@ on:
         required: true
         type: number
         default: 6
+      run_failed_breakout:
+        description: "Also run the separate Failed Breakout research stage"
+        required: true
+        type: boolean
+        default: false
 
 jobs:
   test:
@@ -105,6 +110,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Run failed-breakout retest research on cached bars
+        if: ${{ inputs.run_failed_breakout }}
         run: python intraday_failed_breakout_retest.py --months "$BACKTEST_MONTHS" --feed iex
       - name: Upload failed-breakout artifact
         if: always()
