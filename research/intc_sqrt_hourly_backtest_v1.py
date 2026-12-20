@@ -110,12 +110,19 @@ def resample_sessions(one: pd.DataFrame, minutes: int | None) -> pd.DataFrame:
     for day in pd.Index(local.index.date).unique():
         d = local.loc[local.index.date == day]
         if minutes is None:
-            g = d.resample("1D").agg({"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum","Trades Count":"sum"})
+            rule = "1D"
+            g = d.resample(rule).agg({"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum"})
         else:
-            g = d.resample(f"{minutes}min", origin="start_day", offset="9h30min", label="left", closed="left").agg(
-                {"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum","Trades Count":"sum"})
-            counts = d["Close"].resample(f"{minutes}min", origin="start_day", offset="9h30min", label="left", closed="left").count()
+            rule = f"{minutes}min"
+            g = d.resample(rule, origin="start_day", offset="9h30min", label="left", closed="left").agg(
+                {"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum"})
+            counts = d["Close"].resample(rule, origin="start_day", offset="9h30min", label="left", closed="left").count()
             g = g.loc[counts[counts == minutes].index]  # retain completed full buckets only
+        if d["Trades Count"].notna().any():
+            trade_counts = d["Trades Count"].resample(rule, origin="start_day", offset="9h30min", label="left", closed="left").sum(min_count=1)
+            g["Trades Count"] = trade_counts.reindex(g.index)
+        else:
+            g["Trades Count"] = pd.NA
         g = g.dropna(subset=["Open","High","Low","Close"])
         if not g.empty:
             g.index = g.index.tz_convert(UTC)
@@ -152,19 +159,22 @@ def analyze(one: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         trigger = float(conf.High)
         entry = float(bar.Open) if float(bar.Open) > trigger else trigger + 0.01
         # Only bars after activation minute are used for pre-target MAE; the trigger minute is kept separately.
-        future = d.loc[d.index > entry_ts]
+        # Include the trigger minute for target detection; its intraminute low/high order is unknown.
+        future = d.loc[d.index >= entry_ts]
         target_hits = future[future.High >= target]
         hit = not target_hits.empty
         target_ts = target_hits.index[0] if hit else None
-        before = future.loc[future.index < target_ts] if hit else future
+        before = future.loc[future.index < target_ts] if hit else future.loc[future.index > entry_ts]
         pre_lows = before.Low.astype(float)
         mae_low = min([entry] + pre_lows.tolist())
         touch_p0 = bool((pre_lows <= p0).any()) if len(pre_lows) else False
         touch_1 = bool((pre_lows <= p0 - delta).any()) if len(pre_lows) else False
         touch_2 = bool((pre_lows <= p0 - 2*delta).any()) if len(pre_lows) else False
         target_bar_low = float(future.loc[target_ts].Low) if hit else None
+        trigger_minute_low = float(bar.Low)
+        trigger_minute_ambiguous = bool(trigger_minute_low <= p0)
         ambiguous = bool(hit and target_bar_low is not None and target_bar_low <= p0)
-        rec = {"Date":str(day),"P0":p0,"Delta":delta,"Release":release,"Target1":target,"confirmation":"YES","confirmation_time":conf_ts.isoformat(),"confirmation_open":float(conf.Open),"confirmation_high":float(conf.High),"confirmation_low":float(conf.Low),"confirmation_close":float(conf.Close),"entry_triggered":"YES","entry_time":entry_ts.isoformat(),"entry_price":entry,"target_hit":"YES" if hit else "NO","target_time":target_ts.isoformat() if hit else None,"minutes_to_target":int((target_ts-entry_ts).total_seconds()/60) if hit else None,"mae_low_before_target":mae_low,"mae_dollars":entry-mae_low,"touch_P0_before_target":touch_p0,"touch_P0_minus_Delta_before_target":touch_1,"touch_P0_minus_2Delta_before_target":touch_2,"target_minute_low":target_bar_low,"intrabar_order_ambiguous":ambiguous,"status":"TARGET_HIT" if hit else "NO_TARGET_BY_CLOSE"}
+        rec = {"Date":str(day),"P0":p0,"Delta":delta,"Release":release,"Target1":target,"confirmation":"YES","confirmation_time":conf_ts.isoformat(),"confirmation_open":float(conf.Open),"confirmation_high":float(conf.High),"confirmation_low":float(conf.Low),"confirmation_close":float(conf.Close),"entry_triggered":"YES","entry_time":entry_ts.isoformat(),"entry_price":entry,"target_hit":"YES" if hit else "NO","target_time":target_ts.isoformat() if hit else None,"minutes_to_target":int((target_ts-entry_ts).total_seconds()/60) if hit else None,"mae_low_before_target":mae_low,"mae_dollars":entry-mae_low,"touch_P0_before_target":touch_p0,"touch_P0_minus_Delta_before_target":touch_1,"touch_P0_minus_2Delta_before_target":touch_2,"trigger_minute_low":trigger_minute_low,"trigger_minute_order_ambiguous":trigger_minute_ambiguous,"target_minute_low":target_bar_low,"intrabar_order_ambiguous":ambiguous,"status":"TARGET_HIT" if hit else "NO_TARGET_BY_CLOSE"}
         daily.append(rec)
         rows.append(rec)
     return pd.DataFrame(daily), pd.DataFrame(rows)
