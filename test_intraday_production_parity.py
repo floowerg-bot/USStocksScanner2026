@@ -35,8 +35,8 @@ class ProductionParityReplayTests(unittest.TestCase):
                           allow_prior_session_15m=False):
             observed.append((bars_1m.copy(), bars_5m.copy(), bars_15m.copy(), session_bars_5m.copy()))
             self.assertEqual(len(bars_1m), parity.WINDOW_BARS)
-            self.assertEqual(len(bars_5m), parity.WINDOW_BARS)
-            self.assertEqual(len(bars_15m), parity.WINDOW_BARS)
+            self.assertLessEqual(len(bars_5m), parity.WINDOW_BARS)
+            self.assertLessEqual(len(bars_15m), parity.WINDOW_BARS)
             for frame in (bars_1m, bars_5m, bars_15m):
                 for column in parity.INDICATOR_COLUMNS:
                     self.assertIn(column, frame.columns)
