@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import time
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -143,17 +144,18 @@ def detect_failed_breakout_retests(
     max_fail_bars: int = 12,
     max_retest_bars: int = 12,
     same_session_only: bool = False,
+    prepared_five: pd.DataFrame | None = None,
 ) -> list[dict]:
     """Detect prior-high breakout, failed acceptance, defended retest, reclaim.
 
     All levels and conditions use bars available at or before confirmation.
     Entry is at the next 5-minute bar open.
     """
-    five = bt._resample_session(bt._regular_session_only(raw), 5)
+    five = prepared_five.copy() if prepared_five is not None else bt._resample_session(bt._regular_session_only(raw), 5)
     if len(five) < 40:
         return []
-    five = five.copy()
-    five["ATR"] = bt._atr(five, 14)
+    if "ATR" not in five.columns:
+        five["ATR"] = bt._atr(five, 14)
     trades: list[dict] = []
     i = 20
     while i < len(five) - 1:
@@ -295,11 +297,35 @@ def main() -> int:
 
     base_trades, breaker_trades = [], []
     same_session_trades, same_session_breaker_trades = [], []
-    for symbol, frame in frames.items():
-        base_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=False))
-        breaker_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=True))
-        same_session_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=False, same_session_only=True))
-        same_session_breaker_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=True, same_session_only=True))
+    symbol_started = time.perf_counter()
+    per_symbol = {}
+    for number, (symbol, frame) in enumerate(frames.items(), start=1):
+        five = bt._resample_session(frame, 5)
+        if not five.empty:
+            five["ATR"] = bt._atr(five, 14)
+        before = (len(base_trades), len(breaker_trades), len(same_session_trades), len(same_session_breaker_trades))
+        base_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=False, prepared_five=five))
+        breaker_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=True, prepared_five=five))
+        same_session_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=False, same_session_only=True, prepared_five=five))
+        same_session_breaker_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=True, same_session_only=True, prepared_five=five))
+        elapsed = time.perf_counter() - symbol_started
+        avg = elapsed / number
+        per_symbol[symbol] = {
+            "baseline_candidates": len(base_trades) - before[0],
+            "breaker_candidates": len(breaker_trades) - before[1],
+            "same_session_candidates": len(same_session_trades) - before[2],
+            "same_session_breaker_candidates": len(same_session_breaker_trades) - before[3],
+        }
+        print(json.dumps({
+            "event": "failed_breakout_symbol_complete",
+            "symbol": symbol,
+            "symbol_number": number,
+            "symbols_total": len(frames),
+            "symbols_remaining": len(frames) - number,
+            "elapsed_seconds": round(elapsed, 2),
+            "estimated_remaining_seconds": round(avg * (len(frames) - number), 1),
+            **per_symbol[symbol],
+        }), flush=True)
 
     base_trades.sort(key=lambda t: t["entry_time"])
     breaker_trades.sort(key=lambda t: t["entry_time"])
@@ -312,6 +338,7 @@ def main() -> int:
         "months_requested": int(args.months),
         "symbols_requested": len(symbols),
         "symbols_with_data": sorted(frames),
+        "per_symbol": per_symbol,
         "first_bar": min(frame.index.min() for frame in frames.values()).isoformat(),
         "last_bar": max(frame.index.max() for frame in frames.values()).isoformat(),
         "baseline_filter": summarize(base_trades),
