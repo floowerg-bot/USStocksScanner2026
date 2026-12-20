@@ -11,6 +11,16 @@ on:
       - "test_intraday_failed_breakout_retest.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-backtest-tests.yml"
+  pull_request:
+    paths:
+      - "intraday_backtest.py"
+      - "test_intraday_backtest.py"
+      - "intraday_volume_profile.py"
+      - "test_intraday_volume_profile.py"
+      - "intraday_failed_breakout_retest.py"
+      - "test_intraday_failed_breakout_retest.py"
+      - "requirements-test.txt"
+      - ".github/workflows/intraday-backtest-tests.yml"
 
   workflow_dispatch:
     inputs:
@@ -28,25 +38,20 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-test.txt
-
       - name: Check backtest syntax
         run: |
           python -m py_compile intraday_backtest.py intraday_volume_profile.py intraday_failed_breakout_retest.py
-
       - name: Run historical backtest tests
         run: |
           python -m unittest test_intraday_backtest test_intraday_volume_profile test_intraday_failed_breakout_retest -v
@@ -60,21 +65,17 @@ jobs:
       ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
       ALPACA_DATA_FEED: iex
       BACKTEST_MONTHS: ${{ inputs.months || 6 }}
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: Install backtest dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-test.txt
-
       - name: Verify Alpaca secrets are configured
         shell: bash
         run: |
@@ -82,15 +83,12 @@ jobs:
             echo "::error::Add ALPACA_API_KEY and ALPACA_SECRET_KEY as GitHub Actions repository secrets. Do not paste credentials into chat or workflow files."
             exit 1
           fi
-
       - name: Run six-month baseline and Volume Profile A/B comparison
         run: |
           python intraday_backtest.py --months "$BACKTEST_MONTHS" --feed iex
-
       - name: Run failed-breakout retest research on the same cached bars
         run: |
           python intraday_failed_breakout_retest.py --months "$BACKTEST_MONTHS" --feed iex
-
       - name: Upload comparison reports and trades
         if: always()
         uses: actions/upload-artifact@v4
