@@ -53,12 +53,19 @@ def run(report: dict, bars: dict, starting_equity: float = 100000.0):
     cash = float(starting_equity)
     realized_by_day = defaultdict(float)
     positions = {}
+    current_day = None
+    session_start_equity = float(starting_equity)
     closed = []
     rejected = defaultdict(int)
     equity_curve = []
 
     for ts in timestamps:
         day = ts.tz_convert(NY).date()
+        if current_day != day:
+            # New session baseline is prior session ending equity.
+            marked_positions = sum(p["notional"] for p in positions.values())
+            session_start_equity = cash + marked_positions
+            current_day = day
         bar_by_symbol = {
             symbol: frame.loc[ts]
             for symbol, frame in bars.items()
@@ -101,7 +108,7 @@ def run(report: dict, bars: dict, starting_equity: float = 100000.0):
             mark = float(bar["Close"]) if bar is not None else pos["entry"]
             unrealized += (mark - pos["entry"]) * pos["shares"]
         equity = cash + sum(p["notional"] for p in positions.values()) + unrealized
-        day_pnl = realized_by_day[day] + unrealized
+        day_pnl = equity - session_start_equity
         equity_curve.append({"time": ts.isoformat(), "equity": equity, "daily_pnl": day_pnl})
 
         # New entries are considered after exits and risk checks.
@@ -113,7 +120,7 @@ def run(report: dict, bars: dict, starting_equity: float = 100000.0):
             if len(positions) >= 3:
                 rejected["max_positions"] += 1
                 continue
-            session_open_equity = starting_equity
+            session_open_equity = session_start_equity
             if day_pnl <= -session_open_equity * 0.015:
                 rejected["daily_loss_guard"] += 1
                 continue
