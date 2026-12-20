@@ -27,12 +27,14 @@ on:
       - "intraday_production_parity.py"
       - "intraday_signals.py"
       - "test_intraday_production_parity.py"
+      - "intraday_production_parity_portfolio.py"
+      - "test_intraday_production_parity_portfolio.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-backtest-tests.yml"
   workflow_dispatch:
     inputs:
       run_historical:
-        description: "Run the six-month Alpaca IEX A/B historical comparison"
+        description: "Run the six-month Alpaca IEX historical comparison"
         required: true
         type: boolean
         default: false
@@ -41,6 +43,11 @@ on:
         required: true
         type: number
         default: 6
+      run_failed_breakout:
+        description: "Also run the separate Failed Breakout research stage"
+        required: true
+        type: boolean
+        default: false
 
 jobs:
   test:
@@ -64,7 +71,7 @@ jobs:
           python -m unittest test_intraday_backtest test_intraday_volume_profile test_intraday_failed_breakout_retest test_intraday_production_parity test_intraday_production_parity_portfolio -v
 
   historical_comparison:
-    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_historical) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_historical }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
@@ -87,29 +94,55 @@ jobs:
         shell: bash
         run: |
           if [[ -z "$ALPACA_API_KEY" || -z "$ALPACA_SECRET_KEY" ]]; then
-            echo "::error::Add ALPACA_API_KEY and ALPACA_SECRET_KEY as GitHub Actions repository secrets. Do not paste credentials into chat or workflow files."
+            echo "::error::Required Alpaca repository secrets are not configured."
             exit 1
           fi
       - name: Run six-month baseline and Volume Profile A/B comparison
-        run: |
-          python intraday_backtest.py --months "$BACKTEST_MONTHS" --feed iex
-      - name: Run failed-breakout retest research on the same cached bars
-        run: |
-          python intraday_failed_breakout_retest.py --months "$BACKTEST_MONTHS" --feed iex
-      - name: Run production-parity signal replay on cached bars
-        run: |
-          python intraday_production_parity.py --feed iex
-          REPORT=$(ls -1t intraday_production_parity_output/production_parity_*.json | head -n 1)
-          python intraday_production_parity_portfolio.py --feed iex --report "$REPORT"
-      - name: Upload comparison reports and trades
+        run: python intraday_backtest.py --months "$BACKTEST_MONTHS" --feed iex
+      - name: Upload baseline comparison artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: intraday-research-comparison-results
+          name: intraday-baseline-comparison
           path: |
             intraday_backtest_output/*.json
             intraday_backtest_output/*.csv
-            intraday_failed_breakout_output/*.json
-            intraday_production_parity_output/*.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Run failed-breakout retest research on cached bars
+        if: ${{ inputs.run_failed_breakout }}
+        run: python intraday_failed_breakout_retest.py --months "$BACKTEST_MONTHS" --feed iex
+      - name: Upload failed-breakout artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: intraday-failed-breakout-results
+          path: intraday_failed_breakout_output/*.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Run optimized production-parity signal replay
+        id: parity_replay
+        run: python intraday_production_parity.py --feed iex
+      - name: Upload production-parity artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: intraday-production-parity-results
+          path: intraday_production_parity_output/*.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Run portfolio simulation as a separate stage
+        if: ${{ steps.parity_replay.outcome == 'success' }}
+        shell: bash
+        run: |
+          REPORT=$(ls -1t intraday_production_parity_output/production_parity_*.json | head -n 1)
+          test -n "$REPORT"
+          python intraday_production_parity_portfolio.py --feed iex --report "$REPORT"
+      - name: Upload portfolio simulation artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: intraday-production-parity-portfolio-results
+          path: intraday_production_parity_portfolio_output/*.json
           if-no-files-found: warn
           retention-days: 14

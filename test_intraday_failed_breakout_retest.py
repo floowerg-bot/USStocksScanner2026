@@ -1,6 +1,7 @@
 import unittest
 import pandas as pd
 
+import intraday_backtest as bt
 from intraday_failed_breakout_retest import (
     _lower_wick_rejection,
     _positive_volume_pressure,
@@ -43,6 +44,23 @@ class FailedBreakoutRetestTests(unittest.TestCase):
         self.assertEqual(result["trades"], 0)
         self.assertIsNone(result["win_rate_pct"])
 
+
+    def test_prepared_five_minute_cache_matches_internal_resample(self):
+        from intraday_failed_breakout_retest import detect_failed_breakout_retests
+        idx = pd.date_range("2026-12-01T14:30:00Z", periods=240, freq="min")
+        close = pd.Series([100 + i * 0.01 for i in range(len(idx))], index=idx)
+        raw = pd.DataFrame({
+            "Open": close - 0.01,
+            "High": close + 0.03,
+            "Low": close - 0.03,
+            "Close": close,
+            "Volume": [1000] * len(idx),
+        }, index=idx)
+        prepared = bt._resample_session(bt._regular_session_only(raw), 5)
+        prepared["ATR"] = bt._atr(prepared, 14)
+        raw_result = detect_failed_breakout_retests(raw, "TEST")
+        prepared_result = detect_failed_breakout_retests(raw, "TEST", prepared_five=prepared)
+        self.assertEqual(raw_result, prepared_result)
 
 if __name__ == "__main__":
     unittest.main()
