@@ -480,16 +480,6 @@ def create_recommendation(data):
     if price <= 0:
         return None, "INVALID_PRICE"
 
-    try:
-        target = float(data.get("target_price") or 0)
-        stop = float(data.get("stop_price") or 0)
-    except (TypeError, ValueError, OverflowError):
-        return None, "INVALID_STRUCTURAL_LEVELS"
-    if not (target > price > stop > 0):
-        return None, "NO_VALID_STRUCTURAL_LEVELS"
-    if (target - price) / (price - stop) < 2.0:
-        return None, "STRUCTURAL_REWARD_RISK_BELOW_2R"
-
     now = datetime.now(timezone.utc).isoformat()
     market_session = datetime.now(NY).date().isoformat()
 
@@ -555,6 +545,16 @@ def create_recommendation(data):
                 existing_data = json.loads(existing_data)
             if isinstance(existing_data, dict):
                 return normalize_record(existing_data), "ALREADY_ACTIVE"
+
+    try:
+        target = float(data.get("target_price") or 0)
+        stop = float(data.get("stop_price") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None, "INVALID_STRUCTURAL_LEVELS"
+    if not (target > price > stop > 0):
+        return None, "NO_VALID_STRUCTURAL_LEVELS"
+    if (target - price) / (price - stop) < 2.0:
+        return None, "STRUCTURAL_REWARD_RISK_BELOW_2R"
 
         cur.execute(
             """
