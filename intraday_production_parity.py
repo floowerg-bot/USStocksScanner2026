@@ -1,14 +1,16 @@
-"""Production-parity READ_ONLY signal replay for Intraday.
+"""Optimized READ_ONLY production-parity replay.
 
-Replays the live analyze_intraday_signal() implementation on point-in-time
-closed 1m/5m/15m bars. It deliberately does not duplicate scoring logic.
-This first stage audits signal parity and emits next-minute-open candidates;
-portfolio/execution simulation is a separate stage.
+The production analyzer remains the source of truth. Full-history indicators
+are computed once, then exact precomputed values are passed in bounded windows:
+25 bars for each timeframe and the full current-session 5m VWAP window.
+The replay-only wrapper prevents redundant indicator recomputation; no scoring
+or signal rules are reimplemented here.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import time
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -18,6 +20,19 @@ import intraday_backtest as bt
 import intraday_signals as live
 
 NY = "America/New_York"
+INDICATOR_COLUMNS = ("EMA9", "EMA20", "RSI", "ATR", "AVG_VOLUME", "VOLUME_RATIO")
+WINDOW_BARS = 25
+
+# Replay-process-only optimization. The live module's original function is
+# retained for the one-time full-history calculation. Calls made by the live
+# analyzer then reuse those exact columns instead of recalculating them.
+_ORIGINAL_ADD_INDICATORS = live._add_indicators
+
+
+def _reuse_precomputed_indicators(frame: pd.DataFrame) -> pd.DataFrame:
+    if all(column in frame.columns for column in INDICATOR_COLUMNS):
+        return frame.copy()
+    return _ORIGINAL_ADD_INDICATORS(frame)
 
 
 def _closed_resample(raw: pd.DataFrame, minutes: int, asof_close: pd.Timestamp) -> pd.DataFrame:
@@ -31,37 +46,72 @@ def _closed_resample(raw: pd.DataFrame, minutes: int, asof_close: pd.Timestamp) 
     return bars.loc[ends <= asof_close].copy()
 
 
-def replay_symbol(raw: pd.DataFrame, symbol: str, *, allow_prior_session_15m: bool = False) -> list[dict]:
+def _prepare_symbol_frames(raw: pd.DataFrame):
     bars = bt._regular_session_only(raw)
     if len(bars) < 100:
+        return bars, bars.copy(), bars.copy()
+    one = _ORIGINAL_ADD_INDICATORS(bars)
+    five = _ORIGINAL_ADD_INDICATORS(bt._resample_session(bars, 5))
+    fifteen = _ORIGINAL_ADD_INDICATORS(bt._resample_session(bars, 15))
+    return one, five, fifteen
+
+
+def replay_symbol(
+    raw: pd.DataFrame,
+    symbol: str,
+    *,
+    allow_prior_session_15m: bool = False,
+    stats: dict | None = None,
+) -> list[dict]:
+    one_all, five_all, fifteen_all = _prepare_symbol_frames(raw)
+    if len(one_all) < 100 or five_all.empty or fifteen_all.empty:
+        if stats is not None:
+            stats.update({"evaluations": 0, "candidate_count": 0})
         return []
-    five_all = bt._resample_session(bars, 5)
-    fifteen_all = bt._resample_session(bars, 15)
+
+    # Install the reuse wrapper only inside this research process. Production
+    # calls without precomputed columns continue through the original function.
+    live._add_indicators = _reuse_precomputed_indicators
+
     events: list[dict] = []
     last_key = None
+    evaluations = 0
+    started = time.perf_counter()
 
-    # Evaluate on every closed 1m candle. 5m/15m inputs are clipped by close
-    # timestamp, so the current unfinished bucket can never leak into analysis.
-    for pos in range(99, len(bars) - 1):
-        one = bars.iloc[:pos + 1]
-        asof_close = one.index[-1] + pd.Timedelta(minutes=1)
-        # Live scanner cadence is based on completed 5-minute candles.
+    # Iterate over the already prepared 1m index; only bounded tails are copied.
+    for pos in range(99, len(one_all) - 1):
+        asof_close = one_all.index[pos] + pd.Timedelta(minutes=1)
         if asof_close.tz_convert(NY).minute % 5 != 0:
             continue
-        five = five_all.loc[(five_all.index + pd.Timedelta(minutes=5)) <= asof_close]
-        fifteen = fifteen_all.loc[(fifteen_all.index + pd.Timedelta(minutes=15)) <= asof_close]
-        if five.empty or fifteen.empty:
+
+        five_end = five_all.index + pd.Timedelta(minutes=5)
+        fifteen_end = fifteen_all.index + pd.Timedelta(minutes=15)
+        five_pos = five_end.searchsorted(asof_close, side="right") - 1
+        fifteen_pos = fifteen_end.searchsorted(asof_close, side="right") - 1
+        if five_pos < 0 or fifteen_pos < 0:
             continue
+
         session_date = asof_close.tz_convert(NY).date()
-        session5 = five.loc[five.index.tz_convert(NY).date == session_date]
+        five_closed = five_all.iloc[:five_pos + 1]
+        fifteen_closed = fifteen_all.iloc[:fifteen_pos + 1]
+        session_mask = five_closed.index.tz_convert(NY).date == session_date
+        session5 = five_closed.loc[session_mask]
         if session5.empty:
             continue
 
-        # Avoid multiple identical evaluations on the same 1m candle.
-        key = (one.index[-1], five.index[-1], fifteen.index[-1])
+        key = (one_all.index[pos], five_closed.index[-1], fifteen_closed.index[-1])
         if key == last_key:
             continue
         last_key = key
+        evaluations += 1
+
+        # These windows preserve every value the production analyzer reads:
+        # min 25-candle validation, last 20 completed 5m bars + current,
+        # last two 1m/5m candles, and the latest 15m trend row. Indicators were
+        # computed on the complete history first, so EMA/RSI/ATR are unchanged.
+        one = one_all.iloc[max(0, pos - (WINDOW_BARS - 1)):pos + 1]
+        five = five_closed.iloc[max(0, len(five_closed) - WINDOW_BARS):]
+        fifteen = fifteen_closed.iloc[max(0, len(fifteen_closed) - WINDOW_BARS):]
 
         result = live.analyze_intraday_signal(
             bars_1m=one,
@@ -71,21 +121,33 @@ def replay_symbol(raw: pd.DataFrame, symbol: str, *, allow_prior_session_15m: bo
             allow_prior_session_15m=allow_prior_session_15m,
         )
         if not result.get("entry_ready"):
+            if evaluations % 1000 == 0:
+                elapsed = time.perf_counter() - started
+                print(json.dumps({
+                    "event": "replay_progress",
+                    "symbol": symbol,
+                    "evaluations": evaluations,
+                    "candidates": len(events),
+                    "elapsed_seconds": round(elapsed, 2),
+                }), flush=True)
             continue
 
-        next_bar = bars.iloc[pos + 1]
-        entry_time = bars.index[pos + 1]
-        if entry_time.date() != bars.index[pos].date():
+        if pos + 1 >= len(one_all):
             continue
-        entry = float(next_bar.Open)
+        entry_time = one_all.index[pos + 1]
+        if entry_time.tz_convert(NY).date() != one_all.index[pos].tz_convert(NY).date():
+            continue
+
+        next_bar = one_all.iloc[pos + 1]
+        entry = float(next_bar["Open"])
         atr = float(result["atr"])
         stop = entry - 1.5 * atr
         target = entry + 2.0 * (entry - stop)
         events.append({
             "symbol": symbol,
             "signal_time": asof_close.isoformat(),
-            "signal_bar_1m": one.index[-1].isoformat(),
-            "signal_bar_5m": five.index[-1].isoformat(),
+            "signal_bar_1m": one_all.index[pos].isoformat(),
+            "signal_bar_5m": five_closed.index[-1].isoformat(),
             "signal": result["signal"],
             "score": int(result["score"]),
             "entry_time": entry_time.isoformat(),
@@ -93,6 +155,10 @@ def replay_symbol(raw: pd.DataFrame, symbol: str, *, allow_prior_session_15m: bo
             "entry_price_slipped": entry * (1 + 5 / 10000),
             "stop_price": stop,
             "target_price": target,
+            # Compatibility fields consumed by the portfolio simulator.
+            "entry": entry,
+            "stop_loss": stop,
+            "target": target,
             "atr": atr,
             "rsi": result["rsi"],
             "volume_ratio": result["volume_ratio"],
@@ -103,11 +169,27 @@ def replay_symbol(raw: pd.DataFrame, symbol: str, *, allow_prior_session_15m: bo
             "signal_reasons": result.get("reasons", []),
             "model": "live_analyze_intraday_signal",
         })
+        if evaluations % 1000 == 0:
+            elapsed = time.perf_counter() - started
+            print(json.dumps({
+                "event": "replay_progress",
+                "symbol": symbol,
+                "evaluations": evaluations,
+                "candidates": len(events),
+                "elapsed_seconds": round(elapsed, 2),
+            }), flush=True)
+
+    if stats is not None:
+        stats.update({
+            "evaluations": evaluations,
+            "candidate_count": len(events),
+            "elapsed_seconds": round(time.perf_counter() - started, 3),
+        })
     return events
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Production-parity Intraday signal replay")
+    parser = argparse.ArgumentParser(description="Optimized production-parity Intraday replay")
     parser.add_argument("--feed", default="iex")
     parser.add_argument("--symbols", default=",".join(bt.DEFAULT_SYMBOLS))
     parser.add_argument("--cache-dir", default=".intraday_backtest_cache")
@@ -118,30 +200,69 @@ def main() -> int:
     root = Path(args.cache_dir)
     all_events: list[dict] = []
     coverage: dict[str, int] = {}
-    for symbol in symbols:
+    per_symbol: dict[str, dict] = {}
+    run_started = time.perf_counter()
+
+    print(json.dumps({
+        "event": "replay_started",
+        "symbols_total": len(symbols),
+        "feed": args.feed.upper(),
+        "indicator_strategy": "full_history_once_then_bounded_windows",
+        "window_bars": WINDOW_BARS,
+    }), flush=True)
+
+    for index, symbol in enumerate(symbols, start=1):
+        symbol_started = time.perf_counter()
         csv_path = root / f"{symbol}_{args.feed.lower()}_1m.csv"
         meta_path = root / f"{symbol}_{args.feed.lower()}_1m.json"
         if not csv_path.exists() or not meta_path.exists():
             coverage[symbol] = 0
-            continue
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        if meta.get("symbol") != symbol or meta.get("feed") != args.feed.lower():
-            coverage[symbol] = 0
-            continue
-        frame = pd.read_csv(csv_path, index_col=0, parse_dates=True)
-        frame.index = pd.to_datetime(frame.index, utc=True)
-        events = replay_symbol(frame, symbol, allow_prior_session_15m=args.allow_prior_session_15m)
-        coverage[symbol] = len(events)
-        all_events.extend(events)
+            per_symbol[symbol] = {"status": "CACHE_MISSING", "evaluations": 0, "candidate_count": 0}
+        else:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("symbol") != symbol or meta.get("feed") != args.feed.lower():
+                coverage[symbol] = 0
+                per_symbol[symbol] = {"status": "CACHE_METADATA_MISMATCH", "evaluations": 0, "candidate_count": 0}
+            else:
+                frame = pd.read_csv(csv_path, index_col=0, parse_dates=True)
+                frame.index = pd.to_datetime(frame.index, utc=True)
+                stats: dict = {}
+                events = replay_symbol(
+                    frame, symbol,
+                    allow_prior_session_15m=args.allow_prior_session_15m,
+                    stats=stats,
+                )
+                coverage[symbol] = len(events)
+                all_events.extend(events)
+                per_symbol[symbol] = {"status": "COMPLETE", **stats}
+
+        elapsed = time.perf_counter() - symbol_started
+        completed_elapsed = time.perf_counter() - run_started
+        avg = completed_elapsed / index
+        remaining = max(0, len(symbols) - index)
+        print(json.dumps({
+            "event": "symbol_complete",
+            "symbol": symbol,
+            "symbol_number": index,
+            "symbols_total": len(symbols),
+            "symbols_remaining": remaining,
+            "symbol_elapsed_seconds": round(elapsed, 3),
+            "estimated_remaining_seconds": round(avg * remaining, 1),
+            **per_symbol[symbol],
+        }), flush=True)
 
     all_events.sort(key=lambda row: (row["entry_time"], row["symbol"]))
     report = {
         "mode": "READ_ONLY_PRODUCTION_PARITY_SIGNAL_REPLAY",
+        "algorithm_version": "optimized_precompute_bounded_windows_v1",
         "feed": args.feed.upper(),
         "symbols_requested": len(symbols),
         "symbols_with_candidates": sum(v > 0 for v in coverage.values()),
         "candidate_count": len(all_events),
         "coverage_by_symbol": coverage,
+        "per_symbol": per_symbol,
+        "total_evaluations": sum(x.get("evaluations", 0) for x in per_symbol.values()),
+        "runtime_seconds": round(time.perf_counter() - run_started, 3),
         "first_entry": all_events[0]["entry_time"] if all_events else None,
         "last_entry": all_events[-1]["entry_time"] if all_events else None,
         "signal_counts": {
@@ -149,11 +270,11 @@ def main() -> int:
             for label in ("BUY", "STRONG BUY")
         },
         "limitations": [
-            "This reuses the production signal function and therefore matches production scoring logic, but does not yet model the live scheduler polling cadence.",
-            "Entries are next 1-minute bar opens; exits and portfolio constraints are not yet simulated in this stage.",
-            "ATR 1.5x stop and 2R target are research execution assumptions, not a claim that all current production exits use these exact levels.",
+            "The live analyze_intraday_signal function remains the scoring source; this replay precomputes its EMA/RSI/ATR/volume columns once over full history and passes bounded tails with those exact values.",
+            "Entries are next 1-minute bar opens; exits and portfolio constraints are simulated separately.",
+            "ATR 1.5x stop and 2R target remain explicit research execution assumptions, not a claim that all production exits use these exact levels.",
             "IEX is a partial-market feed, not consolidated volume.",
-            "Closed-bar timing is enforced by clipping 5m/15m buckets to their close timestamps.",
+            "Closed 5m/15m bucket end timestamps are enforced before analysis.",
         ],
         "events": all_events,
     }
@@ -162,8 +283,8 @@ def main() -> int:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     path = out / f"production_parity_{stamp}.json"
     path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print(json.dumps({k: v for k, v in report.items() if k != "events"}, indent=2))
-    print(f"Saved report: {path}")
+    print(json.dumps({k: v for k, v in report.items() if k != "events"}, indent=2), flush=True)
+    print(f"Saved report: {path}", flush=True)
     return 0
 
 
