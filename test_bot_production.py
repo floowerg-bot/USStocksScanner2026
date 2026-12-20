@@ -106,6 +106,8 @@ class ProductionScannerTests(unittest.TestCase):
                 "sharia": "HALAL",
                 "score": 88,
                 "markets": ["NASDAQ-100"],
+                "target_price": 110.0,
+                "stop_price": 95.0,
             })
 
         self.assertEqual(status, "CREATED")
@@ -152,6 +154,8 @@ class ProductionScannerTests(unittest.TestCase):
                 "sharia": "HALAL",
                 "score": 88,
                 "markets": ["NASDAQ-100"],
+                "target_price": 110.0,
+                "stop_price": 95.0,
             })
 
         self.assertEqual(status, "ALREADY_ACTIVE")
