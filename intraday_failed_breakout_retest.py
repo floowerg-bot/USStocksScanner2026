@@ -174,6 +174,9 @@ def detect_failed_breakout_retests(
         breaker = _breaker_zone(five, breakout_idx)
         fail_idx = None
         phase_end = min(len(five) - 1, breakout_idx + max_fail_bars)
+        if same_session_only:
+            while phase_end > breakout_idx and five.index[phase_end].tz_convert(NY).date() != breakout_day:
+                phase_end -= 1
         for j in range(breakout_idx + 1, phase_end + 1):
             if same_session_only and five.index[j].tz_convert(NY).date() != breakout_day:
                 break
@@ -188,6 +191,9 @@ def detect_failed_breakout_retests(
 
         failure_day = five.index[fail_idx].tz_convert(NY).date()
         retest_end = min(len(five) - 2, fail_idx + max_retest_bars)
+        if same_session_only:
+            while retest_end > fail_idx and five.index[retest_end].tz_convert(NY).date() != failure_day:
+                retest_end -= 1
         fired = False
         for j in range(fail_idx + 1, retest_end + 1):
             if same_session_only and five.index[j].tz_convert(NY).date() != failure_day:
