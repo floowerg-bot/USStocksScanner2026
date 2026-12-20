@@ -475,46 +475,15 @@ def create_recommendation(data):
     if str(data.get("sharia", "UNKNOWN")).upper() != "HALAL":
         return None, "SHARIA_NOT_ELIGIBLE"
 
-    price = float(data.get("price") or 0)
-
+    try:
+        price = float(data.get("price") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None, "INVALID_PRICE"
     if price <= 0:
         return None, "INVALID_PRICE"
 
-    now = datetime.now(timezone.utc).isoformat()
-    market_session = datetime.now(NY).date().isoformat()
-
-    r = normalize_record({
-        "id": str(uuid.uuid4()),
-        "symbol": symbol,
-        "signal": signal,
-        "recommendation_type": "EARLY" if signal == "EARLY OPPORTUNITY" else "STANDARD",
-        "markets": data.get("markets", []),
-        "sharia": "HALAL",
-        "score": data.get("score", 0),
-        "analysis_snapshot": data.get("analysis_snapshot", {}),
-        "reference_close": data.get("reference_close"),
-        "entry_quote_timestamp": data.get("entry_quote_timestamp"),
-        "entry_price": price,
-        "target_price": target,
-        "stop_price": stop,
-        "price": price,
-        "current_price": price,
-        "status": "ACTIVE",
-        "created_at": now,
-        "updated_at": now,
-        "validity_days": DEFAULT_VALIDITY_DAYS,
-        "valid_trading_days": DEFAULT_VALIDITY_DAYS,
-        "max_validity_days": MAX_VALIDITY_DAYS,
-        "trading_days_elapsed": 0,
-        "days_remaining": DEFAULT_VALIDITY_DAYS,
-        "entry_session": market_session,
-        "last_checked_session": market_session,
-        "alert_flags": {}
-    })
-
-    # The transaction-scoped advisory lock prevents duplicate ACTIVE
-    # recommendations even when multiple Render worker processes scan
-    # the same symbol concurrently.
+    # Check active duplicates before validating the new candidate's levels.
+    # This preserves the established lifecycle response for already-active symbols.
     with database_lock, db_connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -525,7 +494,6 @@ def create_recommendation(data):
             """,
             (symbol,)
         )
-
         cur.execute(
             """
             SELECT record_data
@@ -537,7 +505,6 @@ def create_recommendation(data):
             """,
             (symbol,)
         )
-
         existing = cur.fetchone()
         if existing:
             existing_data = existing[0]
@@ -546,28 +513,57 @@ def create_recommendation(data):
             if isinstance(existing_data, dict):
                 return normalize_record(existing_data), "ALREADY_ACTIVE"
 
-    try:
-        target = float(data.get("target_price") or 0)
-        stop = float(data.get("stop_price") or 0)
-    except (TypeError, ValueError, OverflowError):
-        return None, "INVALID_STRUCTURAL_LEVELS"
-    if not (target > price > stop > 0):
-        return None, "NO_VALID_STRUCTURAL_LEVELS"
-    if (target - price) / (price - stop) < 2.0:
-        return None, "STRUCTURAL_REWARD_RISK_BELOW_2R"
+        try:
+            target = float(data.get("target_price") or 0)
+            stop = float(data.get("stop_price") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return None, "INVALID_STRUCTURAL_LEVELS"
+        if not (target > price > stop > 0):
+            return None, "NO_VALID_STRUCTURAL_LEVELS"
+        if (target - price) / (price - stop) < 2.0:
+            return None, "STRUCTURAL_REWARD_RISK_BELOW_2R"
 
+        now = datetime.now(timezone.utc).isoformat()
+        market_session = datetime.now(NY).date().isoformat()
+        record = normalize_record({
+            "id": str(uuid.uuid4()),
+            "symbol": symbol,
+            "signal": signal,
+            "recommendation_type": "EARLY" if signal == "EARLY OPPORTUNITY" else "STANDARD",
+            "markets": data.get("markets", []),
+            "sharia": "HALAL",
+            "score": data.get("score", 0),
+            "analysis_snapshot": data.get("analysis_snapshot", {}),
+            "reference_close": data.get("reference_close"),
+            "entry_quote_timestamp": data.get("entry_quote_timestamp"),
+            "entry_price": price,
+            "target_price": target,
+            "stop_price": stop,
+            "price": price,
+            "current_price": price,
+            "status": "ACTIVE",
+            "created_at": now,
+            "updated_at": now,
+            "validity_days": DEFAULT_VALIDITY_DAYS,
+            "valid_trading_days": DEFAULT_VALIDITY_DAYS,
+            "max_validity_days": MAX_VALIDITY_DAYS,
+            "trading_days_elapsed": 0,
+            "days_remaining": DEFAULT_VALIDITY_DAYS,
+            "entry_session": market_session,
+            "last_checked_session": market_session,
+            "alert_flags": {}
+        })
         cur.execute(
             """
             INSERT INTO recommendations
                 (id, symbol, status, record_data)
             VALUES (%s, %s, %s, %s)
             """,
-            (r["id"], symbol, "ACTIVE", Jsonb(r))
+            (record["id"], symbol, "ACTIVE", Jsonb(record))
         )
 
     logger.info("Recommendation created: %s", symbol)
-    return r, "CREATED"
-
+    return record, "CREATED"
 
 def _observed_date(day):
     if day.weekday() == 5:
