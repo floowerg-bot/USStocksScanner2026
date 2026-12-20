@@ -1663,6 +1663,19 @@ def update_recommendation_prices():
                 continue
 
             symbol = record["symbol"]
+            try:
+                entry = float(record.get("entry_price") or 0)
+                target = float(record.get("target_price") or 0)
+                stop = float(record.get("stop_price") or 0)
+            except (TypeError, ValueError, OverflowError):
+                entry = target = stop = 0.0
+            if not (entry > 0 and target > entry > stop > 0):
+                failed += 1
+                logger.warning(
+                    "Skipping legacy ACTIVE recommendation with invalid structural levels: %s (%s)",
+                    symbol, record.get("id")
+                )
+                continue
 
             try:
                 df = download_history(
@@ -1677,17 +1690,6 @@ def update_recommendation_prices():
                 df = get_completed_data(df)
 
                 if df is None or df.empty:
-                    continue
-
-                entry = float(record["entry_price"])
-                target = float(record["target_price"])
-                stop = float(record["stop_price"])
-                if not (entry > 0 and target > entry > stop > 0):
-                    failed += 1
-                    logger.warning(
-                        "Skipping legacy ACTIVE recommendation with invalid structural levels: %s (%s)",
-                        symbol, record.get("id")
-                    )
                     continue
 
                 created = pd.Timestamp(record["created_at"])
