@@ -2738,16 +2738,16 @@ def send_individual_analysis(chat_id, symbol):
             decision = "🟣 فرصة مبكرة | EARLY OPPORTUNITY"
             levels = (
                 f"الدخول المرجعي: ${price:.2f}\n"
-                f"الهدف الهيكلي (2R): ${float(analysis['target_price']):.2f}\n"
-                f"وقف الخسارة الهيكلي: ${float(analysis['stop_price']):.2f}\n"
+                f"المقاومة الهيكلية: ${float(analysis['target_price']):.2f}\n"
+                f"الدعم/وقف الخسارة الهيكلي: ${float(analysis['stop_price']):.2f}\n"
                 "⚠️ تاريخ التداول محدود؛ ليست توصية Swing مكتملة."
             )
         else:
             decision = "🟢 شراء | BUY"
             levels = (
                 f"الدخول: ${price:.2f}\n"
-                f"الهدف النظري: ${price * 1.10:.2f} (+10%)\n"
-                f"وقف الخسارة النظري: ${price * 0.95:.2f} (-5%)"
+                f"المقاومة الهيكلية: ${float(analysis['target_price']):.2f}\n"
+                f"الدعم/وقف الخسارة الهيكلي: ${float(analysis['stop_price']):.2f}"
             )
 
     elif (
