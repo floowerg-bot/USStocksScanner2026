@@ -1,7 +1,7 @@
 import unittest
 import pandas as pd
 
-from intraday_failed_breakout_retest import (
+import intraday_backtest as bt\nfrom intraday_failed_breakout_retest import (
     _lower_wick_rejection,
     _positive_volume_pressure,
     summarize,
