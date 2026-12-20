@@ -170,9 +170,11 @@ class ProductionParityReplayTests(unittest.TestCase):
             return levels
 
         stats = {}
-        with patch.object(parity.live, "analyze_intraday_signal", side_effect=fake_analyzer), \\
-             patch.object(parity.engine, "_target_resistance_candidates", return_value=[506.0]), \\
-             patch.object(parity, "calculate_trade_levels", side_effect=fake_levels):
+        with (
+            patch.object(parity.live, "analyze_intraday_signal", side_effect=fake_analyzer),
+            patch.object(parity.engine, "_target_resistance_candidates", return_value=[506.0]),
+            patch.object(parity, "calculate_trade_levels", side_effect=fake_levels),
+        ):
             events = parity.replay_symbol(raw, "TEST", stats=stats)
 
         self.assertEqual(calls["levels"], 1)
