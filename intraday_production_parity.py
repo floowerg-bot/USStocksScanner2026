@@ -79,6 +79,14 @@ def replay_symbol(
     started = time.perf_counter()
     five_ends = five_all.index + pd.Timedelta(minutes=5)
     fifteen_ends = fifteen_all.index + pd.Timedelta(minutes=15)
+    # Pre-index session ranges once; do not rescan every historical 5m date
+    # at each evaluation (that would reintroduce quadratic work).
+    five_session_bounds = {}
+    for position, session_day in enumerate(five_all.index.tz_convert(NY).date):
+        if session_day not in five_session_bounds:
+            five_session_bounds[session_day] = [position, position + 1]
+        else:
+            five_session_bounds[session_day][1] = position + 1
 
     # Iterate over the already prepared 1m index; only bounded tails are copied.
     for pos in range(99, len(one_all) - 1):
@@ -94,10 +102,14 @@ def replay_symbol(
         session_date = asof_close.tz_convert(NY).date()
         five_closed = five_all.iloc[:five_pos + 1]
         fifteen_closed = fifteen_all.iloc[:fifteen_pos + 1]
-        session_mask = five_closed.index.tz_convert(NY).date == session_date
-        session5 = five_closed.loc[session_mask]
-        if session5.empty:
+        session_bounds = five_session_bounds.get(session_date)
+        if session_bounds is None:
             continue
+        session_start, session_stop = session_bounds
+        session_end = min(five_pos + 1, session_stop)
+        if session_end <= session_start:
+            continue
+        session5 = five_all.iloc[session_start:session_end]
 
         key = (one_all.index[pos], five_closed.index[-1], fifteen_closed.index[-1])
         if key == last_key:
