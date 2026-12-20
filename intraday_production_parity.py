@@ -29,6 +29,18 @@ WINDOW_BARS = 25
 # retained for the one-time full-history calculation. Calls made by the live
 # analyzer then reuse those exact columns instead of recalculating them.
 _ORIGINAL_ADD_INDICATORS = live._add_indicators
+_ORIGINAL_SESSION_VWAP = live.calculate_session_vwap
+
+
+def _reuse_precomputed_session_vwap(session_bars: pd.DataFrame):
+    if (
+        isinstance(session_bars, pd.DataFrame)
+        and not session_bars.empty
+        and "SESSION_VWAP" in session_bars.columns
+    ):
+        value = pd.to_numeric(session_bars["SESSION_VWAP"], errors="coerce").iloc[-1]
+        return float(value) if pd.notna(value) else None
+    return _ORIGINAL_SESSION_VWAP(session_bars)
 
 
 def _reuse_precomputed_indicators(frame: pd.DataFrame) -> pd.DataFrame:
@@ -54,6 +66,13 @@ def _prepare_symbol_frames(raw: pd.DataFrame):
         return bars, bars.copy(), bars.copy()
     one = _ORIGINAL_ADD_INDICATORS(bars)
     five = _ORIGINAL_ADD_INDICATORS(bt._resample_session(bars, 5))
+    # Exact cumulative session VWAP, calculated once per 5m candle.
+    # The production formula is typical-price*volume / cumulative volume.
+    session_keys = pd.Series(five.index.tz_convert(NY).date, index=five.index)
+    typical_price = (five["High"] + five["Low"] + five["Close"]) / 3
+    cumulative_value = (typical_price * five["Volume"]).groupby(session_keys).cumsum()
+    cumulative_volume = five["Volume"].groupby(session_keys).cumsum()
+    five["SESSION_VWAP"] = cumulative_value / cumulative_volume.replace(0, float("nan"))
     fifteen = _ORIGINAL_ADD_INDICATORS(bt._resample_session(bars, 15))
     return one, five, fifteen
 
@@ -74,6 +93,7 @@ def replay_symbol(
     # Install the reuse wrapper only inside this research process. Production
     # calls without precomputed columns continue through the original function.
     live._add_indicators = _reuse_precomputed_indicators
+    live.calculate_session_vwap = _reuse_precomputed_session_vwap
 
     events: list[dict] = []
     level_rejections: list[dict] = []
@@ -343,7 +363,7 @@ def main() -> int:
         },
         "level_rejections": all_level_rejections,
         "limitations": [
-            "The live analyze_intraday_signal function remains the scoring source; this replay precomputes its EMA/RSI/ATR/volume columns once over full history and passes bounded tails with those exact values.",
+            "The live analyze_intraday_signal function remains the scoring source; this replay precomputes EMA/RSI/ATR/volume and exact cumulative session VWAP once, then passes bounded tails with those exact values.",
             "Trade levels use the production intraday_risk.calculate_trade_levels(dynamic_target=True) and intraday_engine._target_resistance_candidates.",
             "Entry fill is assumed at the next 1-minute open with 5 bps adverse slippage; this can differ from the production analytical entry and is not a historical broker fill.",
             "IEX is a partial-market feed, not consolidated volume.",
