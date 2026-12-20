@@ -311,13 +311,14 @@ def main() -> int:
         "algorithm_version": "optimized_precompute_bounded_windows_production_levels_v2",
         "feed": args.feed.upper(),
         "symbols_requested": len(symbols),
-        "symbols_with_candidates": sum(v > 0 for v in coverage.values()),
-        "candidate_count": sum(v.get("candidate_count", 0) for v in per_symbol.values()),
+        "symbols_with_entry_ready_signals": sum(v.get("signal_candidates", 0) > 0 for v in per_symbol.values()),
+        "symbols_with_valid_production_levels": sum(v > 0 for v in coverage.values()),
+        "candidate_count": sum(v.get("signal_candidates", 0) for v in per_symbol.values()),
         "level_valid_count": len(all_events),
-        "level_rejected_count": len(level_rejections),
+        "level_rejected_count": len(all_level_rejections),
         "level_rejection_reasons": {
-            reason: sum(x["reason"] == reason for x in level_rejections)
-            for reason in sorted({x["reason"] for x in level_rejections})
+            reason: sum(x["reason"] == reason for x in all_level_rejections)
+            for reason in sorted({x["reason"] for x in all_level_rejections})
         },
         "target_method_counts": {
             method: sum(x["target_method"] == method for x in all_events)
@@ -330,10 +331,6 @@ def main() -> int:
         "first_entry": all_events[0]["entry_time"] if all_events else None,
         "last_entry": all_events[-1]["entry_time"] if all_events else None,
         "signal_counts": {
-            label: sum(row["signal"] == label for row in all_events) + sum(x["signal"] == label for x in level_rejections)
-            for label in ("BUY", "STRONG BUY")
-        },
-        "level_valid_signal_counts": {
             label: sum(row["signal"] == label for row in all_events) + sum(x["signal"] == label for x in all_level_rejections)
             for label in ("BUY", "STRONG BUY")
         },
@@ -344,8 +341,8 @@ def main() -> int:
         "level_rejections": all_level_rejections,
         "limitations": [
             "The live analyze_intraday_signal function remains the scoring source; this replay precomputes its EMA/RSI/ATR/volume columns once over full history and passes bounded tails with those exact values.",
-            "Entries are next 1-minute bar opens; exits and portfolio constraints are simulated separately.",
-            "Trade levels are generated with the production intraday_risk.calculate_trade_levels(dynamic_target=True) and intraday_engine._target_resistance_candidates; the next 1m open remains a backtest fill assumption and may differ from the production analytical entry.",
+            "Trade levels use the production intraday_risk.calculate_trade_levels(dynamic_target=True) and intraday_engine._target_resistance_candidates.",
+            "Entry fill is assumed at the next 1-minute open with 5 bps adverse slippage; this can differ from the production analytical entry and is not a historical broker fill.",
             "IEX is a partial-market feed, not consolidated volume.",
             "Closed 5m/15m bucket end timestamps are enforced before analysis.",
         ],
