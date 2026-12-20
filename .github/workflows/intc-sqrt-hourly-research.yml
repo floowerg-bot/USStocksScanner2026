@@ -1,0 +1,52 @@
+name: INTC Square Root Hourly Research
+
+on:
+  push:
+    branches:
+      - research/intc-sqrt-hourly-long-v1
+    paths:
+      - "research/intc_sqrt_hourly_backtest_v1.py"
+      - "research/test_intc_sqrt_hourly_backtest_v1.py"
+      - ".github/workflows/intc-sqrt-hourly-research.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      ALPACA_DATA_FEED: iex
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install free Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-test.txt
+      - name: Compile research code
+        run: python -m py_compile research/intc_sqrt_hourly_backtest_v1.py research/test_intc_sqrt_hourly_backtest_v1.py
+      - name: Run offline rule tests
+        run: python -m unittest research.test_intc_sqrt_hourly_backtest_v1 -v
+      - name: Verify read-only data credentials
+        shell: bash
+        run: |
+          if [[ -z "$ALPACA_API_KEY" || -z "$ALPACA_SECRET_KEY" ]]; then
+            echo "::error::Alpaca historical data secrets are not configured."
+            exit 1
+          fi
+      - name: Run six-month INTC long-only study and save OHLCV CSVs
+        run: python research/intc_sqrt_hourly_backtest_v1.py
+      - name: Upload INTC historical data and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: intc-sqrt-hourly-six-month-research
+          path: research_output/INTC/
+          if-no-files-found: warn
+          retention-days: 30
