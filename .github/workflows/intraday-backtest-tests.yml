@@ -9,6 +9,9 @@ on:
       - "test_intraday_volume_profile.py"
       - "intraday_failed_breakout_retest.py"
       - "test_intraday_failed_breakout_retest.py"
+      - "intraday_production_parity.py"
+      - "intraday_signals.py"
+      - "test_intraday_production_parity.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-backtest-tests.yml"
   pull_request:
@@ -19,9 +22,11 @@ on:
       - "test_intraday_volume_profile.py"
       - "intraday_failed_breakout_retest.py"
       - "test_intraday_failed_breakout_retest.py"
+      - "intraday_production_parity.py"
+      - "intraday_signals.py"
+      - "test_intraday_production_parity.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-backtest-tests.yml"
-
   workflow_dispatch:
     inputs:
       run_historical:
@@ -89,7 +94,10 @@ jobs:
       - name: Run failed-breakout retest research on the same cached bars
         run: |
           python intraday_failed_breakout_retest.py --months "$BACKTEST_MONTHS" --feed iex
-      - name: Run production-parity signal replay on cached bars\n        run: |\n          python intraday_production_parity.py --feed iex\n      - name: Upload comparison reports and trades
+      - name: Run production-parity signal replay on cached bars
+        run: |
+          python intraday_production_parity.py --feed iex
+      - name: Upload comparison reports and trades
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -97,6 +105,7 @@ jobs:
           path: |
             intraday_backtest_output/*.json
             intraday_backtest_output/*.csv
-            intraday_failed_breakout_output/*.json\n            intraday_production_parity_output/*.json
+            intraday_failed_breakout_output/*.json
+            intraday_production_parity_output/*.json
           if-no-files-found: warn
           retention-days: 14
