@@ -480,6 +480,16 @@ def create_recommendation(data):
     if price <= 0:
         return None, "INVALID_PRICE"
 
+    try:
+        target = float(data.get("target_price") or 0)
+        stop = float(data.get("stop_price") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None, "INVALID_STRUCTURAL_LEVELS"
+    if not (target > price > stop > 0):
+        return None, "NO_VALID_STRUCTURAL_LEVELS"
+    if (target - price) / (price - stop) < 2.0:
+        return None, "STRUCTURAL_REWARD_RISK_BELOW_2R"
+
     now = datetime.now(timezone.utc).isoformat()
     market_session = datetime.now(NY).date().isoformat()
 
@@ -495,8 +505,8 @@ def create_recommendation(data):
         "reference_close": data.get("reference_close"),
         "entry_quote_timestamp": data.get("entry_quote_timestamp"),
         "entry_price": price,
-        "target_price": float(data.get("target_price") or round(price * 1.10, 2)),
-        "stop_price": float(data.get("stop_price") or round(price * 0.95, 2)),
+        "target_price": target,
+        "stop_price": stop,
         "price": price,
         "current_price": price,
         "status": "ACTIVE",
@@ -2395,8 +2405,8 @@ def scan_market():
         ready = [
             x for x in halal_strong + halal_early
             if x["entry_allowed"]
-            and (x["signal"] == "EARLY OPPORTUNITY"
-                 or isinstance(x.get("structural_levels"), dict))
+            and isinstance(x.get("structural_levels"), dict)
+            and float(x.get("target_price") or 0) > float(x.get("price") or 0) > float(x.get("stop_price") or 0)
         ]
         for item in halal_strong:
             if item["entry_allowed"] and not isinstance(item.get("structural_levels"), dict):
@@ -2447,16 +2457,25 @@ def scan_market():
                 continue
 
             if item["signal"] == "EARLY OPPORTUNITY":
-                early_stop = float(item["stop_price"])
+                early_target = float(item.get("target_price") or 0)
+                early_stop = float(item.get("stop_price") or 0)
                 quote_risk = (quote_price - early_stop) / quote_price if quote_price > 0 else float("inf")
-                if not 0.01 <= quote_risk <= 0.06:
+                quote_reward = early_target - quote_price
+                quote_rr = quote_reward / (quote_price - early_stop) if quote_price > early_stop else 0.0
+                if not (early_target > quote_price > early_stop > 0
+                        and 0.01 <= quote_risk <= 0.06
+                        and quote_rr >= 2.0):
                     item["entry_allowed"] = False
                     item["entry_quote_blocked"] = True
-                    item["entry_block_reason"] = "EARLY_RISK_CHANGED_BY_QUOTE"
-                    logger.info("Early opportunity blocked for %s: quote changed structural risk to %.4f", item["symbol"], quote_risk)
+                    item["entry_block_reason"] = "EARLY_STRUCTURAL_LEVELS_INVALID_AT_LIVE_QUOTE"
+                    logger.info(
+                        "Early opportunity blocked for %s: live quote invalidates structural levels "
+                        "(target=%.4f quote=%.4f stop=%.4f risk=%.4f rr=%.3f)",
+                        item["symbol"], early_target, quote_price, early_stop, quote_risk, quote_rr
+                    )
                     continue
+                item["target_price"] = round(early_target, 2)
                 item["stop_price"] = round(early_stop, 2)
-                item["target_price"] = round(quote_price + 2 * (quote_price - early_stop), 2)
 
             record, state = create_recommendation({
                 "symbol": item["symbol"],
