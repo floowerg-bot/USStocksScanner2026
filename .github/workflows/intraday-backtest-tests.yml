@@ -66,7 +66,7 @@ jobs:
           python -m unittest test_intraday_backtest test_intraday_volume_profile test_intraday_failed_breakout_retest test_intraday_production_parity test_intraday_production_parity_portfolio -v
 
   historical_comparison:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_historical) || (github.event_name == 'push' && github.ref == 'refs/heads/research/intraday-parity-optimization-v1') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_historical }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
