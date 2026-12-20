@@ -378,7 +378,7 @@ def main() -> int:
                 }
                 _write_symbol_checkpoint(
                     output_dir, result_symbol, status, events,
-                    {k: v for k, v in stats.items() if k != "level_rejections"},
+                    stats,
                 )
             except Exception as exc:
                 per_symbol[symbol] = {"status": "ERROR", "error": str(exc)}
