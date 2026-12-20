@@ -134,5 +134,54 @@ class ProductionParityReplayTests(unittest.TestCase):
                 self.assertEqual(reference.get(key), optimized.get(key), msg=f"Mismatch in {key} at {asof}")
 
 
+    def test_replay_uses_production_dynamic_levels_and_records_rejections(self):
+        idx = pd.date_range("2026-12-01T14:30:00Z", periods=800, freq="min")
+        close = pd.Series(range(100, 900), index=idx, dtype=float)
+        raw = pd.DataFrame({
+            "Open": close - 0.1, "High": close + 0.2,
+            "Low": close - 0.2, "Close": close,
+            "Volume": [1000] * len(idx),
+        }, index=idx)
+        calls = {"analyzer": 0, "levels": 0}
+
+        def fake_analyzer(**kwargs):
+            calls["analyzer"] += 1
+            if calls["analyzer"] != 1:
+                return {"entry_ready": False}
+            return {
+                "entry_ready": True, "signal": "BUY", "score": 80,
+                "entry_price": 500.0, "atr": 1.0, "support": 495.0,
+                "resistance": 510.0, "volume_ratio": 1.2, "rsi": 55.0,
+                "vwap": 499.0, "near_resistance": False,
+                "entry_deviation_atr": 0.1, "breakout": True,
+            }
+
+        levels = {
+            "valid": True, "entry": 500.0, "stop_loss": 497.0,
+            "target": 506.0, "target_method": "NEAREST_15M_SWING_RESISTANCE",
+            "target_resistance": 506.0, "risk_reward": 2.0,
+            "risk_per_share": 3.0, "reward_per_share": 6.0,
+        }
+
+        def fake_levels(**kwargs):
+            calls["levels"] += 1
+            self.assertTrue(kwargs["dynamic_target"])
+            self.assertEqual(kwargs["target_candidates"], [506.0])
+            return levels
+
+        stats = {}
+        with patch.object(parity.live, "analyze_intraday_signal", side_effect=fake_analyzer), \\
+             patch.object(parity.engine, "_target_resistance_candidates", return_value=[506.0]), \\
+             patch.object(parity, "calculate_trade_levels", side_effect=fake_levels):
+            events = parity.replay_symbol(raw, "TEST", stats=stats)
+
+        self.assertEqual(calls["levels"], 1)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["target_method"], "NEAREST_15M_SWING_RESISTANCE")
+        self.assertEqual(events[0]["stop_loss"], 497.0)
+        self.assertEqual(events[0]["target"], 506.0)
+        self.assertEqual(stats["signal_candidates"], 1)
+        self.assertEqual(stats["level_rejected_count"], 0)
+
 if __name__ == "__main__":
     unittest.main()
