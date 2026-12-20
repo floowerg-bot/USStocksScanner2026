@@ -106,6 +106,7 @@ def replay_symbol(
     # Pre-index session ranges once; do not rescan every historical 5m date
     # at each evaluation (that would reintroduce quadratic work).
     five_session_bounds = {}
+    target_candidate_cache: dict[int, list[float]] = {}
     for position, session_day in enumerate(five_all.index.tz_convert(NY).date):
         if session_day not in five_session_bounds:
             five_session_bounds[session_day] = [position, position + 1]
@@ -181,9 +182,16 @@ def replay_symbol(
         atr = float(result["atr"])
         # Match production's analytical level path: confirmed 15m swing
         # resistance candidates + calculate_trade_levels(dynamic_target=True).
-        target_candidates = engine._target_resistance_candidates(
-            fifteen_closed, signal_entry
-        )
+        if fifteen_pos not in target_candidate_cache:
+            # Cache all positive confirmed 15m swing highs for this closed
+            # 15m state; filter by the current analytical entry afterwards.
+            target_candidate_cache[fifteen_pos] = engine._target_resistance_candidates(
+                fifteen_closed, 0.000001
+            )
+        target_candidates = [
+            value for value in target_candidate_cache[fifteen_pos]
+            if value > signal_entry
+        ]
         levels = calculate_trade_levels(
             direction="BUY",
             entry_price=signal_entry,
