@@ -46,6 +46,7 @@ class ProductionParityReplayTests(unittest.TestCase):
             self.assertLessEqual(five_close, one_close)
             self.assertLessEqual(fifteen_close, one_close)
             self.assertLessEqual(session_bars_5m.index[-1], bars_5m.index[-1])
+            self.assertEqual(set(session_bars_5m.index.tz_convert(parity.NY).date), {one_close.tz_convert(parity.NY).date})
             expected = full.loc[bars_1m.index[-1], "EMA9"]
             self.assertAlmostEqual(float(bars_1m.iloc[-1]["EMA9"]), float(expected), places=10)
             return {"entry_ready": False}
