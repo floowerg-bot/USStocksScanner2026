@@ -80,7 +80,7 @@ def regular_session(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def rounded_delta(p0: float) -> float:
-    whole = int(Decimal(str(p0)).to_integral_value(rounding=ROUND_HALF_UP))
+    whole = int(Decimal(str(p0)))  # count digits in the integer part, not rounded price
     digits = len(str(abs(whole)))
     if digits == 2:
         divisor = 4
