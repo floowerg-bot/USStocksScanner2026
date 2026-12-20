@@ -1,4 +1,6 @@
 import unittest
+import json
+import tempfile
 from unittest.mock import patch
 
 import pandas as pd
@@ -220,6 +222,32 @@ class ProductionParityReplayTests(unittest.TestCase):
         self.assertEqual(levels["target_method"], "NEAREST_15M_SWING_RESISTANCE")
         self.assertEqual(levels["target_resistance"], 105.0)
         self.assertGreaterEqual(levels["risk_reward"], 2.0)
+
+    def test_cache_worker_loads_one_symbol_and_returns_isolated_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            idx = pd.date_range("2026-12-01T14:30:00Z", periods=120, freq="min")
+            frame = pd.DataFrame({
+                "Open": [100.0] * 120, "High": [101.0] * 120,
+                "Low": [99.0] * 120, "Close": [100.5] * 120,
+                "Volume": [1000] * 120,
+            }, index=idx)
+            csv_path = Path(tmp) / "TEST_iex_1m.csv"
+            meta_path = Path(tmp) / "TEST_iex_1m.json"
+            frame.to_csv(csv_path)
+            meta_path.write_text(json.dumps({"symbol": "TEST", "feed": "iex"}), encoding="utf-8")
+
+            def fake_replay(data, symbol, allow_prior_session_15m=False, stats=None):
+                stats.update({"evaluations": 12, "signal_candidates": 1, "level_rejections": []})
+                return [{"symbol": symbol, "entry_time": idx[-1].isoformat()}]
+
+            with patch.object(parity, "replay_symbol", side_effect=fake_replay):
+                symbol, events, stats, status = parity._replay_cached_symbol(
+                    "TEST", str(csv_path), str(meta_path), "iex", False
+                )
+            self.assertEqual(symbol, "TEST")
+            self.assertEqual(status, "COMPLETE")
+            self.assertEqual(len(events), 1)
+            self.assertEqual(stats["evaluations"], 12)
 
 if __name__ == "__main__":
     unittest.main()
