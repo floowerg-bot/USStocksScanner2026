@@ -49,11 +49,9 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
         distance_ema = (price - e20) / e20 if e20 else float("inf")
         breakout = price > resistance * 1.005
         levels = early_structural_trade_levels(price, high, low, close)
-        if levels is None:
-            return None
-        stop = float(levels["stop_price"])
-        target = float(levels["target_price"])
-        risk_pct = float(levels["risk_pct"])
+        stop = float(levels["stop_price"]) if levels else None
+        target = float(levels["target_price"]) if levels else None
+        risk_pct = float(levels["risk_pct"]) if levels else float("inf")
         details = {
             "trend": 20 if trend_ok else 0,
             "momentum": 20 if momentum_ok else 0,
