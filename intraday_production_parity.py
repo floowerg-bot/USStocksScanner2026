@@ -45,6 +45,9 @@ def replay_symbol(raw: pd.DataFrame, symbol: str, *, allow_prior_session_15m: bo
     for pos in range(99, len(bars) - 1):
         one = bars.iloc[:pos + 1]
         asof_close = one.index[-1] + pd.Timedelta(minutes=1)
+        # Live scanner cadence is based on completed 5-minute candles.
+        if asof_close.tz_convert(NY).minute % 5 != 0:
+            continue
         five = five_all.loc[(five_all.index + pd.Timedelta(minutes=5)) <= asof_close]
         fifteen = fifteen_all.loc[(fifteen_all.index + pd.Timedelta(minutes=15)) <= asof_close]
         if five.empty or fifteen.empty:
