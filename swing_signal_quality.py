@@ -190,7 +190,7 @@ def early_structural_trade_levels(entry, high, low, close, left=2, right=2,
 
     # The last bar is the signal bar; only pivots confirmed by completed bars
     # before it are eligible.
-    confirmed_end = n - 1 - right
+    confirmed_end = n - 2 - right
     pivot_highs, pivot_lows = [], []
     for idx in range(left, confirmed_end + 1):
         left_highs = highs[idx-left:idx]
@@ -212,10 +212,7 @@ def early_structural_trade_levels(entry, high, low, close, left=2, right=2,
     # Nearest overhead confirmed resistance; most recent confirmed support
     # below entry to avoid selecting a distant obsolete base.
     target = min(value for _, value in pivot_highs)
-    support_idx, support = max(
-        (item for item in pivot_lows if item[1] == max(v for _, v in pivot_lows)),
-        key=lambda item: item[0],
-    )
+    support_idx, support = max(pivot_lows, key=lambda item: item[0])
     true_ranges = [
         max(highs[i] - lows[i],
             abs(highs[i] - closes[i-1]),
