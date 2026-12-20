@@ -21,7 +21,7 @@ class ProductionParityReplayTests(unittest.TestCase):
         self.assertEqual(len(later), 2)
 
     def test_replay_calls_live_analyzer_and_only_uses_closed_buckets(self):
-        idx = pd.date_range("2026-12-01T14:30:00Z", periods=240, freq="min")
+        idx = pd.date_range("2026-12-01T14:30:00Z", periods=800, freq="min")
         close = pd.Series(range(100, 340), index=idx, dtype=float)
         raw = pd.DataFrame({
             "Open": close - 0.1, "High": close + 0.2,
