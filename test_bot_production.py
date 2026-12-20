@@ -106,6 +106,39 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertEqual(record["target_price"], 0.0)
         self.assertEqual(record["stop_price"], 0.0)
 
+    def test_legacy_active_record_without_levels_is_not_synced_as_virtual_position(self):
+        legacy = {
+            "id": "legacy-active",
+            "symbol": "XYZ",
+            "status": "ACTIVE",
+            "entry_price": 100.0,
+            "target_price": 0.0,
+            "stop_price": 0.0,
+        }
+        with patch.object(bot, "load_recommendations", return_value=[legacy]), \
+             patch.object(bot, "positions", {}), \
+             patch.object(bot, "save_json") as save_json:
+            bot.sync_virtual_positions()
+            self.assertEqual(bot.positions, {})
+            save_json.assert_called_once()
+
+    def test_lifecycle_updater_skips_legacy_active_record_before_fetching_market_data(self):
+        legacy = {
+            "id": "legacy-active",
+            "symbol": "XYZ",
+            "status": "ACTIVE",
+            "entry_price": 100.0,
+            "target_price": 0.0,
+            "stop_price": 0.0,
+            "created_at": "2026-12-01T15:00:00+00:00",
+        }
+        with patch.object(bot, "load_recommendations", return_value=[legacy]), \
+             patch.object(bot, "download_history") as download, \
+             patch.object(bot, "sync_virtual_positions"):
+            result = bot.update_recommendation_prices()
+        self.assertFalse(result)
+        download.assert_not_called()
+
     def test_production_recommendation_creation_persists_only_strong_buy_halal(self):
         database = FakeRecommendationDatabase()
         with patch.object(bot, "db_connect", side_effect=database.connect):
