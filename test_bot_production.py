@@ -96,6 +96,16 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertIn("score", result)
         self.assertIn("entry_allowed", result)
 
+    def test_legacy_record_without_structural_levels_gets_no_synthetic_prices(self):
+        record = bot.normalize_record({
+            "id": "legacy-no-levels",
+            "symbol": "TEST",
+            "entry_price": 100.0,
+            "status": "EXPIRED",
+        })
+        self.assertEqual(record["target_price"], 0.0)
+        self.assertEqual(record["stop_price"], 0.0)
+
     def test_production_recommendation_creation_persists_only_strong_buy_halal(self):
         database = FakeRecommendationDatabase()
         with patch.object(bot, "db_connect", side_effect=database.connect):
