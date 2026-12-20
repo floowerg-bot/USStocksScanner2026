@@ -77,6 +77,8 @@ def replay_symbol(
     last_key = None
     evaluations = 0
     started = time.perf_counter()
+    five_ends = five_all.index + pd.Timedelta(minutes=5)
+    fifteen_ends = fifteen_all.index + pd.Timedelta(minutes=15)
 
     # Iterate over the already prepared 1m index; only bounded tails are copied.
     for pos in range(99, len(one_all) - 1):
@@ -84,10 +86,8 @@ def replay_symbol(
         if asof_close.tz_convert(NY).minute % 5 != 0:
             continue
 
-        five_end = five_all.index + pd.Timedelta(minutes=5)
-        fifteen_end = fifteen_all.index + pd.Timedelta(minutes=15)
-        five_pos = five_end.searchsorted(asof_close, side="right") - 1
-        fifteen_pos = fifteen_end.searchsorted(asof_close, side="right") - 1
+        five_pos = five_ends.searchsorted(asof_close, side="right") - 1
+        fifteen_pos = fifteen_ends.searchsorted(asof_close, side="right") - 1
         if five_pos < 0 or fifteen_pos < 0:
             continue
 
