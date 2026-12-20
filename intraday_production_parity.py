@@ -18,6 +18,8 @@ import pandas as pd
 
 import intraday_backtest as bt
 import intraday_signals as live
+import intraday_engine as engine
+from intraday_risk import calculate_trade_levels
 
 NY = "America/New_York"
 INDICATOR_COLUMNS = ("EMA9", "EMA20", "RSI", "ATR", "AVG_VOLUME", "VOLUME_RATIO")
@@ -74,6 +76,7 @@ def replay_symbol(
     live._add_indicators = _reuse_precomputed_indicators
 
     events: list[dict] = []
+    level_rejections: list[dict] = []
     last_key = None
     evaluations = 0
     started = time.perf_counter()
@@ -151,10 +154,39 @@ def replay_symbol(
             continue
 
         next_bar = one_all.iloc[pos + 1]
-        entry = float(next_bar["Open"])
+        fill_entry_raw = float(next_bar["Open"])
+        signal_entry = float(result["entry_price"])
         atr = float(result["atr"])
-        stop = entry - 1.5 * atr
-        target = entry + 2.0 * (entry - stop)
+        # Match production's analytical level path: confirmed 15m swing
+        # resistance candidates + calculate_trade_levels(dynamic_target=True).
+        target_candidates = engine._target_resistance_candidates(
+            fifteen_closed, signal_entry
+        )
+        levels = calculate_trade_levels(
+            direction="BUY",
+            entry_price=signal_entry,
+            atr=atr,
+            support=result.get("support"),
+            resistance=result.get("resistance"),
+            risk_reward=2.0,
+            target_candidates=target_candidates,
+            dynamic_target=True,
+            volume_ratio=result.get("volume_ratio"),
+            trend_aligned=result.get("trend_aligned", False),
+            breakout=result.get("breakout", False),
+            rsi=result.get("rsi"),
+        )
+        if not isinstance(levels, dict) or not levels.get("valid", False):
+            reason = levels.get("reason", "Invalid production trade levels") if isinstance(levels, dict) else "Invalid production trade levels response"
+            level_rejections.append({
+                "symbol": symbol,
+                "signal_time": asof_close.isoformat(),
+                "signal": result["signal"],
+                "score": int(result["score"]),
+                "reason": reason,
+                "target_method": levels.get("target_method") if isinstance(levels, dict) else None,
+            })
+            continue
         events.append({
             "symbol": symbol,
             "signal_time": asof_close.isoformat(),
@@ -163,14 +195,20 @@ def replay_symbol(
             "signal": result["signal"],
             "score": int(result["score"]),
             "entry_time": entry_time.isoformat(),
-            "entry_price_raw": entry,
-            "entry_price_slipped": entry * (1 + 5 / 10000),
-            "stop_price": stop,
-            "target_price": target,
-            # Compatibility fields consumed by the portfolio simulator.
-            "entry": entry,
-            "stop_loss": stop,
-            "target": target,
+            "signal_entry": float(levels["entry"]),
+            "entry_price_raw": fill_entry_raw,
+            "entry_price_slipped": fill_entry_raw * (1 + 5 / 10000),
+            "stop_loss": float(levels["stop_loss"]),
+            "target": float(levels["target"]),
+            "target_method": levels.get("target_method"),
+            "target_resistance": levels.get("target_resistance"),
+            "risk_reward": float(levels["risk_reward"]),
+            "risk_per_share": float(levels["risk_per_share"]),
+            "reward_per_share": float(levels["reward_per_share"]),
+            # Compatibility aliases for portfolio simulation.
+            "entry": float(levels["entry"]),
+            "stop_price": float(levels["stop_loss"]),
+            "target_price": float(levels["target"]),
             "atr": atr,
             "rsi": result["rsi"],
             "volume_ratio": result["volume_ratio"],
@@ -179,7 +217,7 @@ def replay_symbol(
             "near_resistance": result["near_resistance"],
             "entry_deviation_atr": result["entry_deviation_atr"],
             "signal_reasons": result.get("reasons", []),
-            "model": "live_analyze_intraday_signal",
+            "model": "live_analyze_intraday_signal+production_calculate_trade_levels",
         })
         if evaluations % 1000 == 0:
             elapsed = time.perf_counter() - started
@@ -194,7 +232,7 @@ def replay_symbol(
     if stats is not None:
         stats.update({
             "evaluations": evaluations,
-            "candidate_count": len(events),
+            "candidate_count": evaluations if False else len(events),
             "elapsed_seconds": round(time.perf_counter() - started, 3),
         })
     return events
@@ -270,7 +308,17 @@ def main() -> int:
         "feed": args.feed.upper(),
         "symbols_requested": len(symbols),
         "symbols_with_candidates": sum(v > 0 for v in coverage.values()),
-        "candidate_count": len(all_events),
+        "candidate_count": sum(v.get("candidate_count", 0) for v in per_symbol.values()),
+        "level_valid_count": len(all_events),
+        "level_rejected_count": len(level_rejections),
+        "level_rejection_reasons": {
+            reason: sum(x["reason"] == reason for x in level_rejections)
+            for reason in sorted({x["reason"] for x in level_rejections})
+        },
+        "target_method_counts": {
+            method: sum(x["target_method"] == method for x in all_events)
+            for method in sorted({x["target_method"] for x in all_events})
+        },
         "coverage_by_symbol": coverage,
         "per_symbol": per_symbol,
         "total_evaluations": sum(x.get("evaluations", 0) for x in per_symbol.values()),
@@ -278,13 +326,18 @@ def main() -> int:
         "first_entry": all_events[0]["entry_time"] if all_events else None,
         "last_entry": all_events[-1]["entry_time"] if all_events else None,
         "signal_counts": {
+            label: sum(row["signal"] == label for row in all_events) + sum(x["signal"] == label for x in level_rejections)
+            for label in ("BUY", "STRONG BUY")
+        },
+        "level_valid_signal_counts": {
             label: sum(row["signal"] == label for row in all_events)
             for label in ("BUY", "STRONG BUY")
         },
+        "level_rejections": level_rejections,
         "limitations": [
             "The live analyze_intraday_signal function remains the scoring source; this replay precomputes its EMA/RSI/ATR/volume columns once over full history and passes bounded tails with those exact values.",
             "Entries are next 1-minute bar opens; exits and portfolio constraints are simulated separately.",
-            "ATR 1.5x stop and 2R target remain explicit research execution assumptions, not a claim that all production exits use these exact levels.",
+            "Trade levels are generated with the production intraday_risk.calculate_trade_levels(dynamic_target=True) and intraday_engine._target_resistance_candidates; the next 1m open remains a backtest fill assumption and may differ from the production analytical entry.",
             "IEX is a partial-market feed, not consolidated volume.",
             "Closed 5m/15m bucket end timestamps are enforced before analysis.",
         ],
