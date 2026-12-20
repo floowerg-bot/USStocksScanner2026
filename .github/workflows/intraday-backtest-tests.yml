@@ -12,6 +12,8 @@ on:
       - "intraday_production_parity.py"
       - "intraday_signals.py"
       - "test_intraday_production_parity.py"
+      - "intraday_production_parity_portfolio.py"
+      - "test_intraday_production_parity_portfolio.py"
       - "requirements-test.txt"
       - ".github/workflows/intraday-backtest-tests.yml"
   pull_request:
@@ -56,10 +58,10 @@ jobs:
           pip install -r requirements-test.txt
       - name: Check backtest syntax
         run: |
-          python -m py_compile intraday_backtest.py intraday_volume_profile.py intraday_failed_breakout_retest.py intraday_production_parity.py intraday_signals.py
+          python -m py_compile intraday_backtest.py intraday_volume_profile.py intraday_failed_breakout_retest.py intraday_production_parity.py intraday_production_parity_portfolio.py intraday_signals.py
       - name: Run historical backtest tests
         run: |
-          python -m unittest test_intraday_backtest test_intraday_volume_profile test_intraday_failed_breakout_retest test_intraday_production_parity -v
+          python -m unittest test_intraday_backtest test_intraday_volume_profile test_intraday_failed_breakout_retest test_intraday_production_parity test_intraday_production_parity_portfolio -v
 
   historical_comparison:
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_historical) }}
@@ -97,6 +99,8 @@ jobs:
       - name: Run production-parity signal replay on cached bars
         run: |
           python intraday_production_parity.py --feed iex
+          REPORT=$(ls -1t intraday_production_parity_output/production_parity_*.json | head -n 1)
+          python intraday_production_parity_portfolio.py --feed iex --report "$REPORT"
       - name: Upload comparison reports and trades
         if: always()
         uses: actions/upload-artifact@v4
