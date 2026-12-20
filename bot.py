@@ -1496,6 +1496,15 @@ def sync_virtual_positions():
 
     for record in active_records:
         symbol = record["symbol"]
+        entry = float(record.get("entry_price") or 0)
+        target = float(record.get("target_price") or 0)
+        stop = float(record.get("stop_price") or 0)
+        if not (entry > 0 and target > entry > stop > 0):
+            logger.warning(
+                "Not syncing legacy ACTIVE recommendation without valid structural levels: %s (%s)",
+                symbol, record.get("id")
+            )
+            continue
         active_symbols.add(symbol)
 
         # Do not overwrite existing original entry or levels.
@@ -1673,6 +1682,13 @@ def update_recommendation_prices():
                 entry = float(record["entry_price"])
                 target = float(record["target_price"])
                 stop = float(record["stop_price"])
+                if not (entry > 0 and target > entry > stop > 0):
+                    failed += 1
+                    logger.warning(
+                        "Skipping legacy ACTIVE recommendation with invalid structural levels: %s (%s)",
+                        symbol, record.get("id")
+                    )
+                    continue
 
                 created = pd.Timestamp(record["created_at"])
 
