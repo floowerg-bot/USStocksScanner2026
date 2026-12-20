@@ -110,19 +110,21 @@ class ProductionParityReplayTests(unittest.TestCase):
             session5 = five_closed.loc[session_mask]
 
             # Original/reference path: full history at the same point in time.
-            reference = parity.live.analyze_intraday_signal(
-                bars_1m=bars.iloc[:pos + 1],
-                bars_5m=five_closed,
-                bars_15m=fifteen_closed,
-                session_bars_5m=session5,
-            )
+            with patch.object(parity.live, "_add_indicators", parity._ORIGINAL_ADD_INDICATORS):
+                reference = parity.live.analyze_intraday_signal(
+                    bars_1m=bars.iloc[:pos + 1],
+                    bars_5m=five_closed,
+                    bars_15m=fifteen_closed,
+                    session_bars_5m=session5,
+                )
             # Optimized path: precomputed indicator columns and bounded tails.
-            optimized = parity.live.analyze_intraday_signal(
-                bars_1m=one_full.iloc[max(0, pos - 24):pos + 1],
-                bars_5m=five_closed.iloc[-25:],
-                bars_15m=fifteen_closed.iloc[-25:],
-                session_bars_5m=session5,
-            )
+            with patch.object(parity.live, "_add_indicators", parity._reuse_precomputed_indicators):
+                optimized = parity.live.analyze_intraday_signal(
+                    bars_1m=one_full.iloc[max(0, pos - 24):pos + 1],
+                    bars_5m=five_closed.iloc[-25:],
+                    bars_15m=fifteen_closed.iloc[-25:],
+                    session_bars_5m=session5,
+                )
             for key in (
                 "signal", "direction", "score", "entry_ready", "entry_price",
                 "atr", "rsi", "volume_ratio", "vwap", "resistance", "support",
