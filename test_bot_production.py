@@ -115,6 +115,38 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertEqual(record["stop_price"], 95.0)
         self.assertEqual(len(database.records), 1)
 
+    def test_production_recommendation_creation_rejects_missing_structural_levels(self):
+        database = FakeRecommendationDatabase()
+        with patch.object(bot, "db_connect", side_effect=database.connect):
+            record, status = bot.create_recommendation({
+                "symbol": "MSFT",
+                "price": 100.0,
+                "signal": "STRONG BUY",
+                "sharia": "HALAL",
+                "score": 90,
+                "markets": ["NASDAQ-100"],
+            })
+        self.assertIsNone(record)
+        self.assertEqual(status, "NO_VALID_STRUCTURAL_LEVELS")
+        self.assertEqual(len(database.records), 0)
+
+    def test_production_recommendation_creation_rejects_structural_rr_below_two(self):
+        database = FakeRecommendationDatabase()
+        with patch.object(bot, "db_connect", side_effect=database.connect):
+            record, status = bot.create_recommendation({
+                "symbol": "NVDA",
+                "price": 100.0,
+                "signal": "STRONG BUY",
+                "sharia": "HALAL",
+                "score": 90,
+                "markets": ["NASDAQ-100"],
+                "target_price": 108.0,
+                "stop_price": 95.0,
+            })
+        self.assertIsNone(record)
+        self.assertEqual(status, "STRUCTURAL_REWARD_RISK_BELOW_2R")
+        self.assertEqual(len(database.records), 0)
+
     def test_production_recommendation_creation_rejects_non_halal_statuses(self):
         for status in ("HARAM", "UNKNOWN", "NOT_CHECKED"):
             with self.subTest(sharia=status):
