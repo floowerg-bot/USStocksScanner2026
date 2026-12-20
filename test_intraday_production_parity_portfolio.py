@@ -28,7 +28,7 @@ class ProductionParityPortfolioTests(unittest.TestCase):
         self.assertEqual(result["closed_trades"], 1)
         self.assertEqual(result["exit_reasons"]["TARGET"], 1)
         self.assertGreater(result["net_pnl"], 0)
-        self.assertLessEqual(result["max_simultaneous_positions"], 3)
+        self.assertLessEqual(result["max_open_positions_observed"], 3)
 
     def test_rejects_invalid_rr(self):
         entry_time = pd.Timestamp("2026-12-01T14:31:00Z")
