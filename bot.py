@@ -161,15 +161,10 @@ def normalize_record(record):
 
     r["entry_price"] = entry
 
-    r.setdefault(
-        "target_price",
-        r.get("target", round(entry * 1.10, 2) if entry else 0)
-    )
-
-    r.setdefault(
-        "stop_price",
-        r.get("stop", round(entry * 0.95, 2) if entry else 0)
-    )
+    # Never manufacture levels for legacy or incomplete records.
+    # Missing structural levels remain zero and cannot be presented as a trade.
+    r.setdefault("target_price", r.get("target", 0))
+    r.setdefault("stop_price", r.get("stop", 0))
 
     r["target_price"] = float(r.get("target_price") or 0)
     r["stop_price"] = float(r.get("stop_price") or 0)
