@@ -271,6 +271,35 @@ def replay_symbol(
     return events
 
 
+
+def _replay_cached_symbol(
+    symbol: str,
+    csv_path: str,
+    meta_path: str,
+    feed: str,
+    allow_prior_session_15m: bool,
+):
+    csv_file = Path(csv_path)
+    meta_file = Path(meta_path)
+    if not csv_file.exists() or not meta_file.exists():
+        return symbol, [], {"status": "CACHE_MISSING", "evaluations": 0, "candidate_count": 0}, "CACHE_MISSING"
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    if meta.get("symbol") != symbol or meta.get("feed") != feed:
+        return symbol, [], {"status": "CACHE_METADATA_MISMATCH", "evaluations": 0, "candidate_count": 0}, "CACHE_METADATA_MISMATCH"
+    frame = pd.read_csv(csv_file, index_col=0, parse_dates=True)
+    frame.index = pd.to_datetime(frame.index, utc=True)
+    if len(frame) < 100:
+        return symbol, [], {"status": "NO_DATA", "evaluations": 0, "candidate_count": 0}, "NO_DATA"
+    stats: dict = {}
+    events = replay_symbol(
+        frame,
+        symbol,
+        allow_prior_session_15m=allow_prior_session_15m,
+        stats=stats,
+    )
+    return symbol, events, stats, "COMPLETE"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Optimized production-parity Intraday replay")
     parser.add_argument("--feed", default="iex")
@@ -278,7 +307,10 @@ def main() -> int:
     parser.add_argument("--cache-dir", default=".intraday_backtest_cache")
     parser.add_argument("--output-dir", default="intraday_production_parity_output")
     parser.add_argument("--allow-prior-session-15m", action="store_true")
+    parser.add_argument("--workers", type=int, default=2)
     args = parser.parse_args()
+    if args.workers < 1 or args.workers > 4:
+        parser.error("--workers must be between 1 and 4")
     symbols = list(dict.fromkeys(bt._valid_symbol(s) for s in args.symbols.split(",") if s.strip()))
     root = Path(args.cache_dir)
     all_events: list[dict] = []
@@ -295,46 +327,51 @@ def main() -> int:
         "window_bars": WINDOW_BARS,
     }), flush=True)
 
-    for index, symbol in enumerate(symbols, start=1):
-        symbol_started = time.perf_counter()
-        csv_path = root / f"{symbol}_{args.feed.lower()}_1m.csv"
-        meta_path = root / f"{symbol}_{args.feed.lower()}_1m.json"
-        if not csv_path.exists() or not meta_path.exists():
-            coverage[symbol] = 0
-            per_symbol[symbol] = {"status": "CACHE_MISSING", "evaluations": 0, "candidate_count": 0}
-        else:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if meta.get("symbol") != symbol or meta.get("feed") != args.feed.lower():
-                coverage[symbol] = 0
-                per_symbol[symbol] = {"status": "CACHE_METADATA_MISMATCH", "evaluations": 0, "candidate_count": 0}
-            else:
-                frame = pd.read_csv(csv_path, index_col=0, parse_dates=True)
-                frame.index = pd.to_datetime(frame.index, utc=True)
-                stats: dict = {}
-                events = replay_symbol(
-                    frame, symbol,
-                    allow_prior_session_15m=args.allow_prior_session_15m,
-                    stats=stats,
-                )
-                coverage[symbol] = len(events)
+
+    futures = {}
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        for symbol in symbols:
+            csv_path = root / f"{symbol}_{args.feed.lower()}_1m.csv"
+            meta_path = root / f"{symbol}_{args.feed.lower()}_1m.json"
+            future = pool.submit(
+                _replay_cached_symbol,
+                symbol,
+                str(csv_path),
+                str(meta_path),
+                args.feed.lower(),
+                args.allow_prior_session_15m,
+            )
+            futures[future] = symbol
+
+        completed = 0
+        for future in as_completed(futures):
+            symbol = futures[future]
+            try:
+                result_symbol, events, stats, status = future.result()
+                coverage[result_symbol] = len(events)
                 all_events.extend(events)
                 all_level_rejections.extend(stats.get("level_rejections", []))
-                per_symbol[symbol] = {"status": "COMPLETE", **{k: v for k, v in stats.items() if k != "level_rejections"}}
-
-        elapsed = time.perf_counter() - symbol_started
-        completed_elapsed = time.perf_counter() - run_started
-        avg = completed_elapsed / index
-        remaining = max(0, len(symbols) - index)
-        print(json.dumps({
-            "event": "symbol_complete",
-            "symbol": symbol,
-            "symbol_number": index,
-            "symbols_total": len(symbols),
-            "symbols_remaining": remaining,
-            "symbol_elapsed_seconds": round(elapsed, 3),
-            "estimated_remaining_seconds": round(avg * remaining, 1),
-            **per_symbol[symbol],
-        }), flush=True)
+                per_symbol[result_symbol] = {
+                    "status": status,
+                    **{k: v for k, v in stats.items() if k != "level_rejections"},
+                }
+            except Exception as exc:
+                per_symbol[symbol] = {"status": "ERROR", "error": str(exc)}
+                coverage[symbol] = 0
+            completed += 1
+            elapsed = time.perf_counter() - run_started
+            avg = elapsed / completed
+            print(json.dumps({
+                "event": "symbol_complete",
+                "symbol": symbol,
+                "completed": completed,
+                "total": len(symbols),
+                "remaining": len(symbols) - completed,
+                "elapsed_seconds": round(elapsed, 2),
+                "estimated_remaining_seconds": round(avg * (len(symbols) - completed), 1),
+                "candidate_count": coverage.get(symbol, 0),
+                "status": per_symbol[symbol].get("status"),
+            }), flush=True)
 
     all_events.sort(key=lambda row: (row["entry_time"], row["symbol"]))
     report = {
@@ -342,6 +379,8 @@ def main() -> int:
         "algorithm_version": "optimized_precompute_bounded_windows_production_levels_v2",
         "feed": args.feed.upper(),
         "symbols_requested": len(symbols),
+        "workers": args.workers,
+        "symbols_failed": [s for s, v in per_symbol.items() if v.get("status") != "COMPLETE"],
         "symbols_with_entry_ready_signals": sum(v.get("signal_candidates", 0) > 0 for v in per_symbol.values()),
         "symbols_with_valid_production_levels": sum(v > 0 for v in coverage.values()),
         "candidate_count": sum(v.get("signal_candidates", 0) for v in per_symbol.values()),
