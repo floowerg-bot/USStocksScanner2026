@@ -71,5 +71,65 @@ class ProductionParityReplayTests(unittest.TestCase):
         self.assertGreaterEqual(stats["elapsed_seconds"], 0)
 
 
+    def test_bounded_precomputed_input_matches_full_history_analyzer(self):
+        import numpy as np
+
+        days = []
+        for day in ("2026-12-01", "2026-12-02"):
+            start = pd.Timestamp(f"{day}T14:30:00Z")
+            days.append(pd.date_range(start, periods=390, freq="min"))
+        idx = days[0].append(days[1])
+        values = [100 + i * 0.012 + 1.5 * np.sin(i / 17.0) for i in range(len(idx))]
+        close = pd.Series(values, index=idx, dtype=float)
+        raw = pd.DataFrame({
+            "Open": close - 0.04,
+            "High": close + 0.18,
+            "Low": close - 0.18,
+            "Close": close,
+            "Volume": [1000 + (i % 17) * 25 for i in range(len(idx))],
+        }, index=idx)
+
+        bars = parity.bt._regular_session_only(raw)
+        one_full = parity._ORIGINAL_ADD_INDICATORS(bars)
+        five_full = parity._ORIGINAL_ADD_INDICATORS(parity.bt._resample_session(bars, 5))
+        fifteen_full = parity._ORIGINAL_ADD_INDICATORS(parity.bt._resample_session(bars, 15))
+
+        # Compare several completed 5m evaluation points late in the second session.
+        for pos in (len(bars) - 30, len(bars) - 20, len(bars) - 10):
+            asof = bars.index[pos] + pd.Timedelta(minutes=1)
+            five_ends = five_full.index + pd.Timedelta(minutes=5)
+            fifteen_ends = fifteen_full.index + pd.Timedelta(minutes=15)
+            five_pos = five_ends.searchsorted(asof, side="right") - 1
+            fifteen_pos = fifteen_ends.searchsorted(asof, side="right") - 1
+            if five_pos < 24 or fifteen_pos < 24:
+                continue
+            five_closed = five_full.iloc[:five_pos + 1]
+            fifteen_closed = fifteen_full.iloc[:fifteen_pos + 1]
+            day = asof.tz_convert(parity.NY).date()
+            session_mask = five_closed.index.tz_convert(parity.NY).date == day
+            session5 = five_closed.loc[session_mask]
+
+            # Original/reference path: full history at the same point in time.
+            reference = parity.live.analyze_intraday_signal(
+                bars_1m=bars.iloc[:pos + 1],
+                bars_5m=five_closed,
+                bars_15m=fifteen_closed,
+                session_bars_5m=session5,
+            )
+            # Optimized path: precomputed indicator columns and bounded tails.
+            optimized = parity.live.analyze_intraday_signal(
+                bars_1m=one_full.iloc[max(0, pos - 24):pos + 1],
+                bars_5m=five_closed.iloc[-25:],
+                bars_15m=fifteen_closed.iloc[-25:],
+                session_bars_5m=session5,
+            )
+            for key in (
+                "signal", "direction", "score", "entry_ready", "entry_price",
+                "atr", "rsi", "volume_ratio", "vwap", "resistance", "support",
+                "near_resistance", "breakout", "entry_deviation_atr",
+            ):
+                self.assertEqual(reference.get(key), optimized.get(key), msg=f"Mismatch in {key} at {asof}")
+
+
 if __name__ == "__main__":
     unittest.main()
