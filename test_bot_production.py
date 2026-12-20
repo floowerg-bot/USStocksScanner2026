@@ -116,7 +116,7 @@ class ProductionScannerTests(unittest.TestCase):
             "stop_price": 0.0,
         }
         with patch.object(bot, "load_recommendations", return_value=[legacy]), \
-             patch.object(bot, "positions", {}), \
+             patch.object(bot, "positions", {"XYZ": {"entry": 100}}), \
              patch.object(bot, "save_json") as save_json:
             bot.sync_virtual_positions()
             self.assertEqual(bot.positions, {})
