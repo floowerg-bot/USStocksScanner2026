@@ -142,6 +142,7 @@ def detect_failed_breakout_retests(
     min_reward_risk: float = 1.50,
     max_fail_bars: int = 12,
     max_retest_bars: int = 12,
+    same_session_only: bool = False,
 ) -> list[dict]:
     """Detect prior-high breakout, failed acceptance, defended retest, reclaim.
 
@@ -168,11 +169,14 @@ def detect_failed_breakout_retests(
             continue
 
         breakout_idx = i
+        breakout_day = five.index[breakout_idx].tz_convert(NY).date()
         breakout_peak = float(row.High)
         breaker = _breaker_zone(five, breakout_idx)
         fail_idx = None
         phase_end = min(len(five) - 1, breakout_idx + max_fail_bars)
         for j in range(breakout_idx + 1, phase_end + 1):
+            if same_session_only and five.index[j].tz_convert(NY).date() != breakout_day:
+                break
             breakout_peak = max(breakout_peak, float(five.iloc[j].High))
             current_atr = float(five.iloc[j].ATR) if pd.notna(five.iloc[j].ATR) else atr
             if float(five.iloc[j].Close) < level - 0.05 * current_atr:
@@ -182,9 +186,12 @@ def detect_failed_breakout_retests(
             i = phase_end + 1
             continue
 
+        failure_day = five.index[fail_idx].tz_convert(NY).date()
         retest_end = min(len(five) - 2, fail_idx + max_retest_bars)
         fired = False
         for j in range(fail_idx + 1, retest_end + 1):
+            if same_session_only and five.index[j].tz_convert(NY).date() != failure_day:
+                break
             current = five.iloc[j]
             current_atr = float(current.ATR) if pd.notna(current.ATR) else atr
             tol = 0.30 * current_atr
@@ -281,12 +288,17 @@ def main() -> int:
         raise RuntimeError("No matching cached OHLCV data found; run intraday_backtest.py first.")
 
     base_trades, breaker_trades = [], []
+    same_session_trades, same_session_breaker_trades = [], []
     for symbol, frame in frames.items():
         base_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=False))
         breaker_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=True))
+        same_session_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=False, same_session_only=True))
+        same_session_breaker_trades.extend(detect_failed_breakout_retests(frame, symbol, require_breaker=True, same_session_only=True))
 
     base_trades.sort(key=lambda t: t["entry_time"])
     breaker_trades.sort(key=lambda t: t["entry_time"])
+    same_session_trades.sort(key=lambda t: t["entry_time"])
+    same_session_breaker_trades.sort(key=lambda t: t["entry_time"])
     report = {
         "strategy": "FAILED_BREAKOUT_RETEST_RECLAIM",
         "mode": "READ_ONLY_RESEARCH_ONLY",
@@ -298,20 +310,31 @@ def main() -> int:
         "last_bar": max(frame.index.max() for frame in frames.values()).isoformat(),
         "baseline_filter": summarize(base_trades),
         "breaker_block_confluence_filter": summarize(breaker_trades),
+        "same_session_only_filter": summarize(same_session_trades),
+        "same_session_breaker_block_filter": summarize(same_session_breaker_trades),
+        "cross_session_baseline_trades": sum(
+            datetime.fromisoformat(t["breakout_time"]).date()
+            != datetime.fromisoformat(t["failed_breakout_time"]).date()
+            for t in base_trades
+        ),
         "baseline_trades": base_trades,
         "breaker_block_trades": breaker_trades,
+        "same_session_trades": same_session_trades,
+        "same_session_breaker_trades": same_session_breaker_trades,
         "limitations": [
             "Alpaca IEX is a partial-market feed, not consolidated US-market volume.",
             "Signed-volume pressure is an OHLCV proxy, not true bid/ask delta or proof of institutional activity.",
             "Breaker Block is represented by the last bearish 5-minute candle before the breakout; this is a testable proxy, not discretionary chart annotation.",
             "This first pass uses the prior breakout peak as target 1; Fibonacci and measured-move targets require a separate paired-exit experiment.",
             "Per-trade R statistics are event-level and do not yet impose the production portfolio's concurrent-position/capital constraints.",
+            "The same-session variant requires breakout, failure, retest, confirmation, and entry to remain within one New York trading session; the unrestricted variant may carry breakout context across sessions.",
         ],
         "assumptions": {
             "prior_high_lookback_5m_bars": 12,
             "breakout_buffer_atr": 0.05,
             "max_wait_for_failure_5m_bars": 12,
             "max_wait_for_retest_5m_bars": 12,
+            "same_session_variant": "all setup stages constrained to the breakout NY session",
             "minimum_rejection_candles": 2,
             "lower_wick_fraction_of_range": 0.30,
             "signed_volume_proxy_lookback": 3,
