@@ -115,6 +115,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Run optimized production-parity signal replay
+        id: parity_replay
         run: python intraday_production_parity.py --feed iex
       - name: Upload production-parity artifact
         if: always()
@@ -125,7 +126,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Run portfolio simulation as a separate stage
-        if: success()
+        if: ${{ steps.parity_replay.outcome == 'success' }}
         shell: bash
         run: |
           REPORT=$(ls -1t intraday_production_parity_output/production_parity_*.json | head -n 1)
