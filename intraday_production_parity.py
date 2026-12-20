@@ -273,6 +273,23 @@ def replay_symbol(
 
 
 
+
+def _write_symbol_checkpoint(output_dir: str | Path, symbol: str, status: str, events: list[dict], stats: dict):
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    safe_symbol = "".join(ch for ch in symbol if ch.isalnum() or ch in ("-", "_"))
+    path = output / f"partial_{safe_symbol}.json"
+    payload = {
+        "symbol": symbol,
+        "status": status,
+        "events": events,
+        "stats": stats,
+        "saved_at_utc": datetime.now(timezone.utc).isoformat(),
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
 def _replay_cached_symbol(
     symbol: str,
     csv_path: str,
@@ -319,6 +336,8 @@ def main() -> int:
     per_symbol: dict[str, dict] = {}
     all_level_rejections: list[dict] = []
     run_started = time.perf_counter()
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     print(json.dumps({
         "event": "replay_started",
@@ -357,9 +376,14 @@ def main() -> int:
                     "status": status,
                     **{k: v for k, v in stats.items() if k != "level_rejections"},
                 }
+                _write_symbol_checkpoint(
+                    output_dir, result_symbol, status, events,
+                    {k: v for k, v in stats.items() if k != "level_rejections"},
+                )
             except Exception as exc:
                 per_symbol[symbol] = {"status": "ERROR", "error": str(exc)}
                 coverage[symbol] = 0
+                _write_symbol_checkpoint(output_dir, symbol, "ERROR", [], {"error": str(exc)})
             completed += 1
             elapsed = time.perf_counter() - run_started
             avg = elapsed / completed
@@ -420,8 +444,7 @@ def main() -> int:
         ],
         "events": all_events,
     }
-    out = Path(args.output_dir)
-    out.mkdir(parents=True, exist_ok=True)
+    out = output_dir
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     path = out / f"production_parity_{stamp}.json"
     path.write_text(json.dumps(report, indent=2), encoding="utf-8")
