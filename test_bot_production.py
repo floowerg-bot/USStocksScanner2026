@@ -96,6 +96,49 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertIn("score", result)
         self.assertIn("entry_allowed", result)
 
+    def test_legacy_record_without_structural_levels_gets_no_synthetic_prices(self):
+        record = bot.normalize_record({
+            "id": "legacy-no-levels",
+            "symbol": "TEST",
+            "entry_price": 100.0,
+            "status": "EXPIRED",
+        })
+        self.assertEqual(record["target_price"], 0.0)
+        self.assertEqual(record["stop_price"], 0.0)
+
+    def test_legacy_active_record_without_levels_is_not_synced_as_virtual_position(self):
+        legacy = {
+            "id": "legacy-active",
+            "symbol": "XYZ",
+            "status": "ACTIVE",
+            "entry_price": 100.0,
+            "target_price": 0.0,
+            "stop_price": 0.0,
+        }
+        with patch.object(bot, "load_recommendations", return_value=[legacy]), \
+             patch.object(bot, "positions", {"XYZ": {"entry": 100}}), \
+             patch.object(bot, "save_json") as save_json:
+            bot.sync_virtual_positions()
+            self.assertEqual(bot.positions, {})
+            save_json.assert_called_once()
+
+    def test_lifecycle_updater_skips_legacy_active_record_before_fetching_market_data(self):
+        legacy = {
+            "id": "legacy-active",
+            "symbol": "XYZ",
+            "status": "ACTIVE",
+            "entry_price": 100.0,
+            "target_price": 0.0,
+            "stop_price": 0.0,
+            "created_at": "2026-12-01T15:00:00+00:00",
+        }
+        with patch.object(bot, "load_recommendations", return_value=[legacy]), \
+             patch.object(bot, "download_history") as download, \
+             patch.object(bot, "sync_virtual_positions"):
+            result = bot.update_recommendation_prices()
+        self.assertFalse(result)
+        download.assert_not_called()
+
     def test_production_recommendation_creation_persists_only_strong_buy_halal(self):
         database = FakeRecommendationDatabase()
         with patch.object(bot, "db_connect", side_effect=database.connect):
@@ -106,12 +149,99 @@ class ProductionScannerTests(unittest.TestCase):
                 "sharia": "HALAL",
                 "score": 88,
                 "markets": ["NASDAQ-100"],
+                "target_price": 110.0,
+                "stop_price": 95.0,
             })
 
         self.assertEqual(status, "CREATED")
         self.assertEqual(record["target_price"], 110.0)
         self.assertEqual(record["stop_price"], 95.0)
         self.assertEqual(len(database.records), 1)
+
+    def test_invalid_legacy_active_record_does_not_block_new_structural_recommendation(self):
+        database = FakeRecommendationDatabase()
+        legacy = {
+            "id": "legacy-aapl-no-levels",
+            "symbol": "AAPL",
+            "status": "ACTIVE",
+            "entry_price": 90.0,
+            "target_price": 0.0,
+            "stop_price": 0.0,
+        }
+        database.records.append({
+            "id": "legacy-aapl-no-levels",
+            "symbol": "AAPL",
+            "status": "ACTIVE",
+            "record_data": legacy,
+        })
+
+        with patch.object(bot, "db_connect", side_effect=database.connect):
+            record, status = bot.create_recommendation({
+                "symbol": "AAPL",
+                "price": 100.0,
+                "signal": "STRONG BUY",
+                "sharia": "HALAL",
+                "score": 90,
+                "markets": ["NASDAQ-100"],
+                "target_price": 112.0,
+                "stop_price": 94.0,
+            })
+
+        self.assertEqual(status, "CREATED")
+        self.assertEqual(record["target_price"], 112.0)
+        self.assertEqual(len(database.records), 2)
+        self.assertEqual(database.records[0]["status"], "ACTIVE")
+        self.assertEqual(database.records[0]["record_data"]["target_price"], 0.0)
+
+    def test_production_analysis_blocks_buy_when_structural_levels_are_missing(self):
+        dates = pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=90)
+        close = pd.Series([100 + i * 0.25 for i in range(90)], index=dates)
+        frame = pd.DataFrame({
+            "Close": close,
+            "High": close + 1.0,
+            "Low": close - 1.0,
+            "Volume": [1_000_000] * 90,
+        }, index=dates)
+
+        with patch.object(bot, "download_history", return_value=frame):
+            result = bot.analyze_stock("TEST")
+
+        self.assertIsNotNone(result)
+        self.assertIsNone(result["structural_levels"])
+        self.assertFalse(result["entry_allowed"])
+        self.assertNotEqual(result["signal"], "STRONG BUY")
+
+    def test_production_recommendation_creation_rejects_missing_structural_levels(self):
+        database = FakeRecommendationDatabase()
+        with patch.object(bot, "db_connect", side_effect=database.connect):
+            record, status = bot.create_recommendation({
+                "symbol": "MSFT",
+                "price": 100.0,
+                "signal": "STRONG BUY",
+                "sharia": "HALAL",
+                "score": 90,
+                "markets": ["NASDAQ-100"],
+            })
+        self.assertIsNone(record)
+        self.assertEqual(status, "NO_VALID_STRUCTURAL_LEVELS")
+        self.assertEqual(len(database.records), 0)
+
+    def test_production_recommendation_creation_rejects_structural_rr_below_two(self):
+        database = FakeRecommendationDatabase()
+        with patch.object(bot, "db_connect", side_effect=database.connect):
+            record, status = bot.create_recommendation({
+                "symbol": "NVDA",
+                "price": 100.0,
+                "signal": "STRONG BUY",
+                "sharia": "HALAL",
+                "score": 90,
+                "markets": ["NASDAQ-100"],
+                "target_price": 108.0,
+                "stop_price": 95.0,
+            })
+        self.assertIsNone(record)
+        self.assertEqual(status, "STRUCTURAL_REWARD_RISK_BELOW_2R")
+        self.assertEqual(len(database.records), 0)
 
     def test_production_recommendation_creation_rejects_non_halal_statuses(self):
         for status in ("HARAM", "UNKNOWN", "NOT_CHECKED"):
@@ -152,6 +282,8 @@ class ProductionScannerTests(unittest.TestCase):
                 "sharia": "HALAL",
                 "score": 88,
                 "markets": ["NASDAQ-100"],
+                "target_price": 110.0,
+                "stop_price": 95.0,
             })
 
         self.assertEqual(status, "ALREADY_ACTIVE")

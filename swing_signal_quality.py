@@ -3,6 +3,7 @@
 These pure functions are deliberately independent of the bot and database so
 that price-action and quote-freshness rules can be regression-tested.
 """
+import math
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -163,10 +164,15 @@ def standard_entry_allowed(score, trend, bullish, rsi, volume_ratio,
 
 
 
-def structural_trade_levels(entry, high, low, close, lookback=60,
-                            support_lookback=10, atr_period=14,
-                            min_reward_risk=2.0):
-    """Build target/stop from overhead daily resistance and recent support."""
+
+def early_structural_trade_levels(entry, high, low, close, left=2, right=2,
+                                  min_stop_pct=0.01, max_stop_pct=0.06,
+                                  min_reward_risk=2.0):
+    """Use only confirmed daily pivots for short-history Early Opportunity levels.
+
+    A pivot is usable only after the configured number of right-hand bars have
+    completed. The current signal bar is never used as a pivot confirmation bar.
+    """
     try:
         entry = float(entry)
         highs = [float(value) for value in high]
@@ -175,29 +181,134 @@ def structural_trade_levels(entry, high, low, close, lookback=60,
     except (TypeError, ValueError, OverflowError):
         return None
 
-    required = max(lookback + 1, support_lookback + 1, atr_period + 1)
-    if (not entry > 0 or min(len(highs), len(lows), len(closes)) < required
-            or any(value <= 0 for value in highs + lows + closes)):
+    n = min(len(highs), len(lows), len(closes))
+    if entry <= 0 or n < left + right + 5:
+        return None
+    highs, lows, closes = highs[-n:], lows[-n:], closes[-n:]
+    if any(not (value > 0 and math.isfinite(value))
+           for value in highs + lows + closes):
+        return None
+
+    # The last bar is the signal bar; only pivots confirmed by completed bars
+    # before it are eligible.
+    confirmed_end = n - 2 - right
+    pivot_highs, pivot_lows = [], []
+    for idx in range(left, confirmed_end + 1):
+        left_highs = highs[idx-left:idx]
+        right_highs = highs[idx+1:idx+right+1]
+        left_lows = lows[idx-left:idx]
+        right_lows = lows[idx+1:idx+right+1]
+        if len(right_highs) != right or len(right_lows) != right:
+            continue
+        if highs[idx] > max(left_highs) and highs[idx] >= max(right_highs):
+            if highs[idx] > entry:
+                pivot_highs.append((idx, highs[idx]))
+        if lows[idx] < min(left_lows) and lows[idx] <= min(right_lows):
+            if lows[idx] < entry:
+                pivot_lows.append((idx, lows[idx]))
+
+    if not pivot_highs or not pivot_lows:
+        return None
+
+    # Nearest overhead confirmed resistance; most recent confirmed support
+    # below entry to avoid selecting a distant obsolete base.
+    target = min(value for _, value in pivot_highs)
+    support_idx, support = max(pivot_lows, key=lambda item: item[0])
+    true_ranges = [
+        max(highs[i] - lows[i],
+            abs(highs[i] - closes[i-1]),
+            abs(lows[i] - closes[i-1]))
+        for i in range(1, n)
+    ]
+    atr_values = true_ranges[-min(14, len(true_ranges)):]
+    atr = sum(atr_values) / len(atr_values) if atr_values else 0.0
+    if atr <= 0:
+        return None
+    stop = support - 0.25 * atr
+    risk_pct = (entry - stop) / entry
+    reward = target - entry
+    risk = entry - stop
+    rr = reward / risk if risk > 0 else 0.0
+    if not (target > entry > stop > 0
+            and min_stop_pct <= risk_pct <= max_stop_pct
+            and rr >= min_reward_risk):
+        return None
+    return {
+        "target_price": round(target, 4),
+        "stop_price": round(stop, 4),
+        "structural_resistance": round(target, 4),
+        "structural_support": round(support, 4),
+        "support_pivot_index": int(support_idx),
+        "atr": round(atr, 4),
+        "risk_pct": round(risk_pct, 6),
+        "reward_risk": round(rr, 4),
+        "target_basis": "nearest_confirmed_daily_pivot_high",
+        "stop_basis": "confirmed_daily_pivot_low_minus_0.25_ATR",
+        "pivot_confirmation": {"left": left, "right": right},
+    }
+
+
+def structural_trade_levels(entry, high, low, close, lookback=60,
+                            support_lookback=10, atr_period=14,
+                            min_reward_risk=2.0, left=2, right=2):
+    """Build standard Swing levels from confirmed daily pivot resistance/support.
+
+    The signal candle is excluded. A pivot is eligible only after all right-side
+    confirmation candles have completed; raw one-day extremes are not targets.
+    """
+    try:
+        entry = float(entry)
+        highs = [float(value) for value in high]
+        lows = [float(value) for value in low]
+        closes = [float(value) for value in close]
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+    n = min(len(highs), len(lows), len(closes))
+    required = max(lookback + 1, support_lookback + 1, atr_period + 1,
+                   left + right + 3)
+    if not math.isfinite(entry) or entry <= 0 or n < required:
+        return None
+    highs, lows, closes = highs[-n:], lows[-n:], closes[-n:]
+    if any(not (math.isfinite(value) and value > 0)
+           for value in highs + lows + closes):
         return None
 
     true_ranges = [
         max(highs[index] - lows[index],
             abs(highs[index] - closes[index - 1]),
             abs(lows[index] - closes[index - 1]))
-        for index in range(1, len(closes))
+        for index in range(1, n)
     ]
-    atr = sum(true_ranges[-atr_period:]) / atr_period
-    if atr <= 0:
+    atr_values = true_ranges[-atr_period:]
+    atr = sum(atr_values) / len(atr_values)
+    if not math.isfinite(atr) or atr <= 0:
         return None
 
-    # Exclude the current signal candle from structural reference levels.
-    prior_highs = highs[-(lookback + 1):-1]
-    overhead = sorted(value for value in prior_highs if value > entry)
-    if not overhead:
+    # n-1 is the signal candle; right-side confirmation must precede it.
+    confirmed_end = n - 2 - right
+    target_start = max(left, n - 1 - lookback)
+    support_start = max(left, n - 1 - support_lookback)
+    pivot_highs, pivot_lows = [], []
+    for idx in range(target_start, confirmed_end + 1):
+        left_highs = highs[idx-left:idx]
+        right_highs = highs[idx+1:idx+right+1]
+        left_lows = lows[idx-left:idx]
+        right_lows = lows[idx+1:idx+right+1]
+        if len(left_highs) != left or len(right_highs) != right:
+            continue
+        if highs[idx] > max(left_highs) and highs[idx] >= max(right_highs):
+            if highs[idx] > entry:
+                pivot_highs.append((idx, highs[idx]))
+        if (idx >= support_start and lows[idx] < min(left_lows)
+                and lows[idx] <= min(right_lows) and lows[idx] < entry):
+            pivot_lows.append((idx, lows[idx]))
+
+    if not pivot_highs or not pivot_lows:
         return None
 
-    target = overhead[0]
-    support = min(lows[-(support_lookback + 1):-1])
+    target_idx, target = min(pivot_highs, key=lambda item: item[1])
+    support_idx, support = max(pivot_lows, key=lambda item: item[0])
     stop = support - 0.25 * atr
     if not (target > entry > stop > 0):
         return None
@@ -213,8 +324,11 @@ def structural_trade_levels(entry, high, low, close, lookback=60,
         "stop_price": round(stop, 4),
         "structural_resistance": round(target, 4),
         "structural_support": round(support, 4),
+        "resistance_pivot_index": int(target_idx),
+        "support_pivot_index": int(support_idx),
         "atr": round(atr, 4),
         "reward_risk": round(ratio, 4),
-        "target_basis": "nearest_overhead_daily_high",
-        "stop_basis": "recent_10_session_support_minus_0.25_ATR",
+        "target_basis": "nearest_confirmed_daily_pivot_high",
+        "stop_basis": "latest_confirmed_daily_pivot_low_minus_0.25_ATR",
+        "pivot_confirmation": {"left": left, "right": right},
     }

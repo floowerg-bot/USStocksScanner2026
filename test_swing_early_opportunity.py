@@ -51,7 +51,7 @@ class EarlyOpportunityTests(unittest.TestCase):
         self.assertIsNotNone(result["ema50"])
         self.assertEqual(result["recommendation_type"], "EARLY")
 
-    def test_strong_early_setup_can_pass_without_sixty_bars(self):
+    def test_strong_momentum_without_overhead_resistance_is_rejected(self):
         close = [
             100.0, 99.2901, 99.5807, 98.8254, 100.2894, 99.4525, 96.8739,
             96.1239, 93.9287, 93.9777, 95.275, 96.1145, 94.6788, 93.9105,
@@ -82,10 +82,11 @@ class EarlyOpportunityTests(unittest.TestCase):
         })
         approved = analyze_early_opportunity("TEST", frame, calculate_rsi)
         self.assertIsNotNone(approved)
-        self.assertEqual(approved["signal"], "EARLY OPPORTUNITY", msg=repr(approved))
-        self.assertTrue(approved["entry_allowed"])
-        self.assertGreater(approved["target_price"], approved["price"])
-        self.assertGreater(approved["price"], approved["stop_price"])
+        self.assertEqual(approved["signal"], "NO SIGNAL", msg=repr(approved))
+        self.assertFalse(approved["entry_allowed"])
+        self.assertIsNone(approved["target_price"])
+        self.assertIsNone(approved["stop_price"])
+        self.assertIsNone(approved["structural_levels"])
 
 
 if __name__ == "__main__":

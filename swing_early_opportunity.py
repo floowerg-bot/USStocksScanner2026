@@ -1,7 +1,10 @@
 """Conservative early-listing Swing path for stocks with 15-59 completed daily bars."""
 import math
 import pandas as pd
-from swing_signal_quality import price_action_confirmation, reject_sharp_selloff_rebound
+from swing_signal_quality import (
+    price_action_confirmation, reject_sharp_selloff_rebound,
+    early_structural_trade_levels,
+)
 
 
 def analyze_early_opportunity(symbol, df, calculate_rsi):
@@ -45,9 +48,10 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
             trend_ok = trend_ok and e20 > ema50_value
         distance_ema = (price - e20) / e20 if e20 else float("inf")
         breakout = price > resistance * 1.005
-        stop = round(support * 0.99, 2)
-        risk_pct = (price - stop) / price if price else float("inf")
-        target = round(price + 2 * (price - stop), 2)
+        levels = early_structural_trade_levels(price, high, low, close)
+        stop = float(levels["stop_price"]) if levels else None
+        target = float(levels["target_price"]) if levels else None
+        risk_pct = float(levels["risk_pct"]) if levels else float("inf")
         details = {
             "trend": 20 if trend_ok else 0,
             "momentum": 20 if momentum_ok else 0,
@@ -61,7 +65,7 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
             score >= 85 and trend_ok and momentum_ok and 50 <= rv <= 72
             and volume_ratio >= 1.50 and breakout and price_action.get("confirmed")
             and not rebound_guard.get("blocked") and 0.01 <= risk_pct <= 0.06
-            and 0 < distance_ema <= 0.08
+            and 0 < distance_ema <= 0.08 and levels is not None
         )
         result = {
             "symbol": symbol, "price": price, "candle_date": str(pd.Timestamp(data.index[-1]).date()), "score": score,
@@ -72,6 +76,7 @@ def analyze_early_opportunity(symbol, df, calculate_rsi):
             "ema20": e20, "ema50": ema50_value, "macd": mv, "macd_signal": sv,
             "volume_ratio": volume_ratio, "resistance": resistance, "support": support,
             "target_price": target if allowed else None, "stop_price": stop if allowed else None,
+            "structural_levels": levels if allowed else None,
             "details": details, "distance_to_resistance": (resistance - price) / price,
             "distance_from_ema20": distance_ema, "trend_up": trend_ok,
             "trend_down": price < e20, "macd_bullish": momentum_ok,

@@ -161,15 +161,10 @@ def normalize_record(record):
 
     r["entry_price"] = entry
 
-    r.setdefault(
-        "target_price",
-        r.get("target", round(entry * 1.10, 2) if entry else 0)
-    )
-
-    r.setdefault(
-        "stop_price",
-        r.get("stop", round(entry * 0.95, 2) if entry else 0)
-    )
+    # Never manufacture levels for legacy or incomplete records.
+    # Missing structural levels remain zero and cannot be presented as a trade.
+    r.setdefault("target_price", r.get("target", 0))
+    r.setdefault("stop_price", r.get("stop", 0))
 
     r["target_price"] = float(r.get("target_price") or 0)
     r["stop_price"] = float(r.get("stop_price") or 0)
@@ -475,46 +470,15 @@ def create_recommendation(data):
     if str(data.get("sharia", "UNKNOWN")).upper() != "HALAL":
         return None, "SHARIA_NOT_ELIGIBLE"
 
-    price = float(data.get("price") or 0)
-
+    try:
+        price = float(data.get("price") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None, "INVALID_PRICE"
     if price <= 0:
         return None, "INVALID_PRICE"
 
-    now = datetime.now(timezone.utc).isoformat()
-    market_session = datetime.now(NY).date().isoformat()
-
-    r = normalize_record({
-        "id": str(uuid.uuid4()),
-        "symbol": symbol,
-        "signal": signal,
-        "recommendation_type": "EARLY" if signal == "EARLY OPPORTUNITY" else "STANDARD",
-        "markets": data.get("markets", []),
-        "sharia": "HALAL",
-        "score": data.get("score", 0),
-        "analysis_snapshot": data.get("analysis_snapshot", {}),
-        "reference_close": data.get("reference_close"),
-        "entry_quote_timestamp": data.get("entry_quote_timestamp"),
-        "entry_price": price,
-        "target_price": float(data.get("target_price") or round(price * 1.10, 2)),
-        "stop_price": float(data.get("stop_price") or round(price * 0.95, 2)),
-        "price": price,
-        "current_price": price,
-        "status": "ACTIVE",
-        "created_at": now,
-        "updated_at": now,
-        "validity_days": DEFAULT_VALIDITY_DAYS,
-        "valid_trading_days": DEFAULT_VALIDITY_DAYS,
-        "max_validity_days": MAX_VALIDITY_DAYS,
-        "trading_days_elapsed": 0,
-        "days_remaining": DEFAULT_VALIDITY_DAYS,
-        "entry_session": market_session,
-        "last_checked_session": market_session,
-        "alert_flags": {}
-    })
-
-    # The transaction-scoped advisory lock prevents duplicate ACTIVE
-    # recommendations even when multiple Render worker processes scan
-    # the same symbol concurrently.
+    # Check active duplicates before validating the new candidate's levels.
+    # This preserves the established lifecycle response for already-active symbols.
     with database_lock, db_connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -525,7 +489,6 @@ def create_recommendation(data):
             """,
             (symbol,)
         )
-
         cur.execute(
             """
             SELECT record_data
@@ -537,27 +500,75 @@ def create_recommendation(data):
             """,
             (symbol,)
         )
-
         existing = cur.fetchone()
         if existing:
             existing_data = existing[0]
             if isinstance(existing_data, str):
                 existing_data = json.loads(existing_data)
             if isinstance(existing_data, dict):
-                return normalize_record(existing_data), "ALREADY_ACTIVE"
+                existing_record = normalize_record(existing_data)
+                existing_entry = float(existing_record.get("entry_price") or 0)
+                existing_target = float(existing_record.get("target_price") or 0)
+                existing_stop = float(existing_record.get("stop_price") or 0)
+                if existing_target > existing_entry > existing_stop > 0:
+                    return existing_record, "ALREADY_ACTIVE"
+                logger.warning(
+                    "Ignoring legacy ACTIVE recommendation with invalid structural levels "
+                    "when checking duplicate symbol: %s (%s)",
+                    symbol, existing_record.get("id")
+                )
 
+        try:
+            target = float(data.get("target_price") or 0)
+            stop = float(data.get("stop_price") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return None, "INVALID_STRUCTURAL_LEVELS"
+        if not (target > price > stop > 0):
+            return None, "NO_VALID_STRUCTURAL_LEVELS"
+        if (target - price) / (price - stop) < 2.0:
+            return None, "STRUCTURAL_REWARD_RISK_BELOW_2R"
+
+        now = datetime.now(timezone.utc).isoformat()
+        market_session = datetime.now(NY).date().isoformat()
+        record = normalize_record({
+            "id": str(uuid.uuid4()),
+            "symbol": symbol,
+            "signal": signal,
+            "recommendation_type": "EARLY" if signal == "EARLY OPPORTUNITY" else "STANDARD",
+            "markets": data.get("markets", []),
+            "sharia": "HALAL",
+            "score": data.get("score", 0),
+            "analysis_snapshot": data.get("analysis_snapshot", {}),
+            "reference_close": data.get("reference_close"),
+            "entry_quote_timestamp": data.get("entry_quote_timestamp"),
+            "entry_price": price,
+            "target_price": target,
+            "stop_price": stop,
+            "price": price,
+            "current_price": price,
+            "status": "ACTIVE",
+            "created_at": now,
+            "updated_at": now,
+            "validity_days": DEFAULT_VALIDITY_DAYS,
+            "valid_trading_days": DEFAULT_VALIDITY_DAYS,
+            "max_validity_days": MAX_VALIDITY_DAYS,
+            "trading_days_elapsed": 0,
+            "days_remaining": DEFAULT_VALIDITY_DAYS,
+            "entry_session": market_session,
+            "last_checked_session": market_session,
+            "alert_flags": {}
+        })
         cur.execute(
             """
             INSERT INTO recommendations
                 (id, symbol, status, record_data)
             VALUES (%s, %s, %s, %s)
             """,
-            (r["id"], symbol, "ACTIVE", Jsonb(r))
+            (record["id"], symbol, "ACTIVE", Jsonb(record))
         )
 
     logger.info("Recommendation created: %s", symbol)
-    return r, "CREATED"
-
+    return record, "CREATED"
 
 def _observed_date(day):
     if day.weekday() == 5:
@@ -1408,16 +1419,19 @@ def analyze_stock(symbol):
 
         extended = distance_ema > 0.12
 
-        allowed = standard_entry_allowed(
-            score=score,
-            trend=trend,
-            bullish=bullish,
-            rsi=rv,
-            volume_ratio=volume_ratio,
-            near_resistance=near_resistance,
-            extended=extended,
-            rebound_blocked=rebound_guard["blocked"],
-            price_action=price_action,
+        allowed = (
+            standard_entry_allowed(
+                score=score,
+                trend=trend,
+                bullish=bullish,
+                rsi=rv,
+                volume_ratio=volume_ratio,
+                near_resistance=near_resistance,
+                extended=extended,
+                rebound_blocked=rebound_guard["blocked"],
+                price_action=price_action,
+            )
+            and structural_levels is not None
         )
 
         signal = (
@@ -1495,6 +1509,15 @@ def sync_virtual_positions():
 
     for record in active_records:
         symbol = record["symbol"]
+        entry = float(record.get("entry_price") or 0)
+        target = float(record.get("target_price") or 0)
+        stop = float(record.get("stop_price") or 0)
+        if not (entry > 0 and target > entry > stop > 0):
+            logger.warning(
+                "Not syncing legacy ACTIVE recommendation without valid structural levels: %s (%s)",
+                symbol, record.get("id")
+            )
+            continue
         active_symbols.add(symbol)
 
         # Do not overwrite existing original entry or levels.
@@ -1653,6 +1676,19 @@ def update_recommendation_prices():
                 continue
 
             symbol = record["symbol"]
+            try:
+                entry = float(record.get("entry_price") or 0)
+                target = float(record.get("target_price") or 0)
+                stop = float(record.get("stop_price") or 0)
+            except (TypeError, ValueError, OverflowError):
+                entry = target = stop = 0.0
+            if not (entry > 0 and target > entry > stop > 0):
+                failed += 1
+                logger.warning(
+                    "Skipping legacy ACTIVE recommendation with invalid structural levels: %s (%s)",
+                    symbol, record.get("id")
+                )
+                continue
 
             try:
                 df = download_history(
@@ -1668,10 +1704,6 @@ def update_recommendation_prices():
 
                 if df is None or df.empty:
                     continue
-
-                entry = float(record["entry_price"])
-                target = float(record["target_price"])
-                stop = float(record["stop_price"])
 
                 created = pd.Timestamp(record["created_at"])
 
@@ -2395,8 +2427,8 @@ def scan_market():
         ready = [
             x for x in halal_strong + halal_early
             if x["entry_allowed"]
-            and (x["signal"] == "EARLY OPPORTUNITY"
-                 or isinstance(x.get("structural_levels"), dict))
+            and isinstance(x.get("structural_levels"), dict)
+            and float(x.get("target_price") or 0) > float(x.get("price") or 0) > float(x.get("stop_price") or 0)
         ]
         for item in halal_strong:
             if item["entry_allowed"] and not isinstance(item.get("structural_levels"), dict):
@@ -2447,16 +2479,25 @@ def scan_market():
                 continue
 
             if item["signal"] == "EARLY OPPORTUNITY":
-                early_stop = float(item["stop_price"])
+                early_target = float(item.get("target_price") or 0)
+                early_stop = float(item.get("stop_price") or 0)
                 quote_risk = (quote_price - early_stop) / quote_price if quote_price > 0 else float("inf")
-                if not 0.01 <= quote_risk <= 0.06:
+                quote_reward = early_target - quote_price
+                quote_rr = quote_reward / (quote_price - early_stop) if quote_price > early_stop else 0.0
+                if not (early_target > quote_price > early_stop > 0
+                        and 0.01 <= quote_risk <= 0.06
+                        and quote_rr >= 2.0):
                     item["entry_allowed"] = False
                     item["entry_quote_blocked"] = True
-                    item["entry_block_reason"] = "EARLY_RISK_CHANGED_BY_QUOTE"
-                    logger.info("Early opportunity blocked for %s: quote changed structural risk to %.4f", item["symbol"], quote_risk)
+                    item["entry_block_reason"] = "EARLY_STRUCTURAL_LEVELS_INVALID_AT_LIVE_QUOTE"
+                    logger.info(
+                        "Early opportunity blocked for %s: live quote invalidates structural levels "
+                        "(target=%.4f quote=%.4f stop=%.4f risk=%.4f rr=%.3f)",
+                        item["symbol"], early_target, quote_price, early_stop, quote_risk, quote_rr
+                    )
                     continue
+                item["target_price"] = round(early_target, 2)
                 item["stop_price"] = round(early_stop, 2)
-                item["target_price"] = round(quote_price + 2 * (quote_price - early_stop), 2)
 
             record, state = create_recommendation({
                 "symbol": item["symbol"],
@@ -2723,16 +2764,16 @@ def send_individual_analysis(chat_id, symbol):
             decision = "🟣 فرصة مبكرة | EARLY OPPORTUNITY"
             levels = (
                 f"الدخول المرجعي: ${price:.2f}\n"
-                f"الهدف الهيكلي (2R): ${float(analysis['target_price']):.2f}\n"
-                f"وقف الخسارة الهيكلي: ${float(analysis['stop_price']):.2f}\n"
+                f"المقاومة الهيكلية: ${float(analysis['target_price']):.2f}\n"
+                f"الدعم/وقف الخسارة الهيكلي: ${float(analysis['stop_price']):.2f}\n"
                 "⚠️ تاريخ التداول محدود؛ ليست توصية Swing مكتملة."
             )
         else:
             decision = "🟢 شراء | BUY"
             levels = (
                 f"الدخول: ${price:.2f}\n"
-                f"الهدف النظري: ${price * 1.10:.2f} (+10%)\n"
-                f"وقف الخسارة النظري: ${price * 0.95:.2f} (-5%)"
+                f"المقاومة الهيكلية: ${float(analysis['target_price']):.2f}\n"
+                f"الدعم/وقف الخسارة الهيكلي: ${float(analysis['stop_price']):.2f}"
             )
 
     elif (
