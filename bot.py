@@ -506,7 +506,17 @@ def create_recommendation(data):
             if isinstance(existing_data, str):
                 existing_data = json.loads(existing_data)
             if isinstance(existing_data, dict):
-                return normalize_record(existing_data), "ALREADY_ACTIVE"
+                existing_record = normalize_record(existing_data)
+                existing_entry = float(existing_record.get("entry_price") or 0)
+                existing_target = float(existing_record.get("target_price") or 0)
+                existing_stop = float(existing_record.get("stop_price") or 0)
+                if existing_target > existing_entry > existing_stop > 0:
+                    return existing_record, "ALREADY_ACTIVE"
+                logger.warning(
+                    "Ignoring legacy ACTIVE recommendation with invalid structural levels "
+                    "when checking duplicate symbol: %s (%s)",
+                    symbol, existing_record.get("id")
+                )
 
         try:
             target = float(data.get("target_price") or 0)
@@ -1409,16 +1419,19 @@ def analyze_stock(symbol):
 
         extended = distance_ema > 0.12
 
-        allowed = standard_entry_allowed(
-            score=score,
-            trend=trend,
-            bullish=bullish,
-            rsi=rv,
-            volume_ratio=volume_ratio,
-            near_resistance=near_resistance,
-            extended=extended,
-            rebound_blocked=rebound_guard["blocked"],
-            price_action=price_action,
+        allowed = (
+            standard_entry_allowed(
+                score=score,
+                trend=trend,
+                bullish=bullish,
+                rsi=rv,
+                volume_ratio=volume_ratio,
+                near_resistance=near_resistance,
+                extended=extended,
+                rebound_blocked=rebound_guard["blocked"],
+                price_action=price_action,
+            )
+            and structural_levels is not None
         )
 
         signal = (
