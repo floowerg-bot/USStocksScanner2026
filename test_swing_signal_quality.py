@@ -124,6 +124,21 @@ class SwingSignalQualityTests(unittest.TestCase):
         self.assertEqual(levels["target_price"], 125)
         self.assertLess(levels["stop_price"], 108)
         self.assertGreaterEqual(levels["reward_risk"], 2.0)
+        self.assertEqual(levels["target_basis"], "nearest_confirmed_daily_pivot_high")
+        self.assertEqual(levels["pivot_confirmation"], {"left": 2, "right": 2})
+        self.assertLessEqual(levels["resistance_pivot_index"], len(high) - 4)
+
+    def test_structural_levels_reject_unconfirmed_last_high_spike(self):
+        close = [100 + index * 0.1 for index in range(70)]
+        high = [value + 1 for value in close]
+        low = [value - 1 for value in close]
+        # A single extreme in the penultimate bar has not had two right bars
+        # complete, so it must not be used as overhead resistance.
+        high[-2] = 140.0
+        low[-6] = 108.0
+        low[-7] = 108.2
+        low[-5] = 108.3
+        self.assertIsNone(structural_trade_levels(110, high, low, close))
 
     def test_structural_levels_fail_closed_without_overhead_resistance(self):
         close = [100 + index * 0.1 for index in range(70)]
