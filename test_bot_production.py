@@ -158,6 +158,59 @@ class ProductionScannerTests(unittest.TestCase):
         self.assertEqual(record["stop_price"], 95.0)
         self.assertEqual(len(database.records), 1)
 
+    def test_invalid_legacy_active_record_does_not_block_new_structural_recommendation(self):
+        database = FakeRecommendationDatabase()
+        legacy = {
+            "id": "legacy-aapl-no-levels",
+            "symbol": "AAPL",
+            "status": "ACTIVE",
+            "entry_price": 90.0,
+            "target_price": 0.0,
+            "stop_price": 0.0,
+        }
+        database.records.append({
+            "id": "legacy-aapl-no-levels",
+            "symbol": "AAPL",
+            "status": "ACTIVE",
+            "record_data": legacy,
+        })
+
+        with patch.object(bot, "db_connect", side_effect=database.connect):
+            record, status = bot.create_recommendation({
+                "symbol": "AAPL",
+                "price": 100.0,
+                "signal": "STRONG BUY",
+                "sharia": "HALAL",
+                "score": 90,
+                "markets": ["NASDAQ-100"],
+                "target_price": 112.0,
+                "stop_price": 94.0,
+            })
+
+        self.assertEqual(status, "CREATED")
+        self.assertEqual(record["target_price"], 112.0)
+        self.assertEqual(len(database.records), 2)
+        self.assertEqual(database.records[0]["status"], "ACTIVE")
+        self.assertEqual(database.records[0]["record_data"]["target_price"], 0.0)
+
+    def test_production_analysis_blocks_buy_when_structural_levels_are_missing(self):
+        dates = pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=90)
+        close = pd.Series([100 + i * 0.25 for i in range(90)], index=dates)
+        frame = pd.DataFrame({
+            "Close": close,
+            "High": close + 1.0,
+            "Low": close - 1.0,
+            "Volume": [1_000_000] * 90,
+        }, index=dates)
+
+        with patch.object(bot, "download_history", return_value=frame):
+            result = bot.analyze_stock("TEST")
+
+        self.assertIsNotNone(result)
+        self.assertIsNone(result["structural_levels"])
+        self.assertFalse(result["entry_allowed"])
+        self.assertNotEqual(result["signal"], "STRONG BUY")
+
     def test_production_recommendation_creation_rejects_missing_structural_levels(self):
         database = FakeRecommendationDatabase()
         with patch.object(bot, "db_connect", side_effect=database.connect):
